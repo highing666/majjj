@@ -15,10 +15,7 @@ use tokio::time::Instant;
 use crate::persona::PersonaId;
 use crate::protocol::{SeatKind, ServerMessage, TablePhase};
 use crate::session::TableSession;
-use crate::tts::{
-    TtsError, TtsSynthesisRequest, DEFAULT_TTS_CHANNELS, DEFAULT_TTS_SAMPLE_RATE,
-    TTS_COOLDOWN_DURATION,
-};
+use crate::tts::{PcmAudioFormat, TtsError, TtsSynthesisRequest, TTS_COOLDOWN_DURATION};
 
 /// Maximum cached synthesized `BanterVoice` entries in memory (Spec #81 / #112: 24 entries).
 pub const BANTER_AUDIO_CACHE_MAX_ENTRIES: usize = 24;
@@ -95,8 +92,7 @@ struct ActiveStreamState {
 /// Live in-flight PCM16 audio stream supporting single-synthesis real-time fan-out to
 /// multiple concurrent same-table clients (including late-joining catch-up from chunk 0).
 pub struct ActiveBanterStream {
-    sample_rate: u32,
-    channels: u8,
+    format: PcmAudioFormat,
     state: std::sync::Mutex<ActiveStreamState>,
     version_tx: watch::Sender<usize>,
 }
@@ -111,8 +107,7 @@ impl std::fmt::Debug for ActiveBanterStream {
             (state.chunks.len(), state.total_bytes, state.finished)
         };
         f.debug_struct("ActiveBanterStream")
-            .field("sample_rate", &self.sample_rate)
-            .field("channels", &self.channels)
+            .field("format", &self.format)
             .field("chunks", &chunks)
             .field("total_bytes", &total_bytes)
             .field("finished", &finished)
@@ -121,12 +116,11 @@ impl std::fmt::Debug for ActiveBanterStream {
 }
 
 impl ActiveBanterStream {
-    fn new(sample_rate: u32, channels: u8, first_chunk: Bytes) -> Self {
+    fn new(format: PcmAudioFormat, first_chunk: Bytes) -> Self {
         let len = first_chunk.len();
         let (version_tx, _) = watch::channel(0usize);
         Self {
-            sample_rate,
-            channels,
+            format,
             state: std::sync::Mutex::new(ActiveStreamState {
                 chunks: vec![first_chunk],
                 total_bytes: len,
@@ -136,16 +130,10 @@ impl ActiveBanterStream {
         }
     }
 
-    /// Sample rate in Hz for this PCM16 stream.
+    /// Raw PCM16 audio format metadata for this stream.
     #[must_use]
-    pub const fn sample_rate(&self) -> u32 {
-        self.sample_rate
-    }
-
-    /// Channel count for this PCM16 stream (mono = 1).
-    #[must_use]
-    pub const fn channels(&self) -> u8 {
-        self.channels
+    pub const fn format(&self) -> PcmAudioFormat {
+        self.format
     }
 
     fn push_chunk(&self, chunk: Bytes) {
@@ -252,20 +240,17 @@ impl ActiveBanterStream {
 #[derive(Debug, Clone)]
 pub enum BanterAudioSource {
     Active {
-        sample_rate: u32,
-        channels: u8,
+        format: PcmAudioFormat,
         stream: Arc<ActiveBanterStream>,
     },
     Cached {
-        sample_rate: u32,
-        channels: u8,
+        format: PcmAudioFormat,
         pcm_bytes: Bytes,
     },
 }
 
 struct CachedAudioEntry {
-    sample_rate: u32,
-    channels: u8,
+    format: PcmAudioFormat,
     pcm_bytes: Bytes,
     inserted_at: Instant,
     last_used_tick: u64,
@@ -394,8 +379,7 @@ impl BanterAudioCache {
     pub fn begin_stream(
         &mut self,
         banter_id: String,
-        sample_rate: u32,
-        channels: u8,
+        format: PcmAudioFormat,
         first_chunk: Bytes,
         now: Instant,
     ) -> bool {
@@ -427,7 +411,7 @@ impl BanterAudioCache {
         }
 
         let chunk_len = first_chunk.len();
-        let stream = Arc::new(ActiveBanterStream::new(sample_rate, channels, first_chunk));
+        let stream = Arc::new(ActiveBanterStream::new(format, first_chunk));
         self.total_bytes = self.total_bytes.saturating_add(chunk_len);
         self.active_streams
             .insert(banter_id, ActiveStreamEntry { stream });
@@ -469,18 +453,11 @@ impl BanterAudioCache {
         let Some(active) = self.active_streams.remove(banter_id) else {
             return;
         };
-        let sample_rate = active.stream.sample_rate();
-        let channels = active.stream.channels();
+        let format = active.stream.format();
         let combined = active.stream.mark_finished();
         self.total_bytes = self.total_bytes.saturating_sub(combined.len());
         if keep_in_cache && !combined.is_empty() {
-            let _ = self.insert_with_format(
-                banter_id.to_string(),
-                sample_rate,
-                channels,
-                combined,
-                now,
-            );
+            let _ = self.insert_with_format(banter_id.to_string(), format, combined, now);
         }
     }
 
@@ -489,14 +466,13 @@ impl BanterAudioCache {
     pub fn insert(&mut self, banter_id: String, pcm_bytes: Vec<u8>, now: Instant) -> bool {
         self.insert_with_format(
             banter_id,
-            DEFAULT_TTS_SAMPLE_RATE,
-            DEFAULT_TTS_CHANNELS,
+            PcmAudioFormat::PCM_S16LE_24KHZ_MONO,
             pcm_bytes,
             now,
         )
     }
 
-    /// Inserts completed PCM16 bytes under `banter_id` with explicit sample rate and channels,
+    /// Inserts completed PCM16 bytes under `banter_id` with explicit PCM format metadata,
     /// evicting expired and LRU entries as needed.
     ///
     /// Returns `false` if `banter_id` is invalid, `max_entries == 0`, or the payload alone
@@ -504,8 +480,7 @@ impl BanterAudioCache {
     pub fn insert_with_format(
         &mut self,
         banter_id: String,
-        sample_rate: u32,
-        channels: u8,
+        format: PcmAudioFormat,
         pcm_bytes: Vec<u8>,
         now: Instant,
     ) -> bool {
@@ -537,8 +512,7 @@ impl BanterAudioCache {
         self.entries.insert(
             banter_id,
             CachedAudioEntry {
-                sample_rate,
-                channels,
+                format,
                 pcm_bytes: Bytes::from(pcm_bytes),
                 inserted_at: now,
                 last_used_tick: tick,
@@ -554,8 +528,7 @@ impl BanterAudioCache {
         }
         if let Some(active) = self.active_streams.get(banter_id) {
             return Some(BanterAudioSource::Active {
-                sample_rate: active.stream.sample_rate(),
-                channels: active.stream.channels(),
+                format: active.stream.format(),
                 stream: Arc::clone(&active.stream),
             });
         }
@@ -575,8 +548,7 @@ impl BanterAudioCache {
         self.access_tick = self.access_tick.wrapping_add(1);
         entry.last_used_tick = self.access_tick;
         Some(BanterAudioSource::Cached {
-            sample_rate: entry.sample_rate,
-            channels: entry.channels,
+            format: entry.format,
             pcm_bytes: entry.pcm_bytes.clone(),
         })
     }
@@ -1067,15 +1039,13 @@ impl TableSession {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn begin_tts_audio_stream(
         &mut self,
         token: u64,
         guard: TtsGuard,
         dispatched_at: Instant,
         deadline_ms: u32,
-        sample_rate: u32,
-        channels: u8,
+        format: PcmAudioFormat,
         first_chunk: Bytes,
     ) -> BeginTtsStreamOutcome {
         let now = Instant::now();
@@ -1086,9 +1056,9 @@ impl TableSession {
                 "warning: TTS dropped stale streaming banter {}",
                 guard.banter_id
             );
-            self.tts.finish_in_flight(token);
-            let next_job = self.promote_pending_tts_job(now);
-            return BeginTtsStreamOutcome::Aborted { next_job };
+            return BeginTtsStreamOutcome::Aborted {
+                next_job: self.complete_tts_job_at(token, now),
+            };
         }
 
         let within_deadline = now.saturating_duration_since(dispatched_at)
@@ -1098,34 +1068,28 @@ impl TableSession {
                 &guard,
                 &format!("first chunk arrived past {deadline_ms}ms deadline"),
             );
-            self.tts.finish_in_flight(token);
-            let next_job = self.promote_pending_tts_job(now);
-            return BeginTtsStreamOutcome::Aborted { next_job };
+            return BeginTtsStreamOutcome::Aborted {
+                next_job: self.complete_tts_job_at(token, now),
+            };
         }
 
         let registered = self
             .banter_audio_cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .begin_stream(
-                guard.banter_id.clone(),
-                sample_rate,
-                channels,
-                first_chunk,
-                now,
-            );
+            .begin_stream(guard.banter_id.clone(), format, first_chunk, now);
         if !registered {
             self.emit_tts_fallback_if_fresh(&guard, "streaming audio exceeded cache budget");
-            self.tts.finish_in_flight(token);
-            let next_job = self.promote_pending_tts_job(now);
-            return BeginTtsStreamOutcome::Aborted { next_job };
+            return BeginTtsStreamOutcome::Aborted {
+                next_job: self.complete_tts_job_at(token, now),
+            };
         }
 
         self.broadcast_all(ServerMessage::TableBanterAudioReady {
             audio_url: format!("/api/banter-audio/{}", guard.banter_id),
             banter_id: guard.banter_id.clone(),
             seat: guard.seat,
-            sample_rate,
+            sample_rate: format.sample_rate,
         });
         BeginTtsStreamOutcome::Streaming {
             banter_id: guard.banter_id,
@@ -1133,14 +1097,11 @@ impl TableSession {
         }
     }
 
-    pub(crate) fn finish_tts_audio_stream(&mut self, token: u64) -> Option<DispatchedTtsJob> {
-        let now = Instant::now();
-        self.tts.finish_in_flight(token);
-        self.promote_pending_tts_job(now)
+    pub(crate) fn complete_tts_job(&mut self, token: u64) -> Option<DispatchedTtsJob> {
+        self.complete_tts_job_at(token, Instant::now())
     }
 
-    pub(crate) fn finish_cancelled_tts_job(&mut self, token: u64) -> Option<DispatchedTtsJob> {
-        let now = Instant::now();
+    fn complete_tts_job_at(&mut self, token: u64, now: Instant) -> Option<DispatchedTtsJob> {
         self.tts.finish_in_flight(token);
         self.promote_pending_tts_job(now)
     }
@@ -1175,7 +1136,7 @@ mod tests {
         TTS_DISABLED_MESSAGE,
     };
     use crate::protocol::ServerMessage;
-    use crate::tts::TTS_COOLDOWN_DURATION;
+    use crate::tts::{PcmAudioFormat, TTS_COOLDOWN_DURATION};
 
     #[test]
     fn valid_banter_id_accepts_simple_tokens_and_rejects_traversal() {
@@ -1341,8 +1302,7 @@ mod tests {
 
         assert!(cache.begin_stream(
             "b-live".to_string(),
-            24_000,
-            1,
+            PcmAudioFormat::PCM_S16LE_24KHZ_MONO,
             Bytes::from_static(&[1, 2, 3, 4]),
             t0,
         ));
@@ -1351,15 +1311,13 @@ mod tests {
 
         // Early subscriber opens while only chunk 1 exists.
         let BanterAudioSource::Active {
-            sample_rate,
-            channels,
+            format,
             stream: early_stream,
         } = cache.open("b-live", t0).expect("open early active stream")
         else {
             panic!("expected active stream for early reader");
         };
-        assert_eq!(sample_rate, 24_000);
-        assert_eq!(channels, 1);
+        assert_eq!(format, PcmAudioFormat::PCM_S16LE_24KHZ_MONO);
 
         let mut early_rx = Box::pin(early_stream.into_chunk_stream());
         assert_eq!(
@@ -1412,8 +1370,7 @@ mod tests {
 
         // Post-completion lookup serves cached entry with full concatenated bytes.
         let BanterAudioSource::Cached {
-            sample_rate: cached_sr,
-            channels: cached_ch,
+            format: cached_format,
             pcm_bytes,
         } = cache
             .open("b-live", t0)
@@ -1421,8 +1378,7 @@ mod tests {
         else {
             panic!("expected cached entry after finish_stream");
         };
-        assert_eq!(cached_sr, 24_000);
-        assert_eq!(cached_ch, 1);
+        assert_eq!(cached_format, PcmAudioFormat::PCM_S16LE_24KHZ_MONO);
         assert_eq!(pcm_bytes.as_ref(), &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
         assert_eq!(cache.len(), 1);
         assert_eq!(cache.total_bytes(), 10);
@@ -1443,8 +1399,7 @@ mod tests {
         let half_mib = 512 * 1024;
         assert!(cache.begin_stream(
             "b-stream".to_string(),
-            24_000,
-            1,
+            PcmAudioFormat::PCM_S16LE_24KHZ_MONO,
             Bytes::from(vec![3; half_mib]),
             now,
         ));

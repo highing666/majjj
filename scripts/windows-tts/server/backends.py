@@ -127,6 +127,45 @@ class TtsBackend(ABC):
             if chunk:
                 yield chunk
 
+    def _run_native_or_fallback_stream(
+        self,
+        plan: SynthesisVoicePlan,
+        text: str,
+        *,
+        open_native_stream: Callable[[int, int], Any],
+        extract_waveform: Callable[[Any], Any],
+        max_new_tokens: int = DEFAULT_MAX_NEW_TOKENS,
+        chunk_size: int = DEFAULT_STREAM_CHUNK_SIZE,
+        cancel_event: Optional[threading.Event] = None,
+        chunk_bytes: int = 9600,
+    ) -> Iterator[bytes]:
+        """Shared streaming skeleton: readiness check, validation, cancel, native stream or sliced fallback."""
+        if not self._ready or getattr(self, "_model", None) is None:
+            raise RuntimeError(f"{type(self).__name__} is not loaded")
+        validated_chunk_size = validate_stream_chunk_size(chunk_size)
+        capped_tokens = clamp_max_new_tokens(max_new_tokens, hard_cap=self.max_new_tokens)
+        if cancel_event is not None and cancel_event.is_set():
+            return
+
+        stream_iter = open_native_stream(validated_chunk_size, capped_tokens)
+        if stream_iter is not None:
+            yield from _iter_streaming_pcm16_chunks(
+                stream_iter,
+                extract_waveform=extract_waveform,
+                cancel_event=cancel_event,
+            )
+            return
+
+        yield from TtsBackend.synthesize_stream(
+            self,
+            plan,
+            text,
+            max_new_tokens=capped_tokens,
+            chunk_size=validated_chunk_size,
+            cancel_event=cancel_event,
+            chunk_bytes=chunk_bytes,
+        )
+
 
 def _extract_qwen3_stream_waveform(item: Any) -> Any:
     """Unwrap faster-qwen3-tts 3-tuple (audio, sr, timing), 2-tuple (audio, sr), or raw waveform."""
@@ -277,16 +316,11 @@ class Qwen3CustomVoiceBackend(TtsBackend):
         cancel_event: Optional[threading.Event] = None,
         chunk_bytes: int = 9600,
     ) -> Iterator[bytes]:
-        if not self._ready or self._model is None:
-            raise RuntimeError("Qwen3CustomVoiceBackend is not loaded")
-        validated_chunk_size = validate_stream_chunk_size(chunk_size)
-        capped_tokens = clamp_max_new_tokens(max_new_tokens, hard_cap=self.max_new_tokens)
-        if cancel_event is not None and cancel_event.is_set():
-            return
-
-        stream_fn = getattr(self._model, "generate_custom_voice_streaming", None)
-        if callable(stream_fn):
-            stream_iter = stream_fn(
+        def _open_native(validated_chunk_size: int, capped_tokens: int) -> Any:
+            stream_fn = getattr(self._model, "generate_custom_voice_streaming", None)
+            if not callable(stream_fn):
+                return None
+            return stream_fn(
                 text=text,
                 language=plan.language,
                 speaker=plan.speaker,
@@ -294,18 +328,14 @@ class Qwen3CustomVoiceBackend(TtsBackend):
                 chunk_size=validated_chunk_size,
                 max_new_tokens=capped_tokens,
             )
-            yield from _iter_streaming_pcm16_chunks(
-                stream_iter,
-                extract_waveform=_extract_qwen3_stream_waveform,
-                cancel_event=cancel_event,
-            )
-            return
 
-        yield from super().synthesize_stream(
+        yield from self._run_native_or_fallback_stream(
             plan,
             text,
-            max_new_tokens=capped_tokens,
-            chunk_size=validated_chunk_size,
+            open_native_stream=_open_native,
+            extract_waveform=_extract_qwen3_stream_waveform,
+            max_new_tokens=max_new_tokens,
+            chunk_size=chunk_size,
             cancel_event=cancel_event,
             chunk_bytes=chunk_bytes,
         )
@@ -428,53 +458,40 @@ class CosyVoice3Backend(TtsBackend):
         cancel_event: Optional[threading.Event] = None,
         chunk_bytes: int = 9600,
     ) -> Iterator[bytes]:
-        if not self._ready or self._model is None:
-            raise RuntimeError("CosyVoice3Backend is not loaded")
-        validated_chunk_size = validate_stream_chunk_size(chunk_size)
-        capped_tokens = clamp_max_new_tokens(max_new_tokens, hard_cap=self.max_new_tokens)
-        if cancel_event is not None and cancel_event.is_set():
-            return
+        def _open_native(_validated_chunk_size: int, _capped_tokens: int) -> Any:
+            spk_features = self._speaker_cache[plan.persona_id]
+            cached_stream_fn = getattr(
+                self._model, "synthesize_stream_with_cached_features", None
+            )
+            if callable(cached_stream_fn):
+                return cached_stream_fn(
+                    text=text,
+                    instruct_prompt=plan.cosyvoice_instruct,
+                    spk_features=spk_features,
+                )
 
-        spk_features = self._speaker_cache[plan.persona_id]
-        cached_stream_fn = getattr(self._model, "synthesize_stream_with_cached_features", None)
-        if callable(cached_stream_fn):
-            stream_iter = cached_stream_fn(
-                text=text,
-                instruct_prompt=plan.cosyvoice_instruct,
-                spk_features=spk_features,
+            instruct2_fn = getattr(self._model, "inference_instruct2", None)
+            ref_audio_path = (
+                spk_features["ref_audio_path"]
+                if isinstance(spk_features, dict) and "ref_audio_path" in spk_features
+                else self._ref_audio_paths.get(plan.persona_id)
             )
-            yield from _iter_streaming_pcm16_chunks(
-                stream_iter,
-                extract_waveform=_extract_cosyvoice_stream_waveform,
-                cancel_event=cancel_event,
-            )
-            return
+            if callable(instruct2_fn) and ref_audio_path:
+                return instruct2_fn(
+                    text,
+                    plan.cosyvoice_instruct,
+                    ref_audio_path,
+                    stream=True,
+                )
+            return None
 
-        instruct2_fn = getattr(self._model, "inference_instruct2", None)
-        ref_audio_path = (
-            spk_features["ref_audio_path"]
-            if isinstance(spk_features, dict) and "ref_audio_path" in spk_features
-            else self._ref_audio_paths.get(plan.persona_id)
-        )
-        if callable(instruct2_fn) and ref_audio_path:
-            stream_iter = instruct2_fn(
-                text,
-                plan.cosyvoice_instruct,
-                ref_audio_path,
-                stream=True,
-            )
-            yield from _iter_streaming_pcm16_chunks(
-                stream_iter,
-                extract_waveform=_extract_cosyvoice_stream_waveform,
-                cancel_event=cancel_event,
-            )
-            return
-
-        yield from super().synthesize_stream(
+        yield from self._run_native_or_fallback_stream(
             plan,
             text,
-            max_new_tokens=capped_tokens,
-            chunk_size=validated_chunk_size,
+            open_native_stream=_open_native,
+            extract_waveform=_extract_cosyvoice_stream_waveform,
+            max_new_tokens=max_new_tokens,
+            chunk_size=chunk_size,
             cancel_event=cancel_event,
             chunk_bytes=chunk_bytes,
         )
@@ -573,35 +590,26 @@ class Qwen3BaseCloneBackend(TtsBackend):
         cancel_event: Optional[threading.Event] = None,
         chunk_bytes: int = 9600,
     ) -> Iterator[bytes]:
-        if not self._ready or self._model is None:
-            raise RuntimeError("Qwen3BaseCloneBackend is not loaded")
-        validated_chunk_size = validate_stream_chunk_size(chunk_size)
-        capped_tokens = clamp_max_new_tokens(max_new_tokens, hard_cap=self.max_new_tokens)
-        if cancel_event is not None and cancel_event.is_set():
-            return
-
-        stream_fn = getattr(self._model, "generate_voice_clone_streaming", None)
-        if callable(stream_fn):
+        def _open_native(validated_chunk_size: int, capped_tokens: int) -> Any:
+            stream_fn = getattr(self._model, "generate_voice_clone_streaming", None)
+            if not callable(stream_fn):
+                return None
             cached_prompt = self._prompt_matrix[plan.reference_key]
-            stream_iter = stream_fn(
+            return stream_fn(
                 text=text,
                 language=plan.language,
                 voice_clone_prompt=cached_prompt,
                 chunk_size=validated_chunk_size,
                 max_new_tokens=capped_tokens,
             )
-            yield from _iter_streaming_pcm16_chunks(
-                stream_iter,
-                extract_waveform=_extract_qwen3_stream_waveform,
-                cancel_event=cancel_event,
-            )
-            return
 
-        yield from super().synthesize_stream(
+        yield from self._run_native_or_fallback_stream(
             plan,
             text,
-            max_new_tokens=capped_tokens,
-            chunk_size=validated_chunk_size,
+            open_native_stream=_open_native,
+            extract_waveform=_extract_qwen3_stream_waveform,
+            max_new_tokens=max_new_tokens,
+            chunk_size=chunk_size,
             cancel_event=cancel_event,
             chunk_bytes=chunk_bytes,
         )

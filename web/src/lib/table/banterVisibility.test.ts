@@ -13,6 +13,7 @@ import {
   shouldHideBanterBubbles,
   shouldShowBubbleText,
 } from "./banterVisibility";
+import { makeSeatInfo } from "./testFixtures";
 
 function makeAiBubble(overrides: Partial<ActiveBanterBubble> = {}): ActiveBanterBubble {
   return {
@@ -52,54 +53,34 @@ function makeQuickEmoteBubble(
 
 function makeSeats(): [SeatInfo, SeatInfo, SeatInfo, SeatInfo] {
   return [
-    {
-      seat: "East",
+    makeSeatInfo("East", "小明", {
       kind: "Human",
-      nickname: "小明",
-      ai_difficulty: null,
-      ai_style: null,
-      persona_id: null,
-      mood: null,
-      connected: true,
-      ai_assisted: false,
       voice_pack_id: "human_male",
-    },
-    {
-      seat: "South",
+    }),
+    makeSeatInfo("South", "大川", {
       kind: "Ai",
-      nickname: "大川",
       ai_difficulty: "Strong",
       ai_style: "AggressiveFast",
       persona_id: "QuickHothead",
       mood: "Tilted",
-      connected: true,
-      ai_assisted: false,
       voice_pack_id: "quick_hothead",
-    },
-    {
-      seat: "West",
+    }),
+    makeSeatInfo("West", "小晚", {
       kind: "Ai",
-      nickname: "小晚",
       ai_difficulty: "Strong",
       ai_style: "Balanced",
       persona_id: "TeaSarcasm",
       mood: "Mocking",
-      connected: true,
-      ai_assisted: false,
       voice_pack_id: "tea_sarcasm",
-    },
-    {
-      seat: "North",
+    }),
+    makeSeatInfo("North", "老周", {
       kind: "Ai",
-      nickname: "老周",
       ai_difficulty: "Strong",
       ai_style: "DefensiveBigHand",
       persona_id: "StubbornBlamer",
       mood: "Deadpan",
-      connected: true,
-      ai_assisted: false,
       voice_pack_id: "stubborn_blamer",
-    },
+    }),
   ];
 }
 

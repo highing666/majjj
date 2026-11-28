@@ -4,6 +4,7 @@ import type {
   AudioBufferLike,
   AudioBufferSourceNodeLike,
   AudioContextLike,
+  AudioContextStateLike,
   AudioNodeLike,
   AudioParamLike,
   BiquadFilterNodeLike,
@@ -125,6 +126,7 @@ function createControlledStream(): {
 
 function createFakeBanterAudioEnv() {
   let now = 3.0;
+  let state: AudioContextStateLike = "running";
   const destination: AudioNodeLike = { connect: vi.fn() };
   const sources: Array<{
     node: AudioBufferSourceNodeLike;
@@ -139,7 +141,9 @@ function createFakeBanterAudioEnv() {
   }> = [];
 
   const ctx: AudioContextLike = {
-    state: "running",
+    get state() {
+      return state;
+    },
     get currentTime() {
       return now;
     },
@@ -236,6 +240,9 @@ function createFakeBanterAudioEnv() {
     createdBuffers,
     advanceTime(sec: number) {
       now += sec;
+    },
+    setState(next: AudioContextStateLike) {
+      state = next;
     },
   };
 }
@@ -1080,5 +1087,91 @@ describe("BanterVoicePlayer (streaming Raw PCM16)", () => {
 
     player.dispose();
     expect(failures).toHaveLength(4);
+  });
+
+  it("aborts scheduled sources, clears speaking pulse & sfx ducking, and unblocks queue immediately without pre-first-chunk failure when AudioContext suspends or interrupts mid-stream", async () => {
+    for (const interruptedState of ["suspended", "interrupted"] as const) {
+      const env = createFakeBanterAudioEnv();
+      const controlled = createControlledStream();
+      const failures: Array<{ banterId: string; seat: string }> = [];
+      const fetchFn: FetchLike = vi.fn(async (url: string) => {
+        if (url.endsWith("/b-live")) {
+          return {
+            ok: true,
+            status: 200,
+            body: controlled.stream,
+            json: async () => ({}),
+            arrayBuffer: async () => new ArrayBuffer(0),
+          };
+        }
+        return makePcmStreamResponse([makeConstantPcm16(2400)]);
+      });
+      const player = createBanterVoicePlayer({
+        fetchFn,
+        onPreFirstChunkFailure: (info) => failures.push(info),
+      });
+
+      const activeHistory: Array<ActiveBanterVoiceState | null> = [];
+      player.subscribe((active) => activeHistory.push(active));
+
+      // Chunk 1 starts playing and queues a second utterance behind it.
+      player.enqueue(env.ctx, env.voGain, env.sfxGain, 0.85, {
+        banterId: "b-live",
+        seat: "South",
+        audioUrl: "/api/banter-audio/b-live",
+        sampleRate: 24000,
+        priority: "normal",
+        pan: 0.35,
+      });
+      player.enqueue(env.ctx, env.voGain, env.sfxGain, 0.85, {
+        banterId: "b-queued",
+        seat: "West",
+        audioUrl: "/api/banter-audio/b-queued",
+        sampleRate: 24000,
+        priority: "highlight",
+        pan: 0,
+      });
+
+      controlled.push(makeConstantPcm16(4800));
+      await vi.waitFor(() => expect(env.sources).toHaveLength(1));
+      expect(player.getActive()).toEqual({ seat: "South", banterId: "b-live" });
+      expect(env.sfxGain.gain.value).toBeCloseTo(0.85 * VO_DUCK_FACTOR, 5);
+
+      // AudioContext transitions away from "running" mid-stream (onended will NOT fire!).
+      env.setState(interruptedState);
+      controlled.push(makeConstantPcm16(4800));
+
+      await vi.waitFor(() => expect(player.getActive()).toBeNull());
+      expect(player.isPlaying()).toBe(false);
+      expect(player.getQueueLength()).toBe(0);
+      expect([...player.getPendingBanterIds()]).toEqual([]);
+      expect(env.sources[0]!.node.stop).toHaveBeenCalledTimes(1);
+      expect(env.sfxGain.gain.linearRampToValueAtTime).toHaveBeenLastCalledWith(
+        0.85,
+        3.0 + VO_DUCK_TIME_SEC,
+      );
+      expect(activeHistory.at(-1)).toBeNull();
+      expect(failures).toEqual([]);
+
+      // After AudioContext resumes, subsequent utterances play cleanly (not stalled).
+      env.setState("running");
+      player.enqueue(env.ctx, env.voGain, env.sfxGain, 0.85, {
+        banterId: "b-after-resume",
+        seat: "North",
+        audioUrl: "/api/banter-audio/b-after-resume",
+        sampleRate: 24000,
+        priority: "normal",
+        pan: -0.35,
+      });
+      await vi.waitFor(() =>
+        expect(player.getActive()).toEqual({
+          seat: "North",
+          banterId: "b-after-resume",
+        }),
+      );
+      expect(failures).toEqual([]);
+
+      player.dispose();
+    }
   });
 });

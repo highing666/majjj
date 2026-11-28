@@ -868,21 +868,11 @@ async fn banter_audio_handler(
     let Some(source) = state.session.open_banter_audio(&banter_id) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let (sample_rate, channels, body) = match source {
-        BanterAudioSource::Active {
-            sample_rate,
-            channels,
-            stream,
-        } => (
-            sample_rate,
-            channels,
-            Body::from_stream(stream.into_chunk_stream()),
-        ),
-        BanterAudioSource::Cached {
-            sample_rate,
-            channels,
-            pcm_bytes,
-        } => (sample_rate, channels, Body::from(pcm_bytes)),
+    let (format, body) = match source {
+        BanterAudioSource::Active { format, stream } => {
+            (format, Body::from_stream(stream.into_chunk_stream()))
+        }
+        BanterAudioSource::Cached { format, pcm_bytes } => (format, Body::from(pcm_bytes)),
     };
 
     let mut response = Response::new(body);
@@ -896,10 +886,10 @@ async fn banter_audio_handler(
         HeaderName::from_static("x-audio-format"),
         HeaderValue::from_static("pcm_s16le"),
     );
-    if let Ok(sr) = HeaderValue::from_str(&sample_rate.to_string()) {
+    if let Ok(sr) = HeaderValue::from_str(&format.sample_rate.to_string()) {
         headers.insert(HeaderName::from_static("x-audio-sample-rate"), sr);
     }
-    if let Ok(ch) = HeaderValue::from_str(&channels.to_string()) {
+    if let Ok(ch) = HeaderValue::from_str(&format.channels.to_string()) {
         headers.insert(HeaderName::from_static("x-audio-channels"), ch);
     }
     response

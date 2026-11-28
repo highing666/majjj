@@ -47,8 +47,8 @@ pub use security::ClientTrustTier;
 pub use server::{HeartbeatConfig, ServerConfig, ServerError, ServerHandle, TestRouterHandle};
 pub use session::{BoxedWallProvider, TableOptions, WallProviderFactory};
 pub use tts::{
-    resolve_tts_base_url, HttpTtsClient, TtsAudioOutput, TtsAudioStream, TtsChunkStream, TtsClient,
-    TtsError, TtsFuture, TtsHealthStatus, TtsSynthesisRequest, DEFAULT_TTS_BASE_URL,
-    DEFAULT_TTS_CHANNELS, DEFAULT_TTS_SAMPLE_RATE, TTS_COOLDOWN_DURATION, TTS_IN_HAND_DEADLINE_MS,
-    TTS_SETTLEMENT_DEADLINE_MS,
+    resolve_tts_base_url, HttpTtsClient, PcmAudioFormat, TtsAudioOutput, TtsAudioStream,
+    TtsChunkStream, TtsClient, TtsError, TtsFuture, TtsHealthStatus, TtsSynthesisRequest,
+    DEFAULT_TTS_BASE_URL, DEFAULT_TTS_CHANNELS, DEFAULT_TTS_SAMPLE_RATE, TTS_COOLDOWN_DURATION,
+    TTS_IN_HAND_DEADLINE_MS, TTS_SETTLEMENT_DEADLINE_MS,
 };

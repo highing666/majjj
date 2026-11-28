@@ -1700,4 +1700,95 @@ describe("AudioEventRouter", () => {
     unsub();
     router.dispose();
   });
+
+  it("flushes active and queued banter voice playback immediately on AudioContext statechange away from running without firing pre-first-chunk failure", async () => {
+    for (const nonRunningState of ["suspended", "interrupted"] as const) {
+      const env = createFakeAudioEnv("running");
+      const failures: Array<{ banterId: string; seat: string }> = [];
+      let liveController!: ReadableStreamDefaultController<Uint8Array>;
+      const liveStream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          liveController = controller;
+        },
+      });
+      const fetchFn: FetchLike = vi.fn(async (url: string) => {
+        if (url.endsWith("/b-live")) {
+          return {
+            ok: true,
+            status: 200,
+            headers: {
+              get: (name: string) =>
+                name.toLowerCase() === "x-audio-sample-rate" ? "24000" : null,
+            },
+            body: liveStream,
+            json: async () => ({}),
+            arrayBuffer: async () => new ArrayBuffer(0),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          body: new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new Uint8Array(4800));
+              controller.close();
+            },
+          }),
+          json: async () => ({}),
+          arrayBuffer: async () => new ArrayBuffer(0),
+        };
+      });
+
+      const router = createAudioEventRouter({
+        initialPreferences: {
+          ...defaultDevicePreferences(false),
+          banter_voice_enabled: true,
+        },
+        createAudioContext: () => env.ctx,
+        getAudioSession: () => env.audioSession,
+        fetchFn,
+        documentTarget: env.docTarget,
+        getVisibilityState: env.getVisibilityState,
+      });
+      const unsubFailure = router.onBanterVoicePreFirstChunkFailure((info) =>
+        failures.push(info),
+      );
+      router.unlockFromGesture();
+
+      router.enqueueBanterVoice({
+        banterId: "b-live",
+        seat: "South",
+        audioUrl: "/api/banter-audio/b-live",
+        sampleRate: 24000,
+        priority: "normal",
+        relativeRole: "下家",
+      });
+      router.enqueueBanterVoice({
+        banterId: "b-queued",
+        seat: "West",
+        audioUrl: "/api/banter-audio/b-queued",
+        sampleRate: 24000,
+        priority: "highlight",
+        relativeRole: "对门",
+      });
+      liveController.enqueue(new Uint8Array(4800));
+      await vi.waitFor(() =>
+        expect(router.getActiveBanterVoice()).toEqual({
+          seat: "South",
+          banterId: "b-live",
+        }),
+      );
+      expect([...router.getPendingBanterVoiceIds()]).toEqual(["b-queued"]);
+
+      // System suspends/interrupts AudioContext -> speaking pulse extinguishes immediately!
+      env.setState(nonRunningState);
+      expect(router.getActiveBanterVoice()).toBeNull();
+      expect([...router.getPendingBanterVoiceIds()]).toEqual([]);
+      expect(router.getStatus().state).toBe(nonRunningState);
+      expect(failures).toEqual([]);
+
+      unsubFailure();
+      router.dispose();
+    }
+  });
 });

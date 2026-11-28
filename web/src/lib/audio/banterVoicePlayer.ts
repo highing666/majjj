@@ -347,6 +347,30 @@ export function createBanterVoicePlayer(
     }
   }
 
+  function handleStreamInterruption(
+    slot: ActiveBanterSlot,
+    immediate = false,
+  ): void {
+    if (disposed || active?.token !== slot.token) {
+      return;
+    }
+    if (slot.phase === "loading") {
+      handlePreFirstChunkFailure(slot.token);
+      return;
+    }
+    if (immediate || slot.ctx.state !== "running") {
+      active = null;
+      stopSlotResources(slot);
+      if (!disposed && !isExternalVoiceActive()) {
+        rampSfxGain(slot.ctx, slot.sfxGain, currentBaseSfxVolume);
+      }
+      drainNext();
+      notifyPlaybackState();
+      return;
+    }
+    finishActiveStreamTail(slot);
+  }
+
   function schedulePcmChunk(
     slot: ActiveBanterSlot,
     evenBytes: Uint8Array,
@@ -399,11 +423,7 @@ export function createBanterVoicePlayer(
       source.start(startAt);
     } catch {
       slot.sources.delete(source);
-      if (isFirstChunk) {
-        handlePreFirstChunkFailure(slot.token);
-      } else {
-        finishActiveStreamTail(slot);
-      }
+      handleStreamInterruption(slot);
       return false;
     }
 
@@ -529,11 +549,7 @@ export function createBanterVoicePlayer(
           if (ctx.state !== "running") {
             void reader.cancel().catch(() => {});
             slot.reader = null;
-            if (slot.phase === "loading") {
-              handlePreFirstChunkFailure(token);
-            } else {
-              finishActiveStreamTail(slot);
-            }
+            handleStreamInterruption(slot, true);
             return;
           }
           if (!schedulePcmChunk(slot, evenBytes, sampleRate)) {
@@ -547,11 +563,7 @@ export function createBanterVoicePlayer(
         if (!isStillCurrent()) {
           return;
         }
-        if (slot.phase === "loading") {
-          handlePreFirstChunkFailure(token);
-        } else {
-          finishActiveStreamTail(slot);
-        }
+        handleStreamInterruption(slot);
         return;
       }
 
@@ -564,6 +576,10 @@ export function createBanterVoicePlayer(
         handlePreFirstChunkFailure(token);
         return;
       }
+      if (ctx.state !== "running") {
+        handleStreamInterruption(slot, true);
+        return;
+      }
       finishActiveStreamTail(slot);
     })();
   }
@@ -572,11 +588,14 @@ export function createBanterVoicePlayer(
     if (disposed || active !== null) {
       return;
     }
-    const next = pendingQueue.shift();
-    if (!next) {
+    while (pendingQueue.length > 0) {
+      const next = pendingQueue.shift()!;
+      if (next.ctx.state !== "running") {
+        continue;
+      }
+      startSlot(next.ctx, next.voGain, next.sfxGain, next.item);
       return;
     }
-    startSlot(next.ctx, next.voGain, next.sfxGain, next.item);
   }
 
   function flushInternal(): void {

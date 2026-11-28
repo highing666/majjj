@@ -198,7 +198,7 @@ fn spawn_tts_synthesis_task(
                 );
                 let next_job = {
                     let mut session = runtime.lock().await;
-                    session.finish_cancelled_tts_job(token)
+                    session.complete_tts_job(token)
                 };
                 match next_job {
                     Some(next) => {
@@ -240,8 +240,7 @@ fn spawn_tts_synthesis_task(
                     pending.guard,
                     pending.dispatched_at,
                     pending.deadline_ms,
-                    audio_stream.sample_rate,
-                    audio_stream.channels,
+                    audio_stream.format,
                     first_chunk,
                 )
             };
@@ -333,7 +332,7 @@ fn spawn_tts_synthesis_task(
 
             let next_job = {
                 let mut session = runtime.lock().await;
-                session.finish_tts_audio_stream(token)
+                session.complete_tts_job(token)
             };
             match next_job {
                 Some(next) => current = next,

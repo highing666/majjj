@@ -1710,7 +1710,7 @@ describe("PresentationQueue", () => {
     queue.dispose();
   });
 
-  it("defaults banter duration to 5500ms, ignores TableBanterAudioFallback when bubbles are visible, and restores/resets full 5500ms timer when hidden", () => {
+  it("defaults banter duration to 5500ms, marks audioFallback without resetting timer when bubbles are visible, and restores/resets full 5500ms timer when hidden", () => {
     const scheduled = new Map<number, { cb: () => void; delayMs: number }>();
     let nextTimerId = 1;
 
@@ -1737,15 +1737,16 @@ describe("PresentationQueue", () => {
     };
     queue.enqueueServerMessage({ TableSnapshot: snap });
 
-    // 1. When hideAiBanterText is OFF (default), TableBanterAudioFallback is a complete no-op
-    // and never resets or extends the visible bubble's 5500ms timer.
+    // 1. When hideAiBanterText is OFF (default), TableBanterAudioFallback still records
+    // audioFallback=true on the active bubble (so unmuting/unlocking mid-dwell keeps it visible)
+    // without resetting or extending the already-visible bubble's 5500ms timer.
     queue.enqueueServerMessage({
       TableBanter: {
         banter_id: "b-vis-1",
         seat: "South",
         persona_id: "QuickHothead",
         mood: "Smug",
-        text: "默认可见气泡不受单句回退影响！",
+        text: "默认可见气泡不受单句回退延长计时，但会保留失败标记！",
         event_seq: 4,
         reply_to_seat: null,
       },
@@ -1760,7 +1761,7 @@ describe("PresentationQueue", () => {
         seat: "South",
       },
     });
-    expect(queue.getState().activeBubbles.South?.audioFallback).toBe(false);
+    expect(queue.getState().activeBubbles.South?.audioFallback).toBe(true);
     expect([...scheduled.keys()]).toEqual([visibleTimerId]);
 
     // 2. When hideAiBanterText is ON, matching TableBanterAudioFallback marks audioFallback=true
@@ -2244,6 +2245,77 @@ describe("PresentationQueue", () => {
       banter_id: "b-playing-ok",
       seat: "South",
     });
+    expect(queue.getState().activeBubbles.South).toBeNull();
+
+    queue.dispose();
+  });
+
+  it("preserves audioFallback across hideAiBanterText=false -> TableBanterAudioFallback -> setHideAiBanterText(true) within the dwell window", () => {
+    const scheduled = new Map<number, { cb: () => void; delayMs: number }>();
+    let nextTimerId = 1;
+
+    const queue = createPresentationQueue({
+      scheduler: {
+        setTimeout(cb, delayMs) {
+          const id = nextTimerId++;
+          scheduled.set(id, { cb, delayMs });
+          return id;
+        },
+        clearTimeout(handle) {
+          scheduled.delete(handle as number);
+        },
+      },
+    });
+
+    const snap = makeSnapshot(3, "Standard");
+    snap.seats[1] = {
+      ...snap.seats[1],
+      kind: "Ai",
+      persona_id: "QuickHothead",
+      mood: "Tilted",
+      nickname: "大川",
+    };
+    queue.enqueueServerMessage({ TableSnapshot: snap });
+    // Temporarily muted or before Safari audio unlock -> hideAiBanterText is false.
+    queue.setHideAiBanterText(false);
+
+    queue.enqueueServerMessage({
+      TableBanter: {
+        banter_id: "b-muted-fail",
+        seat: "South",
+        persona_id: "QuickHothead",
+        mood: "Tilted",
+        text: "静音期间合成失败，取消静音后也别把气泡吞掉！",
+        event_seq: 4,
+        reply_to_seat: null,
+      },
+    });
+    const [initialTimerId] = [...scheduled.keys()];
+    expect(scheduled.get(initialTimerId!)?.delayMs).toBe(5500);
+    expect(queue.getState().activeBubbles.South?.audioFallback).toBe(false);
+
+    // Server TTS fails while hideAiBanterText is still false.
+    queue.enqueueServerMessage({
+      TableBanterAudioFallback: {
+        banter_id: "b-muted-fail",
+        seat: "South",
+      },
+    });
+    expect(queue.getState().activeBubbles.South?.audioFallback).toBe(true);
+    // Normal dwell timer is preserved (not reset while already visible).
+    expect([...scheduled.keys()]).toEqual([initialTimerId]);
+
+    // User unmutes / unlocks Safari audio 1s later within the dwell window -> hideAiBanterText becomes true.
+    queue.setHideAiBanterText(true);
+    const bubble = queue.getState().activeBubbles.South;
+    expect(bubble?.banterId).toBe("b-muted-fail");
+    expect(bubble?.audioFallback).toBe(true);
+    expect(shouldShowBubbleText(bubble!, true)).toBe(true);
+
+    // Original dwell timer expires cleanly.
+    const initialTimer = scheduled.get(initialTimerId!)!;
+    scheduled.delete(initialTimerId!);
+    initialTimer.cb();
     expect(queue.getState().activeBubbles.South).toBeNull();
 
     queue.dispose();

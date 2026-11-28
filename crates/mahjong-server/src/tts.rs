@@ -112,15 +112,45 @@ impl TtsSynthesisRequest {
     }
 }
 
+/// Format metadata for Raw PCM16 little-endian audio streams (`BanterVoice`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PcmAudioFormat {
+    /// Sample rate in Hz (default `24_000`).
+    pub sample_rate: u32,
+    /// Channel count (mono = `1`).
+    pub channels: u8,
+}
+
+impl PcmAudioFormat {
+    /// Standard 24 kHz mono Raw PCM16 format (Spec #112 / ADR-0016).
+    pub const PCM_S16LE_24KHZ_MONO: Self = Self {
+        sample_rate: DEFAULT_TTS_SAMPLE_RATE,
+        channels: DEFAULT_TTS_CHANNELS,
+    };
+
+    /// Builds a mono Raw PCM16 format at `sample_rate` Hz.
+    #[must_use]
+    pub const fn mono(sample_rate: u32) -> Self {
+        Self {
+            sample_rate,
+            channels: DEFAULT_TTS_CHANNELS,
+        }
+    }
+}
+
+impl Default for PcmAudioFormat {
+    fn default() -> Self {
+        Self::PCM_S16LE_24KHZ_MONO
+    }
+}
+
 /// Boxed `Send` asynchronous stream of Raw PCM16 audio chunks yielded by [`TtsClient::synthesize_stream`].
 pub type TtsChunkStream = Pin<Box<dyn Stream<Item = Result<Bytes, TtsError>> + Send>>;
 
 /// Incremental Raw PCM16 audio stream returned by [`TtsClient::synthesize_stream`].
 pub struct TtsAudioStream {
-    /// Sample rate in Hz parsed from `X-Audio-Sample-Rate` (default `24000`).
-    pub sample_rate: u32,
-    /// Channel count parsed from `X-Audio-Channels` (default `1`).
-    pub channels: u8,
+    /// Audio format parsed from `X-Audio-Sample-Rate` / `X-Audio-Channels` (default 24 kHz mono).
+    pub format: PcmAudioFormat,
     /// Incremental Raw PCM16 LE byte chunks.
     pub chunks: TtsChunkStream,
 }
@@ -128,8 +158,7 @@ pub struct TtsAudioStream {
 impl std::fmt::Debug for TtsAudioStream {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TtsAudioStream")
-            .field("sample_rate", &self.sample_rate)
-            .field("channels", &self.channels)
+            .field("format", &self.format)
             .finish_non_exhaustive()
     }
 }
@@ -137,14 +166,9 @@ impl std::fmt::Debug for TtsAudioStream {
 impl TtsAudioStream {
     /// Constructs a [`TtsAudioStream`] from a static list of chunk results (useful for deterministic tests).
     #[must_use]
-    pub fn from_chunks(
-        sample_rate: u32,
-        channels: u8,
-        chunks: Vec<Result<Bytes, TtsError>>,
-    ) -> Self {
+    pub fn from_chunks(format: PcmAudioFormat, chunks: Vec<Result<Bytes, TtsError>>) -> Self {
         Self {
-            sample_rate,
-            channels,
+            format,
             chunks: Box::pin(stream::iter(chunks)),
         }
     }
@@ -152,8 +176,7 @@ impl TtsAudioStream {
     /// Constructs a [`TtsAudioStream`] backed by a Tokio mpsc receiver (useful for gated streaming tests).
     #[must_use]
     pub fn from_channel(
-        sample_rate: u32,
-        channels: u8,
+        format: PcmAudioFormat,
         rx: tokio::sync::mpsc::Receiver<Result<Bytes, TtsError>>,
     ) -> Self {
         let chunks = stream::unfold(rx, |mut rx| async move {
@@ -161,8 +184,7 @@ impl TtsAudioStream {
             Some((item, rx))
         });
         Self {
-            sample_rate,
-            channels,
+            format,
             chunks: Box::pin(chunks),
         }
     }
@@ -448,7 +470,7 @@ fn extract_duration_ms(headers: &HeaderMap, wav_bytes: &[u8]) -> Result<u32, Tts
     Ok(header_duration.unwrap_or_else(|| parsed_wav.unwrap_or(0)))
 }
 
-fn parse_stream_audio_headers(headers: &HeaderMap) -> Result<(u32, u8), TtsError> {
+fn parse_stream_audio_headers(headers: &HeaderMap) -> Result<PcmAudioFormat, TtsError> {
     if let Some(format_val) = headers.get("x-audio-format") {
         let format_str = format_val
             .to_str()
@@ -491,7 +513,10 @@ fn parse_stream_audio_headers(headers: &HeaderMap) -> Result<(u32, u8), TtsError
         None => DEFAULT_TTS_CHANNELS,
     };
 
-    Ok((sample_rate, channels))
+    Ok(PcmAudioFormat {
+        sample_rate,
+        channels,
+    })
 }
 
 impl TtsClient for HttpTtsClient {
@@ -587,14 +612,13 @@ impl TtsClient for HttpTtsClient {
                     .ensure_http_success(status, &err_body)
                     .expect_err("non-2xx status must map to TtsError"));
             }
-            let (sample_rate, channels) = parse_stream_audio_headers(&http_stream.headers)?;
+            let format = parse_stream_audio_headers(&http_stream.headers)?;
             let chunks = stream::unfold(http_stream, |mut stream| async move {
                 let item = stream.next_chunk().await?;
                 Some((item.map_err(TtsError::from), stream))
             });
             Ok(TtsAudioStream {
-                sample_rate,
-                channels,
+                format,
                 chunks: Box::pin(chunks),
             })
         })
@@ -608,8 +632,8 @@ mod tests {
 
     use super::{
         extract_duration_ms, parse_stream_audio_headers, parse_wav_duration_ms,
-        resolve_tts_base_url, HttpTtsClient, TtsError, TtsSynthesisRequest, DEFAULT_TTS_BASE_URL,
-        DEFAULT_TTS_CHANNELS, DEFAULT_TTS_SAMPLE_RATE, TTS_IN_HAND_DEADLINE_MS,
+        resolve_tts_base_url, HttpTtsClient, PcmAudioFormat, TtsError, TtsSynthesisRequest,
+        DEFAULT_TTS_BASE_URL, TTS_IN_HAND_DEADLINE_MS,
     };
     use crate::persona::{PersonaId, PersonaMood};
 
@@ -737,14 +761,17 @@ mod tests {
         // Absent headers fall back to 24kHz mono PCM16.
         assert_eq!(
             parse_stream_audio_headers(&HeaderMap::new()).unwrap(),
-            (DEFAULT_TTS_SAMPLE_RATE, DEFAULT_TTS_CHANNELS)
+            PcmAudioFormat::PCM_S16LE_24KHZ_MONO
         );
 
         let mut valid = HeaderMap::new();
         valid.insert("x-audio-format", HeaderValue::from_static("pcm_s16le"));
         valid.insert("x-audio-sample-rate", HeaderValue::from_static("16000"));
         valid.insert("x-audio-channels", HeaderValue::from_static("1"));
-        assert_eq!(parse_stream_audio_headers(&valid).unwrap(), (16_000, 1));
+        assert_eq!(
+            parse_stream_audio_headers(&valid).unwrap(),
+            PcmAudioFormat::mono(16_000)
+        );
 
         let mut bad_format = HeaderMap::new();
         bad_format.insert("x-audio-format", HeaderValue::from_static("opus"));

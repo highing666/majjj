@@ -25,8 +25,8 @@ use mahjong_server::protocol::{
 };
 use mahjong_server::session::{BoxedWallProvider, TableOptions, TableRuntime, WallProviderFactory};
 use mahjong_server::tts::{
-    TtsAudioOutput, TtsAudioStream, TtsClient, TtsError, TtsFuture, TtsHealthStatus,
-    TtsSynthesisRequest, DEFAULT_TTS_CHANNELS, DEFAULT_TTS_SAMPLE_RATE, TTS_COOLDOWN_DURATION,
+    PcmAudioFormat, TtsAudioOutput, TtsAudioStream, TtsClient, TtsError, TtsFuture,
+    TtsHealthStatus, TtsSynthesisRequest, DEFAULT_TTS_SAMPLE_RATE, TTS_COOLDOWN_DURATION,
     TTS_IN_HAND_DEADLINE_MS, TTS_SETTLEMENT_DEADLINE_MS,
 };
 use tokio::sync::Notify;
@@ -204,8 +204,7 @@ impl TtsClient for ScriptedTtsClient {
         Box::pin(async move {
             let output_to_stream = |output: TtsAudioOutput| {
                 TtsAudioStream::from_chunks(
-                    DEFAULT_TTS_SAMPLE_RATE,
-                    DEFAULT_TTS_CHANNELS,
+                    PcmAudioFormat::PCM_S16LE_24KHZ_MONO,
                     vec![Ok(Bytes::from(output.wav_bytes))],
                 )
             };
@@ -221,7 +220,7 @@ impl TtsClient for ScriptedTtsClient {
                         res.map(output_to_stream)
                     }
                     PlannedTtsReply::StreamChannel(sample_rate, rx) => Ok(
-                        TtsAudioStream::from_channel(sample_rate, DEFAULT_TTS_CHANNELS, rx),
+                        TtsAudioStream::from_channel(PcmAudioFormat::mono(sample_rate), rx),
                     ),
                     PlannedTtsReply::HangingHeaders(dropped_flag) => {
                         let _guard = DropFlag(dropped_flag);
@@ -1962,15 +1961,13 @@ async fn streaming_tts_broadcasts_ready_on_first_chunk_before_completion_and_fan
 
     // Early reader subscribes while upstream is still open.
     let BanterAudioSource::Active {
-        sample_rate,
-        channels,
+        format,
         stream: early_stream,
     } = runtime.open_banter_audio("b-1").expect("open early stream")
     else {
         panic!("expected live Active stream before upstream EOF");
     };
-    assert_eq!(sample_rate, 24_000);
-    assert_eq!(channels, 1);
+    assert_eq!(format, PcmAudioFormat::PCM_S16LE_24KHZ_MONO);
     let mut early_rx = Box::pin(early_stream.into_chunk_stream());
     assert_eq!(
         early_rx.next().await.unwrap().unwrap(),

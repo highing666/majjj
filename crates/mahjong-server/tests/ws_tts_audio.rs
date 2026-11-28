@@ -15,8 +15,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use common::{
-    connect_and_hello, http_get, make_pcm16_mono_wav, no_reaction_wall, recv_msg, recv_snapshot,
-    send_msg, stub_llm_client, TempDirGuard,
+    connect_and_hello, http_get, make_pcm16_mono_wav, no_reaction_wall, raw_http_request, recv_msg,
+    recv_snapshot, send_msg, stub_llm_client, TempDirGuard,
 };
 use futures_util::stream;
 use http_body_util::{BodyExt, Full};
@@ -822,26 +822,20 @@ async fn drain_stream_to_eof(body: &mut hyper::body::Incoming) -> Vec<u8> {
 }
 
 async fn post_remote_auth_cookie(addr: SocketAddr, public_host: &str, passcode: &str) -> String {
-    let stream = TcpStream::connect(addr).await.expect("connect remote auth");
-    let io = TokioIo::new(stream);
-    let (mut sender, conn) = hyper::client::conn::http1::handshake(io)
-        .await
-        .expect("remote auth handshake");
-    tokio::spawn(async move {
-        let _ = conn.await;
-    });
     let payload = serde_json::json!({ "code": passcode }).to_string();
-    let req = hyper::Request::builder()
-        .method("POST")
-        .uri("/api/remote-auth")
-        .header(HOST, public_host)
-        .header(CONTENT_TYPE, "application/json")
-        .body(Full::new(Bytes::from(payload)))
-        .expect("build remote auth request");
-    let res = sender.send_request(req).await.expect("send remote auth");
-    assert_eq!(res.status(), StatusCode::OK);
-    let set_cookie = res
-        .headers()
+    let (status, headers, _body) = raw_http_request(
+        addr,
+        "POST",
+        "/api/remote-auth",
+        &[
+            (HOST.as_str(), public_host),
+            (CONTENT_TYPE.as_str(), "application/json"),
+        ],
+        payload.as_bytes(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let set_cookie = headers
         .get(SET_COOKIE)
         .and_then(|v| v.to_str().ok())
         .expect("Set-Cookie header on remote auth");

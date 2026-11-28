@@ -66,7 +66,6 @@ export interface AudioEventRouterOptions {
   readonly sfxBackend?: SfxBackend;
   readonly voManager?: VoManager;
   readonly banterVoicePlayer?: BanterVoicePlayer;
-  readonly onBanterVoicePreFirstChunkFailure?: BanterVoiceFailureListener;
   readonly fetchFn?: FetchLike;
 }
 
@@ -284,9 +283,6 @@ export function createAudioEventRouter(
   const sfxBackend =
     options.sfxBackend ?? createSfxBackend({ fetchFn: options.fetchFn });
   const banterVoiceFailureListeners = new Set<BanterVoiceFailureListener>();
-  if (options.onBanterVoicePreFirstChunkFailure) {
-    banterVoiceFailureListeners.add(options.onBanterVoicePreFirstChunkFailure);
-  }
   const emitBanterVoiceFailure = (
     failure: BanterVoicePreFirstChunkFailure,
   ): void => {
@@ -387,6 +383,9 @@ export function createAudioEventRouter(
   }
 
   const handleStateChange = (): void => {
+    if (!disposed && ctx !== null && ctx.state !== "running") {
+      banterVoicePlayer.flush();
+    }
     notify();
   };
 
