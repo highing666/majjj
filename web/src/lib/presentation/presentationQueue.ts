@@ -97,6 +97,10 @@ export interface PresentationQueue {
     pendingBanterIds?: ReadonlySet<string>,
   ): void;
   setHideAiBanterText(hidden: boolean): void;
+  handleTableBanterAudioFallback(payload: {
+    banter_id: string;
+    seat: Seat;
+  }): void;
   enqueueServerMessage(message: ServerMessage): void;
   emitLocalUiAction(action: LocalUiAction): void;
   skipActiveImpact(): boolean;
@@ -245,6 +249,7 @@ export function createPresentationQueue(
     { seat: Seat; priority: BanterVoicePriority }
   >();
   const pendingHiddenBanterBySeat: Partial<Record<Seat, ActiveBanterBubble>> = {};
+  const pendingAudioFallbackBySeat: Partial<Record<Seat, ActiveBanterBubble>> = {};
   const stateListeners = new Set<PresentationStateListener>();
   const semanticListeners = new Set<SemanticEventListener>();
   const banterVoiceListeners = new Set<BanterVoiceEventListener>();
@@ -315,6 +320,7 @@ export function createPresentationQueue(
     for (const info of seats) {
       if (info.kind !== "Ai") {
         delete pendingHiddenBanterBySeat[info.seat];
+        delete pendingAudioFallbackBySeat[info.seat];
       }
       const bubble = activeBubbles[info.seat];
       if (bubble === null) {
@@ -353,6 +359,7 @@ export function createPresentationQueue(
     banterMetaById.clear();
     for (const seat of ALL_SEATS) {
       delete pendingHiddenBanterBySeat[seat];
+      delete pendingAudioFallbackBySeat[seat];
     }
   }
 
@@ -693,8 +700,10 @@ export function createPresentationQueue(
     };
     if (hideAiBanterText) {
       pendingHiddenBanterBySeat[seat] = bubble;
+      pendingAudioFallbackBySeat[seat] = bubble;
     } else {
       delete pendingHiddenBanterBySeat[seat];
+      delete pendingAudioFallbackBySeat[seat];
     }
     scheduleSeatBubble(bubble);
   }
@@ -709,16 +718,14 @@ export function createPresentationQueue(
     }
   }
 
-  function handleTableBanterAudioFallback(
-    message: Extract<ServerMessage, { TableBanterAudioFallback: unknown }>,
-  ): void {
-    const { banter_id, seat } = message.TableBanterAudioFallback;
+  function applyTableBanterAudioFallback(banter_id: string, seat: Seat): void {
     const pendingHidden = pendingHiddenBanterBySeat[seat];
     if (pendingHidden?.banterId === banter_id) {
       delete pendingHiddenBanterBySeat[seat];
     }
-    if (!hideAiBanterText) {
-      return;
+    const pendingFallback = pendingAudioFallbackBySeat[seat];
+    if (pendingFallback?.banterId === banter_id) {
+      delete pendingAudioFallbackBySeat[seat];
     }
     const snap = sessionState.snapshot;
     if (snap !== null) {
@@ -735,13 +742,16 @@ export function createPresentationQueue(
       current.banterId === banter_id
     ) {
       targetBubble = current;
-    } else if (current === null && pendingHidden?.banterId === banter_id) {
-      targetBubble = pendingHidden;
+    } else if (hideAiBanterText && current === null) {
+      if (pendingHidden?.banterId === banter_id) {
+        targetBubble = pendingHidden;
+      } else if (pendingFallback?.banterId === banter_id) {
+        targetBubble = pendingFallback;
+      }
     }
     if (targetBubble === null) {
       return;
     }
-    delete deferredDismissBubbleIds[seat];
     activeBubbles = {
       ...activeBubbles,
       [seat]: {
@@ -749,14 +759,24 @@ export function createPresentationQueue(
         audioFallback: true,
       },
     };
-    scheduleSeatBubbleDismissTimer(seat, targetBubble.bubbleId, banterDurationMs);
+    if (hideAiBanterText) {
+      delete deferredDismissBubbleIds[seat];
+      scheduleSeatBubbleDismissTimer(seat, targetBubble.bubbleId, banterDurationMs);
+    }
     emitState();
+  }
+
+  function handleTableBanterAudioFallback(
+    message: Extract<ServerMessage, { TableBanterAudioFallback: unknown }>,
+  ): void {
+    const { banter_id, seat } = message.TableBanterAudioFallback;
+    applyTableBanterAudioFallback(banter_id, seat);
   }
 
   function handleTableBanterAudioReady(
     message: Extract<ServerMessage, { TableBanterAudioReady: unknown }>,
   ): void {
-    const { banter_id, seat, audio_url, duration_ms } =
+    const { banter_id, seat, audio_url, sample_rate } =
       message.TableBanterAudioReady;
     if (pendingHiddenBanterBySeat[seat]?.banterId === banter_id) {
       delete pendingHiddenBanterBySeat[seat];
@@ -785,7 +805,7 @@ export function createPresentationQueue(
         banterId: banter_id,
         seat,
         audioUrl: trimmedUrl,
-        durationMs: duration_ms,
+        sampleRate: sample_rate,
         priority,
         relativeRole,
       },
@@ -899,6 +919,13 @@ export function createPresentationQueue(
       }
       activeBanterVoice = nextActive ? { ...nextActive } : null;
       pendingBanterVoiceIds = nextPendingIds ? new Set(nextPendingIds) : new Set();
+      if (
+        nextActive !== null &&
+        pendingAudioFallbackBySeat[nextActive.seat]?.banterId ===
+          nextActive.banterId
+      ) {
+        delete pendingAudioFallbackBySeat[nextActive.seat];
+      }
       for (const seat of ALL_SEATS) {
         const deferredId = deferredDismissBubbleIds[seat];
         if (deferredId === undefined) {
@@ -917,12 +944,67 @@ export function createPresentationQueue(
     },
 
     setHideAiBanterText(hidden: boolean): void {
+      if (disposed) {
+        return;
+      }
+      const wasHidden = hideAiBanterText;
       hideAiBanterText = hidden;
-      if (!hidden) {
-        for (const seat of ALL_SEATS) {
-          delete pendingHiddenBanterBySeat[seat];
+      if (hidden) {
+        return;
+      }
+      let changed = false;
+      const snap = sessionState.snapshot;
+      for (const seat of ALL_SEATS) {
+        const pendingHidden = pendingHiddenBanterBySeat[seat];
+        delete pendingHiddenBanterBySeat[seat];
+        if (!wasHidden) {
+          continue;
+        }
+        const current = activeBubbles[seat];
+        if (
+          current !== null &&
+          current.kind === "banter" &&
+          deferredDismissBubbleIds[seat] === current.bubbleId
+        ) {
+          delete deferredDismissBubbleIds[seat];
+          scheduleSeatBubbleDismissTimer(
+            seat,
+            current.bubbleId,
+            effectiveBanterDurationMs(),
+          );
+          continue;
+        }
+        if (current === null && pendingHidden !== undefined) {
+          const seatInfo = snap?.seats.find((entry) => entry.seat === seat);
+          if (seatInfo && seatInfo.kind !== "Ai") {
+            continue;
+          }
+          delete deferredDismissBubbleIds[seat];
+          activeBubbles = {
+            ...activeBubbles,
+            [seat]: pendingHidden,
+          };
+          scheduleSeatBubbleDismissTimer(
+            seat,
+            pendingHidden.bubbleId,
+            effectiveBanterDurationMs(),
+          );
+          changed = true;
         }
       }
+      if (changed) {
+        emitState();
+      }
+    },
+
+    handleTableBanterAudioFallback(payload: {
+      banter_id: string;
+      seat: Seat;
+    }): void {
+      if (disposed) {
+        return;
+      }
+      applyTableBanterAudioFallback(payload.banter_id, payload.seat);
     },
 
     enqueueServerMessage(message: ServerMessage): void {

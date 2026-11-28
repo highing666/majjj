@@ -180,6 +180,13 @@
         presentationQueue.setActiveBanterVoice(active, pendingBanterIds);
       },
     );
+    const unsubscribeBanterVoiceFailure =
+      audioRouter.onBanterVoicePreFirstChunkFailure(({ banterId, seat }) => {
+        presentationQueue.handleTableBanterAudioFallback({
+          banter_id: banterId,
+          seat,
+        });
+      });
     const unsubscribeSemantic = presentationQueue.onSemanticEvent((event) => {
       audioRouter.handleSemanticEvent(event);
     });
@@ -202,6 +209,7 @@
       unbindAudioGestures();
       unsubscribeBanterVoice();
       unsubscribeSemantic();
+      unsubscribeBanterVoiceFailure();
       unsubscribeBanterVoiceState();
       unsubscribeAudioStatus();
       unsubscribePresentation();

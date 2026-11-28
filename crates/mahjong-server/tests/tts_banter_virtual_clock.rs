@@ -9,12 +9,14 @@ use common::{
     make_pcm16_mono_wav, no_reaction_wall, pump_ai_turn, tile, tiles, yield_tasks, PlannedReply,
     ScriptedLlmClient, VirtualClient,
 };
+use futures_util::StreamExt;
+use hyper::body::Bytes;
 use mahjong_ai::AiDifficulty;
 use mahjong_core::{
     build_preset_wall, MatchMode, PlayerAction, PlayerEventKind, PresetWallProvider, Seat,
 };
 use mahjong_server::banter::SLOW_THINK_NUDGE_DELAY;
-use mahjong_server::banter_audio::BanterAudioCache;
+use mahjong_server::banter_audio::{BanterAudioCache, BanterAudioSource};
 use mahjong_server::llm::BanterOutput;
 use mahjong_server::pacing::PacingMode;
 use mahjong_server::persona::{PersonaId, PersonaMood};
@@ -23,8 +25,9 @@ use mahjong_server::protocol::{
 };
 use mahjong_server::session::{BoxedWallProvider, TableOptions, TableRuntime, WallProviderFactory};
 use mahjong_server::tts::{
-    TtsAudioOutput, TtsClient, TtsError, TtsFuture, TtsHealthStatus, TtsSynthesisRequest,
-    TTS_COOLDOWN_DURATION, TTS_IN_HAND_DEADLINE_MS, TTS_SETTLEMENT_DEADLINE_MS,
+    PcmAudioFormat, TtsAudioOutput, TtsAudioStream, TtsClient, TtsError, TtsFuture,
+    TtsHealthStatus, TtsSynthesisRequest, DEFAULT_TTS_SAMPLE_RATE, TTS_COOLDOWN_DURATION,
+    TTS_IN_HAND_DEADLINE_MS, TTS_SETTLEMENT_DEADLINE_MS,
 };
 use tokio::sync::Notify;
 
@@ -32,11 +35,22 @@ fn make_sample_wav(tag: u8, payload_len: usize) -> Vec<u8> {
     make_pcm16_mono_wav(payload_len / 2, tag)
 }
 
+struct DropFlag(Arc<AtomicBool>);
+
+impl Drop for DropFlag {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
 #[derive(Debug)]
 enum PlannedTtsReply {
     Immediate(Result<TtsAudioOutput, TtsError>),
     Delayed(Duration, Result<TtsAudioOutput, TtsError>),
     Gated(Arc<Notify>, Result<TtsAudioOutput, TtsError>),
+    StreamChannel(u32, tokio::sync::mpsc::Receiver<Result<Bytes, TtsError>>),
+    /// Hangs awaiting headers until dropped (sets `dropped` flag on drop).
+    HangingHeaders(Arc<AtomicBool>),
 }
 
 struct ScriptedTtsClient {
@@ -143,6 +157,12 @@ impl TtsClient for ScriptedTtsClient {
                         gate.notified().await;
                         res
                     }
+                    PlannedTtsReply::StreamChannel(_, _) | PlannedTtsReply::HangingHeaders(_) => {
+                        Err(TtsError::InvalidResponse {
+                            reason: "StreamChannel/HangingHeaders reply is for synthesize_stream"
+                                .to_string(),
+                        })
+                    }
                 };
             }
             if fail_if_down {
@@ -159,6 +179,69 @@ impl TtsClient for ScriptedTtsClient {
                 wav_bytes: make_sample_wav(0x2A, 960),
                 duration_ms: 950,
             })
+        })
+    }
+
+    fn synthesize_stream(
+        &self,
+        request: TtsSynthesisRequest,
+    ) -> TtsFuture<'_, Result<TtsAudioStream, TtsError>> {
+        self.captured
+            .lock()
+            .expect("lock captured tts")
+            .push(request.clone());
+        let scripted = self.replies.lock().expect("lock tts replies").pop_front();
+        let settlement_override = if request.deadline_ms == TTS_SETTLEMENT_DEADLINE_MS {
+            self.settlement_delay
+                .lock()
+                .expect("lock settlement delay")
+                .clone()
+        } else {
+            None
+        };
+        let fail_if_down = self.fail_on_unhealthy_synth.load(Ordering::SeqCst)
+            && !self.healthy.load(Ordering::SeqCst);
+        Box::pin(async move {
+            let output_to_stream = |output: TtsAudioOutput| {
+                TtsAudioStream::from_chunks(
+                    PcmAudioFormat::PCM_S16LE_24KHZ_MONO,
+                    vec![Ok(Bytes::from(output.wav_bytes))],
+                )
+            };
+            if let Some(next) = scripted {
+                return match next {
+                    PlannedTtsReply::Immediate(res) => res.map(output_to_stream),
+                    PlannedTtsReply::Delayed(delay, res) => {
+                        tokio::time::sleep(delay).await;
+                        res.map(output_to_stream)
+                    }
+                    PlannedTtsReply::Gated(gate, res) => {
+                        gate.notified().await;
+                        res.map(output_to_stream)
+                    }
+                    PlannedTtsReply::StreamChannel(sample_rate, rx) => Ok(
+                        TtsAudioStream::from_channel(PcmAudioFormat::mono(sample_rate), rx),
+                    ),
+                    PlannedTtsReply::HangingHeaders(dropped_flag) => {
+                        let _guard = DropFlag(dropped_flag);
+                        std::future::pending::<Result<TtsAudioStream, TtsError>>().await
+                    }
+                };
+            }
+            if fail_if_down {
+                return Err(TtsError::Transport {
+                    endpoint: "http://virtual-tts.local:8081".to_string(),
+                    reason: "service unavailable".to_string(),
+                });
+            }
+            if let Some((delay, output)) = settlement_override {
+                tokio::time::sleep(delay).await;
+                return Ok(output_to_stream(output));
+            }
+            Ok(output_to_stream(TtsAudioOutput {
+                wav_bytes: make_sample_wav(0x2A, 960),
+                duration_ms: 950,
+            }))
         })
     }
 }
@@ -310,8 +393,8 @@ async fn banter_broadcasts_immediately_without_waiting_on_tts_and_synthesizes_on
     assert!(
         open_msgs.iter().any(|m| matches!(
             m,
-            ServerMessage::TableBanterAudioReady { banter_id, audio_url, duration_ms, .. }
-                if banter_id == "b-1" && audio_url == "/api/banter-audio/b-1" && *duration_ms == 820
+            ServerMessage::TableBanterAudioReady { banter_id, audio_url, sample_rate, .. }
+                if banter_id == "b-1" && audio_url == "/api/banter-audio/b-1" && *sample_rate == DEFAULT_TTS_SAMPLE_RATE
         )),
         "b-1 TableBanterAudioReady missing: {open_msgs:?}"
     );
@@ -383,7 +466,7 @@ async fn banter_broadcasts_immediately_without_waiting_on_tts_and_synthesizes_on
                     banter_id,
                     seat: Seat::South,
                     audio_url,
-                    duration_ms: 1180,
+                    sample_rate: DEFAULT_TTS_SAMPLE_RATE,
                 } if banter_id == "b-2" && audio_url == "/api/banter-audio/b-2"
             )),
             "{label} missing TableBanterAudioReady for b-2: {msgs:?}"
@@ -397,8 +480,8 @@ async fn banter_broadcasts_immediately_without_waiting_on_tts_and_synthesizes_on
     assert_eq!(b2_reqs.len(), 1);
     assert_eq!(b2_reqs[0].persona_id, PersonaId::QuickHothead);
     assert_eq!(b2_reqs[0].mood, PersonaMood::Smug);
-    assert_eq!(b2_reqs[0].format, "wav");
-    assert!(!b2_reqs[0].stream);
+    assert_eq!(b2_reqs[0].format, "pcm");
+    assert!(b2_reqs[0].stream);
     assert_eq!(b2_reqs[0].deadline_ms, TTS_IN_HAND_DEADLINE_MS);
     assert_eq!(
         runtime.get_banter_audio("b-2").as_deref(),
@@ -503,7 +586,7 @@ async fn settlement_quick_emote_and_slow_think_nudge_use_expected_deadlines() {
     assert!(
         after_settle_tts.iter().any(|m| matches!(
             m,
-            ServerMessage::TableBanterAudioReady { banter_id, duration_ms: 2100, .. }
+            ServerMessage::TableBanterAudioReady { banter_id, sample_rate: DEFAULT_TTS_SAMPLE_RATE, .. }
                 if banter_id == &settle_banter_id
         )),
         "settlement audio taking 5500ms must succeed under 6500ms deadline: {after_settle_tts:?}"
@@ -709,7 +792,8 @@ async fn stale_tts_is_discarded_on_deadline_same_seat_override_next_hand_takeove
         )));
 
         // Advance 500ms (still within 5000ms deadline) and trigger West's quick emote -> South emits b-2!
-        // Because b-1 is still in-flight, b-2 waits in the single pending slot (serialized, not sent concurrently).
+        // Under #116 early-stop cancellation, same-seat b-2 immediately cancels in-flight b-1 and
+        // promotes b-2 promptly without waiting on gate_old!
         tokio::time::advance(Duration::from_millis(500)).await;
         west.send(
             &runtime,
@@ -727,13 +811,19 @@ async fn stale_tts_is_discarded_on_deadline_same_seat_override_next_hand_takeove
         assert!(
             !second_msgs.iter().any(|m| matches!(
                 m,
-                ServerMessage::TableBanterAudioReady { banter_id, .. } if banter_id == "b-2"
+                ServerMessage::TableBanterAudioReady { banter_id, .. } if banter_id == "b-1"
             )),
-            "b-2 must wait for in-flight b-1 under single-in-flight serialization: {second_msgs:?}"
+            "superseded same-seat TTS b-1 must be cancelled and discarded: {second_msgs:?}"
+        );
+        assert!(
+            second_msgs.iter().any(|m| matches!(
+                m,
+                ServerMessage::TableBanterAudioReady { banter_id, seat: Seat::South, .. } if banter_id == "b-2"
+            )),
+            "same-seat b-2 must immediately cancel b-1 and broadcast TableBanterAudioReady: {second_msgs:?}"
         );
 
-        // Now release b-1's gated TTS -> b-1 is discarded as stale (South moved to b-2),
-        // AND b-2 immediately promotes from the pending slot and broadcasts TableBanterAudioReady!
+        // Even if gate_old is later notified, cancelled b-1 never produces audio.
         gate_old.notify_waiters();
         yield_tasks().await;
         let after_release = east.drain_all();
@@ -742,14 +832,7 @@ async fn stale_tts_is_discarded_on_deadline_same_seat_override_next_hand_takeove
                 m,
                 ServerMessage::TableBanterAudioReady { banter_id, .. } if banter_id == "b-1"
             )),
-            "superseded same-seat TTS b-1 must be discarded: {after_release:?}"
-        );
-        assert!(
-            after_release.iter().any(|m| matches!(
-                m,
-                ServerMessage::TableBanterAudioReady { banter_id, seat: Seat::South, .. } if banter_id == "b-2"
-            )),
-            "queued b-2 must promote immediately after b-1 finishes: {after_release:?}"
+            "superseded same-seat TTS b-1 must stay discarded: {after_release:?}"
         );
         assert!(runtime.get_banter_audio("b-1").is_none());
         assert!(runtime.get_banter_audio("b-2").is_some());
@@ -1303,7 +1386,7 @@ async fn runtime_audio_cache_respects_lru_ttl_and_no_tts_emits_banter_id_only() 
     assert!(runtime.get_banter_audio("b-3").is_none());
 
     // 2. No TTS configured (`--no-tts` mode): Hello immediately sends TtsStatusNotice(available=false)
-    // so clients with `hide_banter_bubble_with_voice` auto-restore bubbles, while TableBanter still carries banter_id
+    // so voice-first clients auto-restore bubbles, while TableBanter still carries banter_id
     // and zero audio synthesis events occur.
     let wall2 = no_reaction_wall();
     let factory2: WallProviderFactory = Arc::new(move || {
@@ -1532,7 +1615,7 @@ async fn timeout_and_deadline_exceeded_emit_fallback_without_tripping_circuit_br
     assert!(
         m4.iter().any(|m| matches!(
             m,
-            ServerMessage::TableBanterAudioReady { banter_id, duration_ms: 910, .. }
+            ServerMessage::TableBanterAudioReady { banter_id, sample_rate: DEFAULT_TTS_SAMPLE_RATE, .. }
                 if banter_id == "b-4"
         )),
         "synthesis #4 must succeed without cooldown after timeouts: {m4:?}"
@@ -1662,10 +1745,15 @@ async fn single_in_flight_slot_supersedes_queued_line_and_emits_fallback() {
         .expect("b-2 banter");
     assert_eq!(b2_id, "b-2");
     assert_ne!(b2_seat, b1_seat);
+    assert_eq!(
+        tts.captured().len(),
+        1,
+        "must keep strictly 1 in-flight request while b-1 is running and b-2 is in pending slot"
+    );
 
     // 3. After East's 4s emote cooldown (t = 4.3s < 5s TTS deadline), East sends QuickEmote(IsThatIt, idx 0) ->
     // wakes seat A again (b-3): b-3 supersedes b-2 (different seat!) in the pending slot -> emits
-    // TableBanterAudioFallback(b-2) immediately, AND supersedes b-1 on seat A!
+    // TableBanterAudioFallback(b-2) immediately, cancels in-flight same-seat b-1 early, and promotes b-3!
     tokio::time::advance(Duration::from_millis(4100)).await;
     east.send(
         &runtime,
@@ -1677,11 +1765,6 @@ async fn single_in_flight_slot_supersedes_queued_line_and_emits_fallback() {
     yield_tasks().await;
 
     let after_emotes = east.drain_all();
-    assert_eq!(
-        tts.captured().len(),
-        1,
-        "must keep strictly 1 in-flight request while b-1 is running"
-    );
     assert!(
         after_emotes.iter().any(|m| matches!(
             m,
@@ -1690,26 +1773,29 @@ async fn single_in_flight_slot_supersedes_queued_line_and_emits_fallback() {
         )),
         "superseded queued b-2 must emit TableBanterAudioFallback immediately: {after_emotes:?}"
     );
-
-    // Release b-1 -> b-1 is discarded as stale (seat A moved to b-3), AND b-3 promotes directly (b-2 was NEVER sent!).
-    gate_first.notify_waiters();
-    yield_tasks().await;
-    let after_release = east.drain_all();
     assert!(
-        !after_release.iter().any(|m| matches!(
+        !after_emotes.iter().any(|m| matches!(
             m,
             ServerMessage::TableBanterAudioReady { banter_id, .. } if banter_id == "b-1"
         )),
-        "b-1 was superseded by same-seat reply and must not broadcast stale audio: {after_release:?}"
+        "b-1 was cancelled early by same-seat reply and must not broadcast stale audio: {after_emotes:?}"
     );
     assert!(
-        after_release.iter().any(|m| matches!(
+        after_emotes.iter().any(|m| matches!(
             m,
-            ServerMessage::TableBanterAudioReady { banter_id, duration_ms: 830, .. }
+            ServerMessage::TableBanterAudioReady { banter_id, sample_rate: DEFAULT_TTS_SAMPLE_RATE, .. }
                 if banter_id == "b-3"
         )),
-        "latest queued b-3 must promote and finish after b-1: {after_release:?}"
+        "latest queued b-3 must promote immediately once same-seat b-1 is cancelled: {after_emotes:?}"
     );
+
+    // Notifying gate_first afterwards is a no-op; b-2 was NEVER sent!
+    gate_first.notify_waiters();
+    yield_tasks().await;
+    assert!(!east.drain_all().iter().any(|m| matches!(
+        m,
+        ServerMessage::TableBanterAudioReady { banter_id, .. } if banter_id == "b-1"
+    )));
     let sent_ids: Vec<String> = tts.captured().into_iter().map(|r| r.request_id).collect();
     assert_eq!(sent_ids, vec!["b-1".to_string(), "b-3".to_string()]);
 }
@@ -1786,5 +1872,1133 @@ async fn silent_mood_decision_emits_persona_mood_updated_without_triggering_tts_
         tts.captured().is_empty(),
         "speak: false must never invoke TtsClient::synthesize, got {:?}",
         tts.captured()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn streaming_tts_broadcasts_ready_on_first_chunk_before_completion_and_fans_out_even_pcm() {
+    let (chunk_tx, chunk_rx) = tokio::sync::mpsc::channel(8);
+    let llm = ScriptedLlmClient::from_outputs(vec![BanterOutput {
+        speak: true,
+        mood: PersonaMood::Smug,
+        text: "首包一到立刻开播！".to_string(),
+    }]);
+    let tts = ScriptedTtsClient::new(true, vec![PlannedTtsReply::StreamChannel(24_000, chunk_rx)]);
+    let wall = no_reaction_wall();
+    let factory: WallProviderFactory = Arc::new(move || {
+        BoxedWallProvider(Box::new(PresetWallProvider::single(
+            Seat::East,
+            wall.clone(),
+        )))
+    });
+    let runtime = TableRuntime::with_options(
+        8789,
+        None,
+        TableOptions::with_wall_factory(601, factory)
+            .with_pacing(PacingMode::Immediate)
+            .with_llm_client(llm)
+            .with_tts_client(tts.clone()),
+    );
+    let mut east = VirtualClient::connect(&runtime, "e1", "小王").await;
+    let _ = start_solo_match(&runtime, &mut east).await;
+    yield_tasks().await;
+    let _ = east.drain_all();
+
+    east.send(
+        &runtime,
+        &ClientMessage::SendQuickEmote {
+            emote: QuickEmote::NicePlay,
+        },
+    )
+    .await;
+    yield_tasks().await;
+
+    // TableBanter arrives immediately, while TableBanterAudioReady waits for the first complete PCM sample.
+    let initial = east.drain_all();
+    let banter_seat = initial
+        .iter()
+        .find_map(|m| match m {
+            ServerMessage::TableBanter {
+                banter_id, seat, ..
+            } if banter_id == "b-1" => Some(*seat),
+            _ => None,
+        })
+        .expect("expected TableBanter b-1");
+    assert!(!initial
+        .iter()
+        .any(|m| matches!(m, ServerMessage::TableBanterAudioReady { .. })));
+
+    // Single odd byte cannot form a PCM16 sample yet -> still no TableBanterAudioReady.
+    chunk_tx
+        .send(Ok(Bytes::from_static(&[0x11])))
+        .await
+        .expect("send 1st odd byte");
+    yield_tasks().await;
+    assert!(!east
+        .drain_all()
+        .iter()
+        .any(|m| matches!(m, ServerMessage::TableBanterAudioReady { .. })));
+
+    // Next 4 bytes complete [0x11, 0x22, 0x33, 0x44] and carry 0x55 -> TableBanterAudioReady fires immediately!
+    chunk_tx
+        .send(Ok(Bytes::from_static(&[0x22, 0x33, 0x44, 0x55])))
+        .await
+        .expect("send 2nd chunk");
+    yield_tasks().await;
+    let ready_msgs = east.drain_all();
+    assert!(
+        ready_msgs.iter().any(|m| matches!(
+            m,
+            ServerMessage::TableBanterAudioReady {
+                banter_id,
+                seat,
+                audio_url,
+                sample_rate: 24_000,
+            } if banter_id == "b-1" && *seat == banter_seat && audio_url == "/api/banter-audio/b-1"
+        )),
+        "expected TableBanterAudioReady right after first complete PCM chunk: {ready_msgs:?}"
+    );
+
+    // Early reader subscribes while upstream is still open.
+    let BanterAudioSource::Active {
+        format,
+        stream: early_stream,
+    } = runtime.open_banter_audio("b-1").expect("open early stream")
+    else {
+        panic!("expected live Active stream before upstream EOF");
+    };
+    assert_eq!(format, PcmAudioFormat::PCM_S16LE_24KHZ_MONO);
+    let mut early_rx = Box::pin(early_stream.into_chunk_stream());
+    assert_eq!(
+        early_rx.next().await.unwrap().unwrap(),
+        Bytes::from_static(&[0x11, 0x22, 0x33, 0x44])
+    );
+
+    // Push remaining bytes [0x66, 0x77, 0x88] -> joins carry 0x55 to emit [0x55, 0x66, 0x77, 0x88].
+    chunk_tx
+        .send(Ok(Bytes::from_static(&[0x66, 0x77, 0x88])))
+        .await
+        .expect("send tail chunk");
+    yield_tasks().await;
+
+    // Late reader connects mid-stream and catches up from byte 0.
+    let BanterAudioSource::Active {
+        stream: late_stream,
+        ..
+    } = runtime.open_banter_audio("b-1").expect("open late stream")
+    else {
+        panic!("expected live Active stream for late reader");
+    };
+    let mut late_rx = Box::pin(late_stream.into_chunk_stream());
+
+    // Close upstream stream -> both readers drain to EOF and entry moves into LRU cache.
+    drop(chunk_tx);
+    yield_tasks().await;
+
+    let mut early_rest = Vec::new();
+    while let Some(Ok(chunk)) = early_rx.next().await {
+        early_rest.extend_from_slice(&chunk);
+    }
+    assert_eq!(early_rest, vec![0x55, 0x66, 0x77, 0x88]);
+
+    let mut late_all = Vec::new();
+    while let Some(Ok(chunk)) = late_rx.next().await {
+        late_all.extend_from_slice(&chunk);
+    }
+    assert_eq!(
+        late_all,
+        vec![0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]
+    );
+
+    let BanterAudioSource::Cached { pcm_bytes, .. } =
+        runtime.open_banter_audio("b-1").expect("cached after EOF")
+    else {
+        panic!("expected Cached entry after upstream EOF");
+    };
+    assert_eq!(
+        pcm_bytes.as_ref(),
+        &[0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]
+    );
+    assert_eq!(tts.captured().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn stage1_ttfa_deadline_aborts_stalled_headers_and_first_chunk_without_tripping_breaker() {
+    let headers_dropped = Arc::new(AtomicBool::new(false));
+    let (stalled_chunk_tx, stalled_chunk_rx) = tokio::sync::mpsc::channel(4);
+    let (settle_stalled_tx, settle_stalled_rx) = tokio::sync::mpsc::channel(4);
+
+    let llm = ScriptedLlmClient::with_banter_fn(|req| {
+        if req.user_prompt.contains("牌友接茬判断") {
+            return Ok(BanterOutput::silent(PersonaMood::Deadpan));
+        }
+        Ok(BanterOutput {
+            speak: true,
+            mood: PersonaMood::Smug,
+            text: "首包超时必须截断且绝不熔断！".to_string(),
+        })
+    });
+    let tts = ScriptedTtsClient::new(
+        true,
+        vec![
+            // #1: Headers hang forever -> must abort at 5,000ms in-hand TTFA deadline.
+            PlannedTtsReply::HangingHeaders(Arc::clone(&headers_dropped)),
+            // #2: Headers arrive immediately, but first PCM chunk stalls forever -> must abort at 5,000ms.
+            PlannedTtsReply::StreamChannel(24_000, stalled_chunk_rx),
+            // #3: Post-hand settlement first chunk stalls forever -> must stay alive at 5,500ms, abort at 6,500ms.
+            PlannedTtsReply::StreamChannel(24_000, settle_stalled_rx),
+            // #4: Next synthesis immediately succeeds (proves 3 TTFA timeouts never tripped 15s breaker!).
+            PlannedTtsReply::Immediate(Ok(TtsAudioOutput {
+                wav_bytes: make_sample_wav(0x99, 640),
+                duration_ms: 400,
+            })),
+        ],
+    );
+
+    let runtime = TableRuntime::with_options(
+        8789,
+        None,
+        TableOptions::with_wall_factory(701, instant_tsumo_then_no_reaction_walls())
+            .with_pacing(PacingMode::Immediate)
+            .with_llm_client(llm)
+            .with_tts_client(tts.clone()),
+    );
+    let mut east = VirtualClient::connect(&runtime, "e1", "小王").await;
+    let mut west = VirtualClient::connect(&runtime, "w1", "阿西").await;
+    let mut north = VirtualClient::connect(&runtime, "n1", "阿北").await;
+    for (c, seat) in [
+        (&mut east, Seat::East),
+        (&mut west, Seat::West),
+        (&mut north, Seat::North),
+    ] {
+        c.send(&runtime, &ClientMessage::JoinSeat { seat: Some(seat) })
+            .await;
+        let _ = c.recv_snapshot().await;
+    }
+    east.send(
+        &runtime,
+        &ClientMessage::SetSeatPersona {
+            seat: Seat::South,
+            persona_id: Some(PersonaId::QuickHothead),
+        },
+    )
+    .await;
+    east.send(&runtime, &ClientMessage::StartMatch).await;
+    let start_snap = east.recv_snapshot().await;
+    east.send(
+        &runtime,
+        &ClientMessage::SetSlowThinkNudge { enabled: false },
+    )
+    .await;
+
+    // #1: Headers stall past 5000ms -> aborted right at 5000ms, TableBanterAudioFallback("b-1"), no breaker.
+    east.send(
+        &runtime,
+        &ClientMessage::SendQuickEmote {
+            emote: QuickEmote::NicePlay,
+        },
+    )
+    .await;
+    yield_tasks().await;
+    let _ = east.drain_all();
+    assert!(!headers_dropped.load(Ordering::SeqCst));
+
+    tokio::time::advance(Duration::from_millis(4900)).await;
+    yield_tasks().await;
+    assert!(
+        !headers_dropped.load(Ordering::SeqCst),
+        "must not abort before 5000ms in-hand deadline"
+    );
+
+    tokio::time::advance(Duration::from_millis(150)).await;
+    yield_tasks().await;
+    assert!(
+        headers_dropped.load(Ordering::SeqCst),
+        "must abort stalled upstream header request at 5000ms TTFA deadline"
+    );
+    let m1 = east.drain_all();
+    assert!(
+        m1.iter().any(|m| matches!(
+            m,
+            ServerMessage::TableBanterAudioFallback { banter_id, seat: Seat::South }
+                if banter_id == "b-1"
+        )),
+        "expected TableBanterAudioFallback(b-1): {m1:?}"
+    );
+    assert!(!m1
+        .iter()
+        .any(|m| matches!(m, ServerMessage::TtsStatusNotice { .. })));
+
+    // #2: Headers arrive immediately, first chunk stalls past 5000ms -> upstream channel closed at 5000ms.
+    west.send(
+        &runtime,
+        &ClientMessage::SendQuickEmote {
+            emote: QuickEmote::IsThatIt,
+        },
+    )
+    .await;
+    yield_tasks().await;
+    let _ = east.drain_all();
+    assert!(!stalled_chunk_tx.is_closed());
+
+    tokio::time::advance(Duration::from_millis(5050)).await;
+    yield_tasks().await;
+    assert!(
+        stalled_chunk_tx.is_closed(),
+        "must drop upstream stream when first PCM chunk exceeds 5000ms TTFA deadline"
+    );
+    let m2 = east.drain_all();
+    assert!(
+        m2.iter().any(|m| matches!(
+            m,
+            ServerMessage::TableBanterAudioFallback { banter_id, seat: Seat::South }
+                if banter_id == "b-2"
+        )),
+        "expected TableBanterAudioFallback(b-2): {m2:?}"
+    );
+    assert!(!m2
+        .iter()
+        .any(|m| matches!(m, ServerMessage::TtsStatusNotice { .. })));
+
+    // #3: Post-hand settlement uses 6500ms TTFA deadline: still open at 5500ms, aborted at 6500ms.
+    east.send(
+        &runtime,
+        &ClientMessage::SubmitAction {
+            expected_seq: start_snap.seq,
+            client_action_id: "win-h1".to_string(),
+            action: PlayerAction::Tsumo,
+        },
+    )
+    .await;
+    yield_tasks().await;
+    let settle_msgs = east.drain_all();
+    let settled_seq = settle_msgs
+        .iter()
+        .filter_map(|m| match m {
+            ServerMessage::EventBatch { to_seq, .. } => Some(*to_seq),
+            _ => None,
+        })
+        .next_back()
+        .expect("settled seq");
+    assert!(!settle_stalled_tx.is_closed());
+
+    tokio::time::advance(Duration::from_millis(5500)).await;
+    yield_tasks().await;
+    assert!(
+        !settle_stalled_tx.is_closed(),
+        "settlement TTFA must remain open past 5500ms (6500ms deadline)"
+    );
+
+    tokio::time::advance(Duration::from_millis(1050)).await;
+    yield_tasks().await;
+    assert!(
+        settle_stalled_tx.is_closed(),
+        "settlement TTFA must abort stalled first chunk at 6500ms deadline"
+    );
+    let m3 = east.drain_all();
+    assert!(
+        m3.iter().any(|m| matches!(
+            m,
+            ServerMessage::TableBanterAudioFallback { banter_id, seat: Seat::South }
+                if banter_id == "b-3"
+        )),
+        "expected TableBanterAudioFallback(b-3): {m3:?}"
+    );
+    assert!(!m3
+        .iter()
+        .any(|m| matches!(m, ServerMessage::TtsStatusNotice { .. })));
+
+    // #4: Confirm next hand and trigger immediate synthesis -> succeeds with ZERO breaker cooldown!
+    for (c, cid) in [
+        (&mut east, "ok-e"),
+        (&mut west, "ok-w"),
+        (&mut north, "ok-n"),
+    ] {
+        c.send(
+            &runtime,
+            &ClientMessage::SubmitAction {
+                expected_seq: settled_seq,
+                client_action_id: cid.to_string(),
+                action: PlayerAction::ConfirmNextHand,
+            },
+        )
+        .await;
+    }
+    yield_tasks().await;
+    let _ = east.drain_all();
+
+    east.send(
+        &runtime,
+        &ClientMessage::SendQuickEmote {
+            emote: QuickEmote::GoingBig,
+        },
+    )
+    .await;
+    yield_tasks().await;
+    let m4 = east.drain_all();
+    assert!(
+        m4.iter().any(|m| matches!(
+            m,
+            ServerMessage::TableBanterAudioReady { banter_id, .. } if banter_id == "b-4"
+        )),
+        "synthesis after 3 TTFA timeouts must succeed without breaker cooldown: {m4:?}"
+    );
+    assert!(!m4
+        .iter()
+        .any(|m| matches!(m, ServerMessage::TtsStatusNotice { .. })));
+}
+
+#[tokio::test(start_paused = true)]
+async fn stage2_inter_chunk_idle_cap_and_mid_stream_error_close_cleanly_without_fallback_or_breaker(
+) {
+    let (idle_tx, idle_rx) = tokio::sync::mpsc::channel(8);
+    let (cap_tx, cap_rx) = tokio::sync::mpsc::channel(16);
+    let (err_tx, err_rx) = tokio::sync::mpsc::channel(8);
+
+    let llm = ScriptedLlmClient::with_banter_fn(|req| {
+        if req.user_prompt.contains("牌友接茬判断") {
+            return Ok(BanterOutput::silent(PersonaMood::Deadpan));
+        }
+        Ok(BanterOutput {
+            speak: true,
+            mood: PersonaMood::Smug,
+            text: "播中超时与异常只平滑收尾不弹字不熔断！".to_string(),
+        })
+    });
+    let tts = ScriptedTtsClient::new(
+        true,
+        vec![
+            PlannedTtsReply::StreamChannel(24_000, idle_rx),
+            PlannedTtsReply::StreamChannel(24_000, cap_rx),
+            PlannedTtsReply::StreamChannel(24_000, err_rx),
+            PlannedTtsReply::Immediate(Ok(TtsAudioOutput {
+                wav_bytes: make_sample_wav(0xAA, 640),
+                duration_ms: 400,
+            })),
+        ],
+    );
+
+    let wall = no_reaction_wall();
+    let factory: WallProviderFactory = Arc::new(move || {
+        BoxedWallProvider(Box::new(PresetWallProvider::single(
+            Seat::East,
+            wall.clone(),
+        )))
+    });
+    let runtime = TableRuntime::with_options(
+        8789,
+        None,
+        TableOptions::with_wall_factory(702, factory)
+            .with_pacing(PacingMode::Immediate)
+            .with_llm_client(llm)
+            .with_tts_client(tts.clone()),
+    );
+    let mut east = VirtualClient::connect(&runtime, "e1", "小王").await;
+    let mut west = VirtualClient::connect(&runtime, "w1", "阿西").await;
+    let mut north = VirtualClient::connect(&runtime, "n1", "阿北").await;
+    for (c, seat) in [
+        (&mut east, Seat::East),
+        (&mut west, Seat::West),
+        (&mut north, Seat::North),
+    ] {
+        c.send(&runtime, &ClientMessage::JoinSeat { seat: Some(seat) })
+            .await;
+        let _ = c.recv_snapshot().await;
+    }
+    east.send(&runtime, &ClientMessage::StartMatch).await;
+    let _ = east.recv_snapshot().await;
+    east.send(
+        &runtime,
+        &ClientMessage::SetSlowThinkNudge { enabled: false },
+    )
+    .await;
+
+    // Subcase A: Inter-chunk idle timeout (~3,000ms) after chunk 1.
+    east.send(
+        &runtime,
+        &ClientMessage::SendQuickEmote {
+            emote: QuickEmote::NicePlay,
+        },
+    )
+    .await;
+    yield_tasks().await;
+    idle_tx
+        .send(Ok(Bytes::from_static(&[0x10, 0x20, 0x30, 0x40])))
+        .await
+        .expect("send chunk 1");
+    yield_tasks().await;
+    let ready1 = east.drain_all();
+    assert!(ready1.iter().any(|m| matches!(
+        m,
+        ServerMessage::TableBanterAudioReady { banter_id, .. } if banter_id == "b-1"
+    )));
+    let BanterAudioSource::Active { stream: s1, .. } =
+        runtime.open_banter_audio("b-1").expect("open b-1 active")
+    else {
+        panic!("expected active stream b-1");
+    };
+    let mut s1_rx = Box::pin(s1.into_chunk_stream());
+    assert_eq!(
+        s1_rx.next().await.unwrap().unwrap(),
+        Bytes::from_static(&[0x10, 0x20, 0x30, 0x40])
+    );
+
+    // Advance 3,050ms with no new chunks -> upstream aborted, downstream cleanly hits EOF, no fallback, no breaker.
+    tokio::time::advance(Duration::from_millis(3050)).await;
+    yield_tasks().await;
+    assert!(
+        idle_tx.is_closed(),
+        "inter-chunk 3000ms idle timeout must abort upstream stream"
+    );
+    assert!(
+        s1_rx.next().await.is_none(),
+        "downstream subscriber must cleanly converge to EOF on idle timeout"
+    );
+    let after_idle = east.drain_all();
+    assert!(!after_idle.iter().any(|m| matches!(
+        m,
+        ServerMessage::TableBanterAudioFallback { .. } | ServerMessage::TtsStatusNotice { .. }
+    )));
+
+    // Subcase B: Total stream duration hard cap (~15s) even while chunks keep trickling every 2s.
+    west.send(
+        &runtime,
+        &ClientMessage::SendQuickEmote {
+            emote: QuickEmote::IsThatIt,
+        },
+    )
+    .await;
+    yield_tasks().await;
+    cap_tx
+        .send(Ok(Bytes::from_static(&[0x01, 0x02])))
+        .await
+        .expect("cap chunk 0");
+    yield_tasks().await;
+    let ready2 = east.drain_all();
+    assert!(ready2.iter().any(|m| matches!(
+        m,
+        ServerMessage::TableBanterAudioReady { banter_id, .. } if banter_id == "b-2"
+    )));
+    let BanterAudioSource::Active { stream: s2, .. } =
+        runtime.open_banter_audio("b-2").expect("open b-2 active")
+    else {
+        panic!("expected active stream b-2");
+    };
+    let mut s2_rx = Box::pin(s2.into_chunk_stream());
+    assert_eq!(
+        s2_rx.next().await.unwrap().unwrap(),
+        Bytes::from_static(&[0x01, 0x02])
+    );
+
+    // Send a chunk every 2s up to 14s (stays alive), then advance past 15s cap!
+    for i in 0..7u8 {
+        tokio::time::advance(Duration::from_secs(2)).await;
+        yield_tasks().await;
+        assert!(
+            !cap_tx.is_closed(),
+            "stream must remain open before 15s hard cap (tick {i})"
+        );
+        cap_tx
+            .send(Ok(Bytes::from(vec![i, i + 1])))
+            .await
+            .expect("trickle chunk");
+        yield_tasks().await;
+    }
+    tokio::time::advance(Duration::from_millis(1100)).await;
+    yield_tasks().await;
+    assert!(
+        cap_tx.is_closed(),
+        "15s hard cap must abort upstream stream even with active trickling chunks"
+    );
+    while s2_rx.next().await.is_some() {}
+    let after_cap = east.drain_all();
+    assert!(!after_cap.iter().any(|m| matches!(
+        m,
+        ServerMessage::TableBanterAudioFallback { .. } | ServerMessage::TtsStatusNotice { .. }
+    )));
+
+    // Subcase C: Mid-stream transport error after chunk 1 -> clean EOF, no fallback, no breaker trip.
+    north
+        .send(
+            &runtime,
+            &ClientMessage::SendQuickEmote {
+                emote: QuickEmote::HurryUp,
+            },
+        )
+        .await;
+    yield_tasks().await;
+    err_tx
+        .send(Ok(Bytes::from_static(&[0xAA, 0xBB])))
+        .await
+        .expect("err chunk 1");
+    yield_tasks().await;
+    let ready3 = east.drain_all();
+    assert!(ready3.iter().any(|m| matches!(
+        m,
+        ServerMessage::TableBanterAudioReady { banter_id, .. } if banter_id == "b-3"
+    )));
+    let BanterAudioSource::Active { stream: s3, .. } =
+        runtime.open_banter_audio("b-3").expect("open b-3 active")
+    else {
+        panic!("expected active stream b-3");
+    };
+    let mut s3_rx = Box::pin(s3.into_chunk_stream());
+    assert_eq!(
+        s3_rx.next().await.unwrap().unwrap(),
+        Bytes::from_static(&[0xAA, 0xBB])
+    );
+
+    err_tx
+        .send(Err(TtsError::Transport {
+            endpoint: "http://virtual-tts.local:8081".to_string(),
+            reason: "connection reset mid-stream".to_string(),
+        }))
+        .await
+        .expect("send mid-stream transport error");
+    yield_tasks().await;
+    assert!(
+        s3_rx.next().await.is_none(),
+        "downstream must cleanly EOF on mid-stream upstream error"
+    );
+    let after_err = east.drain_all();
+    assert!(!after_err.iter().any(|m| matches!(
+        m,
+        ServerMessage::TableBanterAudioFallback { .. } | ServerMessage::TtsStatusNotice { .. }
+    )));
+
+    // Subcase D: Immediate next banter synthesizes cleanly (proves none of Stage 2 failures tripped breaker).
+    east.send(
+        &runtime,
+        &ClientMessage::SendQuickEmote {
+            emote: QuickEmote::GoingBig,
+        },
+    )
+    .await;
+    yield_tasks().await;
+    let after_next = east.drain_all();
+    assert!(
+        after_next.iter().any(|m| matches!(
+            m,
+            ServerMessage::TableBanterAudioReady { banter_id, .. } if banter_id == "b-4"
+        )),
+        "subsequent banter must succeed without breaker cooldown: {after_next:?}"
+    );
+    assert!(!after_next
+        .iter()
+        .any(|m| matches!(m, ServerMessage::TtsStatusNotice { .. })));
+}
+
+#[tokio::test(start_paused = true)]
+async fn early_stop_cancels_in_flight_stream_on_same_seat_preemption_and_takeover_while_promoting_valid_pending(
+) {
+    // Part A: Same-seat preemption immediately closes upstream stream, converges downstream to EOF,
+    // and schedules the new same-seat banter promptly.
+    {
+        let (tx1, rx1) = tokio::sync::mpsc::channel(4);
+        let llm = ScriptedLlmClient::with_banter_fn(|req| {
+            if req.user_prompt.contains("牌友接茬判断") {
+                return Ok(BanterOutput::silent(PersonaMood::Deadpan));
+            }
+            Ok(BanterOutput {
+                speak: true,
+                mood: PersonaMood::Smug,
+                text: "同座新台词立刻打断旧流！".to_string(),
+            })
+        });
+        let tts = ScriptedTtsClient::new(
+            true,
+            vec![
+                PlannedTtsReply::StreamChannel(24_000, rx1),
+                PlannedTtsReply::Immediate(Ok(TtsAudioOutput {
+                    wav_bytes: make_sample_wav(0xB2, 640),
+                    duration_ms: 400,
+                })),
+            ],
+        );
+        let wall = no_reaction_wall();
+        let factory: WallProviderFactory = Arc::new(move || {
+            BoxedWallProvider(Box::new(PresetWallProvider::single(
+                Seat::East,
+                wall.clone(),
+            )))
+        });
+        let runtime = TableRuntime::with_options(
+            8789,
+            None,
+            TableOptions::with_wall_factory(703, factory)
+                .with_pacing(PacingMode::Immediate)
+                .with_llm_client(llm)
+                .with_tts_client(tts.clone()),
+        );
+        let mut east = VirtualClient::connect(&runtime, "e1", "小王").await;
+        let mut west = VirtualClient::connect(&runtime, "w1", "阿西").await;
+        let mut north = VirtualClient::connect(&runtime, "n1", "阿北").await;
+        for (c, seat) in [
+            (&mut east, Seat::East),
+            (&mut west, Seat::West),
+            (&mut north, Seat::North),
+        ] {
+            c.send(&runtime, &ClientMessage::JoinSeat { seat: Some(seat) })
+                .await;
+            let _ = c.recv_snapshot().await;
+        }
+        east.send(&runtime, &ClientMessage::StartMatch).await;
+        let _ = east.recv_snapshot().await;
+        east.send(
+            &runtime,
+            &ClientMessage::SetSlowThinkNudge { enabled: false },
+        )
+        .await;
+
+        east.send(
+            &runtime,
+            &ClientMessage::SendQuickEmote {
+                emote: QuickEmote::NicePlay,
+            },
+        )
+        .await;
+        yield_tasks().await;
+        tx1.send(Ok(Bytes::from_static(&[0x11, 0x22, 0x33, 0x44])))
+            .await
+            .expect("send b-1 chunk 1");
+        yield_tasks().await;
+        let ready1 = east.drain_all();
+        assert!(ready1.iter().any(|m| matches!(
+            m,
+            ServerMessage::TableBanterAudioReady { banter_id, .. } if banter_id == "b-1"
+        )));
+        let BanterAudioSource::Active { stream: s1, .. } =
+            runtime.open_banter_audio("b-1").expect("open active b-1")
+        else {
+            panic!("expected active stream for b-1");
+        };
+        let mut s1_rx = Box::pin(s1.into_chunk_stream());
+        assert_eq!(
+            s1_rx.next().await.unwrap().unwrap(),
+            Bytes::from_static(&[0x11, 0x22, 0x33, 0x44])
+        );
+        assert!(!tx1.is_closed());
+
+        // Same AI seat (South) produces b-2 -> b-1 upstream must close immediately, downstream EOFs, b-2 runs!
+        west.send(
+            &runtime,
+            &ClientMessage::SendQuickEmote {
+                emote: QuickEmote::IsThatIt,
+            },
+        )
+        .await;
+        yield_tasks().await;
+        assert!(
+            tx1.is_closed(),
+            "same-seat preemption must immediately close in-flight upstream stream"
+        );
+        assert!(
+            s1_rx.next().await.is_none(),
+            "cancelled stream subscriber must cleanly converge to EOF"
+        );
+        let ready2 = east.drain_all();
+        assert!(
+            ready2.iter().any(|m| matches!(
+                m,
+                ServerMessage::TableBanterAudioReady { banter_id, seat: Seat::South, .. }
+                    if banter_id == "b-2"
+            )),
+            "preempting same-seat banter b-2 must be scheduled immediately: {ready2:?}"
+        );
+        assert_eq!(tts.captured().len(), 2);
+    }
+
+    // Part B: Human takeover of in-flight AI seat cancels its upstream stream AND immediately
+    // promotes another AI seat's valid pending-slot task!
+    {
+        let (tx_active, rx_active) = tokio::sync::mpsc::channel(4);
+        let llm = ScriptedLlmClient::with_banter_fn(|req| {
+            if req.user_prompt.contains("牌友接茬判断") {
+                return Ok(BanterOutput::silent(PersonaMood::Deadpan));
+            }
+            Ok(BanterOutput {
+                speak: true,
+                mood: PersonaMood::Smug,
+                text: "接管某座后其他座待发语音立刻顶上！".to_string(),
+            })
+        });
+        let tts = ScriptedTtsClient::new(
+            true,
+            vec![
+                PlannedTtsReply::StreamChannel(24_000, rx_active),
+                PlannedTtsReply::Immediate(Ok(TtsAudioOutput {
+                    wav_bytes: make_sample_wav(0xC2, 640),
+                    duration_ms: 400,
+                })),
+            ],
+        );
+        let wall = no_reaction_wall();
+        let factory: WallProviderFactory = Arc::new(move || {
+            BoxedWallProvider(Box::new(PresetWallProvider::single(
+                Seat::East,
+                wall.clone(),
+            )))
+        });
+        let runtime = TableRuntime::with_options(
+            8789,
+            None,
+            TableOptions::with_wall_factory(704, factory)
+                .with_pacing(PacingMode::Immediate)
+                .with_llm_client(llm)
+                .with_tts_client(tts.clone()),
+        );
+        let mut east = VirtualClient::connect(&runtime, "e1", "小王").await;
+        let mut west = VirtualClient::connect(&runtime, "w1", "阿西").await;
+        let mut observer = VirtualClient::connect(&runtime, "obs", "客串").await;
+        for (c, seat) in [(&mut east, Seat::East), (&mut west, Seat::West)] {
+            c.send(&runtime, &ClientMessage::JoinSeat { seat: Some(seat) })
+                .await;
+            let _ = c.recv_snapshot().await;
+        }
+        east.send(&runtime, &ClientMessage::StartMatch).await;
+        let _ = east.recv_snapshot().await;
+        let _ = west.recv_snapshot().await;
+        let _ = observer.recv_snapshot().await;
+        east.send(
+            &runtime,
+            &ClientMessage::SetSlowThinkNudge { enabled: false },
+        )
+        .await;
+
+        // 1. East triggers AI seat A -> b-1 streams chunk 1 and stays open.
+        east.send(
+            &runtime,
+            &ClientMessage::SendQuickEmote {
+                emote: QuickEmote::IsThatIt,
+            },
+        )
+        .await;
+        yield_tasks().await;
+        tx_active
+            .send(Ok(Bytes::from_static(&[0x55, 0x66])))
+            .await
+            .expect("send active chunk 1");
+        yield_tasks().await;
+        let m1 = east.drain_all();
+        let b1_seat = m1
+            .iter()
+            .find_map(|m| match m {
+                ServerMessage::TableBanter {
+                    banter_id, seat, ..
+                } if banter_id == "b-1" => Some(*seat),
+                _ => None,
+            })
+            .expect("b-1 seat");
+        let BanterAudioSource::Active { stream: s1, .. } =
+            runtime.open_banter_audio("b-1").expect("open active b-1")
+        else {
+            panic!("expected active stream b-1");
+        };
+        let mut s1_rx = Box::pin(s1.into_chunk_stream());
+        assert_eq!(
+            s1_rx.next().await.unwrap().unwrap(),
+            Bytes::from_static(&[0x55, 0x66])
+        );
+
+        // 2. West triggers OTHER AI seat B -> b-2 enters pending slot (tts.captured().len() stays 1).
+        west.send(
+            &runtime,
+            &ClientMessage::SendQuickEmote {
+                emote: QuickEmote::HurryUp,
+            },
+        )
+        .await;
+        yield_tasks().await;
+        let m2 = east.drain_all();
+        let b2_seat = m2
+            .iter()
+            .find_map(|m| match m {
+                ServerMessage::TableBanter {
+                    banter_id, seat, ..
+                } if banter_id == "b-2" => Some(*seat),
+                _ => None,
+            })
+            .expect("b-2 seat");
+        assert_ne!(b2_seat, b1_seat);
+        assert_eq!(tts.captured().len(), 1);
+
+        // 3. Observer takes over AI seat A -> b-1 upstream closes immediately, subscriber EOFs,
+        //    AND valid pending b-2 on seat B promotes immediately!
+        let _ = observer.drain_all();
+        observer
+            .send(
+                &runtime,
+                &ClientMessage::TakeOverSeat {
+                    seat: b1_seat,
+                    confirm: true,
+                },
+            )
+            .await;
+        let _ = observer.recv_snapshot().await;
+        yield_tasks().await;
+        assert!(
+            tx_active.is_closed(),
+            "human takeover of AI seat must immediately close its in-flight upstream stream"
+        );
+        assert!(
+            s1_rx.next().await.is_none(),
+            "downstream subscriber for taken-over seat must cleanly hit EOF"
+        );
+        let after_takeover = east.drain_all();
+        assert!(
+            after_takeover.iter().any(|m| matches!(
+                m,
+                ServerMessage::TableBanterAudioReady { banter_id, seat, .. }
+                    if banter_id == "b-2" && *seat == b2_seat
+            )),
+            "other seat's valid pending b-2 must promote immediately after takeover cancels b-1: {after_takeover:?}"
+        );
+        assert_eq!(tts.captured().len(), 2);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn early_stop_cancels_in_flight_stream_and_clears_pending_on_round_switch_disband_and_return_to_lobby(
+) {
+    let (tx_round, rx_round) = tokio::sync::mpsc::channel(4);
+    let (tx_disband, rx_disband) = tokio::sync::mpsc::channel(4);
+    let (tx_lobby, rx_lobby) = tokio::sync::mpsc::channel(4);
+
+    let llm = ScriptedLlmClient::with_banter_fn(|req| {
+        if req.user_prompt.contains("牌友接茬判断") {
+            return Ok(BanterOutput::silent(PersonaMood::Deadpan));
+        }
+        Ok(BanterOutput {
+            speak: true,
+            mood: PersonaMood::Smug,
+            text: "切小局、解散、回大厅都要立刻断流早停！".to_string(),
+        })
+    });
+    let tts = ScriptedTtsClient::new(
+        true,
+        vec![
+            PlannedTtsReply::StreamChannel(24_000, rx_round),
+            PlannedTtsReply::StreamChannel(24_000, rx_disband),
+            PlannedTtsReply::StreamChannel(24_000, rx_lobby),
+        ],
+    );
+
+    let runtime = TableRuntime::with_options(
+        8789,
+        None,
+        TableOptions::with_wall_factory(705, instant_tsumo_then_no_reaction_walls())
+            .with_pacing(PacingMode::Immediate)
+            .with_llm_client(llm)
+            .with_tts_client(tts.clone()),
+    );
+    let mut east = VirtualClient::connect(&runtime, "e1", "小王").await;
+    let start_snap = start_solo_match(&runtime, &mut east).await;
+    east.send(
+        &runtime,
+        &ClientMessage::SetSlowThinkNudge { enabled: false },
+    )
+    .await;
+    yield_tasks().await;
+    let _ = east.drain_all();
+
+    // 1. Round transition (ConfirmNextHand): settlement stream + pending banter both stop cleanly!
+    east.send(
+        &runtime,
+        &ClientMessage::SubmitAction {
+            expected_seq: start_snap.seq,
+            client_action_id: "tsumo-1".to_string(),
+            action: PlayerAction::Tsumo,
+        },
+    )
+    .await;
+    yield_tasks().await;
+    tx_round
+        .send(Ok(Bytes::from_static(&[0x10, 0x20])))
+        .await
+        .expect("send round chunk 1");
+    yield_tasks().await;
+    let settle_msgs = east.drain_all();
+    let settled_seq = settle_msgs
+        .iter()
+        .filter_map(|m| match m {
+            ServerMessage::EventBatch { to_seq, .. } => Some(*to_seq),
+            _ => None,
+        })
+        .next_back()
+        .expect("settled seq");
+    let round_banter_id = settle_msgs
+        .iter()
+        .find_map(|m| match m {
+            ServerMessage::TableBanterAudioReady { banter_id, .. } => Some(banter_id.clone()),
+            _ => None,
+        })
+        .expect("settlement audio ready");
+    let BanterAudioSource::Active {
+        stream: round_stream,
+        ..
+    } = runtime
+        .open_banter_audio(&round_banter_id)
+        .expect("open settlement stream")
+    else {
+        panic!("expected active settlement stream");
+    };
+    let mut round_rx = Box::pin(round_stream.into_chunk_stream());
+    assert_eq!(
+        round_rx.next().await.unwrap().unwrap(),
+        Bytes::from_static(&[0x10, 0x20])
+    );
+    let calls_before_next_hand = tts.captured().len();
+    assert_eq!(calls_before_next_hand, 1);
+
+    // ConfirmNextHand -> Hand 2 starts -> settlement stream cancelled & any pending settlement banter cleared!
+    east.send(
+        &runtime,
+        &ClientMessage::SubmitAction {
+            expected_seq: settled_seq,
+            client_action_id: "next-hand".to_string(),
+            action: PlayerAction::ConfirmNextHand,
+        },
+    )
+    .await;
+    yield_tasks().await;
+    assert!(
+        tx_round.is_closed(),
+        "round switch must immediately close previous round's upstream TTS stream"
+    );
+    assert!(
+        round_rx.next().await.is_none(),
+        "round switch must converge downstream subscriber to EOF"
+    );
+    assert_eq!(
+        tts.captured().len(),
+        calls_before_next_hand,
+        "stale pending banter from previous round must be cleared, not dispatched"
+    );
+    let _ = east.drain_all();
+
+    // 2. Match disband (RequestDisbandMatch): in-hand stream cancels immediately & pending cleared!
+    east.send(
+        &runtime,
+        &ClientMessage::SendQuickEmote {
+            emote: QuickEmote::NicePlay,
+        },
+    )
+    .await;
+    yield_tasks().await;
+    tx_disband
+        .send(Ok(Bytes::from_static(&[0x30, 0x40])))
+        .await
+        .expect("send disband chunk 1");
+    yield_tasks().await;
+    let disband_msgs = east.drain_all();
+    let disband_banter_id = disband_msgs
+        .iter()
+        .find_map(|m| match m {
+            ServerMessage::TableBanterAudioReady { banter_id, .. } => Some(banter_id.clone()),
+            _ => None,
+        })
+        .expect("disband audio ready");
+    let BanterAudioSource::Active {
+        stream: disband_stream,
+        ..
+    } = runtime
+        .open_banter_audio(&disband_banter_id)
+        .expect("open disband stream")
+    else {
+        panic!("expected active disband stream");
+    };
+    let mut disband_rx = Box::pin(disband_stream.into_chunk_stream());
+    assert_eq!(
+        disband_rx.next().await.unwrap().unwrap(),
+        Bytes::from_static(&[0x30, 0x40])
+    );
+
+    east.send(&runtime, &ClientMessage::RequestDisbandMatch)
+        .await;
+    let lobby_snap = east.recv_snapshot().await;
+    assert_eq!(lobby_snap.phase, TablePhase::Lobby);
+    yield_tasks().await;
+    assert!(
+        tx_disband.is_closed(),
+        "match disband must immediately close in-flight upstream TTS stream"
+    );
+    assert!(
+        disband_rx.next().await.is_none(),
+        "match disband must converge downstream subscriber to EOF"
+    );
+    let _ = east.drain_all();
+
+    // 3. Return to lobby from Finished phase: start new match, finish via Tsumo + EndFreeTable,
+    //    stream post-match banter, then ReturnToLobby -> closes upstream & downstream immediately!
+    east.send(&runtime, &ClientMessage::StartMatch).await;
+    let match2_snap = east.recv_snapshot().await;
+    assert_eq!(match2_snap.phase, TablePhase::InMatch);
+    east.send(
+        &runtime,
+        &ClientMessage::SubmitAction {
+            expected_seq: match2_snap.seq,
+            client_action_id: "tsumo-2".to_string(),
+            action: PlayerAction::Tsumo,
+        },
+    )
+    .await;
+    yield_tasks().await;
+    tx_lobby
+        .send(Ok(Bytes::from_static(&[0x50, 0x60])))
+        .await
+        .expect("send lobby chunk 1");
+    yield_tasks().await;
+    let finish_msgs = east.drain_all();
+    let lobby_banter_id = finish_msgs
+        .iter()
+        .find_map(|m| match m {
+            ServerMessage::TableBanterAudioReady { banter_id, .. } => Some(banter_id.clone()),
+            _ => None,
+        })
+        .expect("post-hand audio ready before EndFreeTable");
+
+    // End free table -> enters TablePhase::Finished while settlement stream is still live!
+    east.send(&runtime, &ClientMessage::RequestEndFreeTable)
+        .await;
+    yield_tasks().await;
+    let end_msgs = east.drain_all();
+    assert!(
+        end_msgs.iter().any(|m| matches!(
+            m,
+            ServerMessage::TableSnapshot(snap) if snap.phase == TablePhase::Finished
+        )),
+        "expected Finished snapshot after RequestEndFreeTable: {end_msgs:?}"
+    );
+    assert!(
+        !tx_lobby.is_closed(),
+        "settlement stream should remain alive in Finished phase until ReturnToLobby"
+    );
+
+    let BanterAudioSource::Active {
+        stream: lobby_stream,
+        ..
+    } = runtime
+        .open_banter_audio(&lobby_banter_id)
+        .expect("open lobby stream")
+    else {
+        panic!("expected active lobby stream");
+    };
+    let mut lobby_rx = Box::pin(lobby_stream.into_chunk_stream());
+    assert_eq!(
+        lobby_rx.next().await.unwrap().unwrap(),
+        Bytes::from_static(&[0x50, 0x60])
+    );
+
+    east.send(&runtime, &ClientMessage::ReturnToLobby).await;
+    let back_lobby = east.recv_snapshot().await;
+    assert_eq!(back_lobby.phase, TablePhase::Lobby);
+    yield_tasks().await;
+    assert!(
+        tx_lobby.is_closed(),
+        "ReturnToLobby must immediately close in-flight upstream TTS stream"
+    );
+    assert!(
+        lobby_rx.next().await.is_none(),
+        "ReturnToLobby must converge downstream subscriber to EOF"
     );
 }

@@ -161,10 +161,11 @@ pwsh -File E:\majjj-tts\start-tts-server.ps1 -RootDir E:\majjj-tts -Backend qwen
 
 ### 5.1 端点摘要
 
-- **`GET /health`**：返回 `status`、`ready`、`backend`、`model`、`queue_depth`、`vram_allocated_mib`、`vram_reserved_mib`、`vram_limit_fraction`、`personas_cached`、`max_new_tokens`、`sample_rate`。
+- **`GET /health`**：返回 `status`、`ready`、`backend`、`model`、`queue_depth`、`vram_allocated_mib`、`vram_reserved_mib`、`vram_limit_fraction`、`personas_cached`、`max_new_tokens`、`stream_chunk_size`、`sample_rate`。
 - **`POST /v1/tts/synthesize`**：
-  - 请求体：`request_id`、`persona_id`（支持 `QuickHothead` 等规范枚举或 `quick_hothead` 别名）、`mood`（6 档规范枚举）、`text`、可选 `instruct_override`、`format`（默认 `wav`）、`stream`（v1 默认 `false`；设为 `true` 预留 24 kHz `pcm_s16le` 原始流式分块扩展口）、`deadline_ms`（默认 `2500`）。
-  - 响应体：24 kHz 16-bit 单声道 `audio/wav`，附带 `X-TTS-Request-Id`、`X-TTS-Duration-Ms`、`X-TTS-Synth-Ms`、`X-TTS-Queue-Wait-Ms`、`X-TTS-Backend`、`X-TTS-Model`；超期返回 `408` 与 `X-TTS-Dropped-Reason: deadline_exceeded`。
+  - 请求体：`request_id`、`persona_id`（支持 `QuickHothead` 等规范枚举或 `quick_hothead` 别名）、`mood`（6 档规范枚举）、`text`、可选 `instruct_override`、`format`（`wav` 或 `pcm`，默认 `wav`）、`stream`（默认 `false`；设为 `true` 启用基于异步队列的真流式增量吐流）、`deadline_ms`（默认 `2500`）。
+  - 非流式响应体（`stream: false`）：24 kHz 16-bit 单声道 `audio/wav`（或 `format: "pcm"` 时为 `application/octet-stream`），附带 `X-TTS-Request-Id`、`X-TTS-Duration-Ms`、`X-TTS-Synth-Ms`、`X-TTS-Queue-Wait-Ms`、`X-TTS-Backend`、`X-TTS-Model`；超期返回 `408` 与 `X-TTS-Dropped-Reason: deadline_exceeded`。
+  - 流式响应体（`stream: true, format: "pcm"`）：增量输出偶数字节对齐的 24 kHz 16-bit 单声道 `pcm_s16le` 原始音频分片（`Content-Type: application/octet-stream`），附带 `X-Audio-Format: pcm_s16le`、`X-Audio-Sample-Rate: 24000`、`X-Audio-Channels: 1`、`X-TTS-Request-Id`、`X-TTS-Queue-Wait-Ms`、`X-TTS-Backend`、`X-TTS-Model`；分片帧数可通过环境变量 `MAJJJ_TTS_STREAM_CHUNK_SIZE` 或启动参数 `-StreamChunkSize` / `--stream-chunk-size` 调节（正整数，默认 `6` 帧 ≈ `500 ms`），客户端中途断连时在下一个分片边界立即早停并释放 GPU 串行锁。
 - **`POST /v1/audio/speech`**：轻量 OpenAI TTS 兼容探活端点。
 
 ### 5.2 5 位`牌友角色`音色映射
@@ -210,6 +211,7 @@ pwsh -File E:\majjj-tts\start-tts-server.ps1 -RootDir E:\majjj-tts -Backend qwen
 | 10–26 字中文台词端到端耗时 | avg `≤ 1,000 ms` / p95 `≤ 1,350 ms`（整句 24 kHz WAV） | 9 字短句 `1,085.7 ms`；21–24 字长句（音频 `4.1–6.6 s`，RTF `≈ 0.41x`）单开 `avg 2,337.3 ms / p95 2,929.0 ms`、双开 `avg 2,460.5 ms / p95 3,293.1 ms`（均在 `mahjong-server` `6,000 ms` HTTP 超时内稳定完成；若需更低首包时延可启用 v1.5 `stream: true`） | `[!]` |
 | 5 位`牌友角色`音色辨识度盲听 | 5 角色一耳可辨、音色无漂移 | 已对 30 条 WAV（`E:\majjj-tts\logs\blind-listen\`）人工盲听验收，完成度高、5 角色清晰可辨 | `[x]` |
 | 6 档`牌友情绪`盲听区分度 | `Smug / Mocking / Tilted / Nervous / Plotting / Deadpan` 张力达标 | 已对 6 档情绪人工盲听验收，情绪反应明显达标，正式锁定 `qwen3-custom-voice` | `[x]` |
+| 流式 Raw PCM16 真增量吐流（`ADR-0016` / Spec `#112`，`2026-11-28`） | `MAJJJ_TTS_STREAM_CHUNK_SIZE=6` 亚秒级 TTFA、偶数字节对齐、断连早停与共驻总显存 `≤ 10,800 MiB` | `smoke-test.ps1 -SkipMatrix -SkipStress` 实测：**TTFA `302.4–362.9 ms`（均值 `335.9 ms`）** vs 整句 `2,658.7–3,509.5 ms`、`32–44` 块、`MaxGap 243.6–251.8 ms`；双开 `nvidia-smi` 总显存 `9,976 / 12,288 MiB`（TTS `reserved=2,510 MiB`）；Mac 局域网中途断流后 `< 450 ms` 恢复 `queue_depth=0`；`BENDER` venv 离线/FastAPI 单测 `29/29` 全过 | `[x]` |
 
 ---
 

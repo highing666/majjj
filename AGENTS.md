@@ -6,7 +6,7 @@ Issues and specs are tracked in GitHub Issues (`highing666/majjj`) via the `gh` 
 
 ### Triage labels
 
-Uses the default five canonical triage labels (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+See `docs/agents/triage-labels.md` when triaging issues or applying canonical labels.
 
 ### Domain docs
 
