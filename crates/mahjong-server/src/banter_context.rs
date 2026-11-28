@@ -525,7 +525,6 @@ fn relative_seat_order(speaker: Seat) -> [Seat; 4] {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpeningHandSnapshot {
     pub shanten: i8,
-    pub ukeire: u16,
     pub directions: Vec<String>,
 }
 
@@ -533,7 +532,6 @@ impl OpeningHandSnapshot {
     fn from_facts(facts: &HandFacts) -> Self {
         Self {
             shanten: facts.shanten,
-            ukeire: facts.ukeire,
             directions: facts
                 .potential_directions
                 .iter()
@@ -563,12 +561,8 @@ impl OpeningHandSnapshot {
 /// One turn's progression point in an AI seat's single-hand trajectory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrajectoryStep {
-    pub turn_no: u32,
-    pub shanten: i8,
-    pub ukeire: u16,
     pub progression: HandProgression,
     pub stalled_streak: u8,
-    pub discarded: Option<Tile>,
 }
 
 /// Block 3 state: single-hand opening snapshot & rolling trajectory for one AI seat.
@@ -577,7 +571,6 @@ pub struct SeatHandTrajectory {
     opening: Option<OpeningHandSnapshot>,
     last_facts: Option<HandFacts>,
     steps: VecDeque<TrajectoryStep>,
-    turn_counter: u32,
 }
 
 impl SeatHandTrajectory {
@@ -597,7 +590,6 @@ impl SeatHandTrajectory {
         self.opening = Some(OpeningHandSnapshot::from_facts(&initial_facts));
         self.last_facts = Some(initial_facts);
         self.steps.clear();
-        self.turn_counter = 0;
     }
 
     /// Clears all state (e.g. for human seats).
@@ -605,19 +597,13 @@ impl SeatHandTrajectory {
         self.opening = None;
         self.last_facts = None;
         self.steps.clear();
-        self.turn_counter = 0;
     }
 
     /// Records a post-discard or post-meld hand facts update.
-    pub fn record_step(&mut self, facts: HandFacts, discarded: Option<Tile>) {
-        self.turn_counter = self.turn_counter.saturating_add(1);
+    pub fn record_step(&mut self, facts: HandFacts) {
         let step = TrajectoryStep {
-            turn_no: self.turn_counter,
-            shanten: facts.shanten,
-            ukeire: facts.ukeire,
             progression: facts.progression,
             stalled_streak: facts.stalled_streak,
-            discarded,
         };
         if self.steps.len() >= MAX_TRAJECTORY_STEPS {
             self.steps.pop_front();
@@ -942,8 +928,8 @@ impl MatchBanterContext {
     }
 
     /// Records an AI seat's updated hand facts & trajectory step.
-    pub fn record_ai_hand_step(&mut self, seat: Seat, facts: HandFacts, discarded: Option<Tile>) {
-        self.seat_trajectories[seat.index()].record_step(facts, discarded);
+    pub fn record_ai_hand_step(&mut self, seat: Seat, facts: HandFacts) {
+        self.seat_trajectories[seat.index()].record_step(facts);
     }
 
     /// Records a committed `TableBanter` (`speak == true`) into the rolling match transcript.
@@ -989,13 +975,13 @@ impl MatchBanterContext {
                 PlayerEventKind::HandStarted { .. } => {
                     self.reset_for_new_hand(game, seats);
                 }
-                PlayerEventKind::TileDiscarded { seat, tile, .. } => {
+                PlayerEventKind::TileDiscarded { seat, .. } => {
                     self.record_discard(seat);
                     let info = &seats[seat.index()];
                     if info.kind == SeatKind::Ai && info.persona_id.is_some() {
                         let view = game.project_view(seat);
                         let facts = analyze_hand_facts(&view, self.last_hand_facts(seat));
-                        self.record_ai_hand_step(seat, facts, Some(tile));
+                        self.record_ai_hand_step(seat, facts);
                     }
                 }
                 PlayerEventKind::MeldDeclared { seat: actor, .. } => {
@@ -1003,7 +989,7 @@ impl MatchBanterContext {
                     if info.kind == SeatKind::Ai && info.persona_id.is_some() {
                         let view = game.project_view(actor);
                         let facts = analyze_hand_facts(&view, self.last_hand_facts(actor));
-                        self.record_ai_hand_step(actor, facts, None);
+                        self.record_ai_hand_step(actor, facts);
                     }
                 }
                 _ => {}
@@ -1375,7 +1361,7 @@ mod tests {
         let facts = analyze_hand_facts(&view, None);
         let mut ctx = MatchBanterContext::default();
         ctx.reset_seat_trajectory(Seat::South, facts.clone());
-        ctx.record_ai_hand_step(Seat::South, facts.clone(), Some(Tile::new(27).unwrap()));
+        ctx.record_ai_hand_step(Seat::South, facts.clone());
 
         let mut memory = PersonaMemoryStore::in_memory();
         memory.record_grudge_note(

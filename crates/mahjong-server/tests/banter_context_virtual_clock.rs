@@ -23,6 +23,88 @@ const DEFAULT_CONTEXT_PERSONAS: [PersonaId; 3] = [
     PersonaId::TiltedMaster,
 ];
 
+fn assert_system_prompt_contract(prompt: &str, persona_name: &str) {
+    assert!(
+        prompt.contains(persona_name),
+        "missing persona name {persona_name}"
+    );
+    for mood in [
+        "Smug", "Mocking", "Tilted", "Nervous", "Plotting", "Deadpan",
+    ] {
+        assert!(prompt.contains(mood), "missing mood anchor {mood}");
+    }
+    assert!(prompt.contains("<think>"));
+    assert!(prompt.contains("1 到 8 字"));
+    assert!(prompt.contains("单字感叹"));
+    assert!(prompt.contains("12 字"));
+    assert!(prompt.contains("10 到 14 字"));
+    assert!(prompt.contains("情绪和直觉反应"));
+    assert!(prompt.contains("换着花样来"));
+    assert!(!prompt.contains("2 到 18 字"));
+    assert!(!prompt.contains("4 到 14 字"));
+    assert!(!prompt.contains("10 到 26 字"));
+    assert!(!prompt.contains("发牌员"));
+    assert!(!prompt.contains("禁用词"));
+    assert!(!prompt.contains("严禁使用"));
+    assert!(
+        !prompt.contains('切'),
+        "system prompt for {persona_name} must not contain unintended '切':\n{prompt}"
+    );
+    assert!(prompt.contains("speak: false"));
+    assert!(prompt.contains("不要在句首硬加对方姓名"));
+    assert!(prompt.contains("15% 到 25%"));
+    assert!(prompt.contains("严禁捏造"));
+    assert!(prompt.contains("自家手牌与手感"));
+    assert!(!prompt.contains("预计算手牌事实"));
+    assert!(!prompt.contains("向听"));
+    assert!(!prompt.contains("听口"));
+}
+
+fn assert_plain_language_banter_prompt(user_prompt: &str) {
+    for forbidden in [
+        "(摸)",
+        "(手)",
+        "向听",
+        "有效进张",
+        "听口",
+        "绝张空听",
+        "预计算手牌事实",
+        "近舍",
+        "共舍",
+        "舍出",
+        "集中舍",
+        "连摸打",
+        "连手打",
+        "第1巡",
+        "第2巡",
+        "第3巡",
+        "1 巡",
+        "巡前",
+    ] {
+        assert!(
+            !user_prompt.contains(forbidden),
+            "banter prompt must not contain jargon token `{forbidden}`:\n{user_prompt}"
+        );
+    }
+    for suit in ["万", "条", "筒"] {
+        for count in 0..=9 {
+            let exact_suit_count = format!("{suit}{count}/");
+            assert!(
+                !user_prompt.contains(&exact_suit_count),
+                "banter prompt must not contain exact suit count `{exact_suit_count}`:\n{user_prompt}"
+            );
+        }
+    }
+    assert!(
+        !user_prompt.contains("（自己）"),
+        "banned self label found:\n{user_prompt}"
+    );
+    assert!(
+        !user_prompt.contains("发牌员"),
+        "dealer-rigged bias found:\n{user_prompt}"
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn six_block_context_persists_across_hands_with_chronicle_river_trajectory_transcript_memory_and_time(
 ) {
@@ -190,12 +272,31 @@ async fn six_block_context_persists_across_hands_with_chronicle_river_trajectory
         let _ = east.drain_all();
     }
 
-    // Find South (大川)'s Round 2 self-check-in request.
+    // Verify every captured trigger prompt across the 2-hand match is plain-language & jargon-free,
+    // and that all 4 scene headers exercised here (QuickEmote, HandSettled, AiDiscard, ChainReply) appear.
     let captured = llm.captured();
+    for req in &captured {
+        assert_plain_language_banter_prompt(&req.user_prompt);
+    }
+    for expected_header in [
+        "【快捷互动回应】",
+        "【小局结算复盘】",
+        "【自家出牌巡检】",
+        "【牌友接茬判断】",
+    ] {
+        assert!(
+            captured
+                .iter()
+                .any(|req| req.user_prompt.contains(expected_header)),
+            "expected captured prompts to include scene header {expected_header}"
+        );
+    }
+
+    // Find South (大川)'s Round 2 self-check-in request.
     let south_checkins: Vec<_> = captured
         .iter()
         .filter(|req| {
-            req.system_prompt.contains("大川") && req.user_prompt.contains("自家出牌巡检")
+            req.system_prompt.contains("大川") && req.user_prompt.contains("【自家出牌巡检】")
         })
         .collect();
     assert!(
@@ -206,25 +307,7 @@ async fn six_block_context_persists_across_hands_with_chronicle_river_trajectory
     let r2_req = south_checkins[1];
 
     // System prompt contract assertions.
-    assert!(r2_req.system_prompt.contains("大川"));
-    assert!(r2_req.system_prompt.contains("1 到 8 字"));
-    assert!(r2_req.system_prompt.contains("单字感叹"));
-    assert!(r2_req.system_prompt.contains("12 字"));
-    assert!(r2_req.system_prompt.contains("10 到 14 字"));
-    assert!(r2_req.system_prompt.contains("情绪和直觉反应"));
-    assert!(r2_req.system_prompt.contains("换着花样来"));
-    assert!(r2_req.system_prompt.contains("speak: false"));
-    assert!(r2_req.system_prompt.contains("不要在句首硬加对方姓名"));
-    assert!(r2_req.system_prompt.contains("15% 到 25%"));
-    assert!(!r2_req.system_prompt.contains("2 到 18 字"));
-    assert!(!r2_req.system_prompt.contains("4 到 14 字"));
-    assert!(!r2_req.system_prompt.contains("10 到 26 字"));
-    assert!(!r2_req.system_prompt.contains("发牌员"));
-    assert!(!r2_req.system_prompt.contains('切'));
-    assert!(r2_req.system_prompt.contains("自家手牌与手感"));
-    assert!(!r2_req.system_prompt.contains("预计算手牌事实"));
-    assert!(!r2_req.system_prompt.contains("向听"));
-    assert!(!r2_req.system_prompt.contains("听口"));
+    assert_system_prompt_contract(&r2_req.system_prompt, "大川");
 
     let up = &r2_req.user_prompt;
     assert!(
@@ -337,37 +420,7 @@ async fn six_block_context_persists_across_hands_with_chronicle_river_trajectory
         "missing weekday/time:\n{up}"
     );
 
-    // Jargon-free & coarse-grained contract across the entire assembled user prompt.
-    for forbidden in [
-        "(摸)",
-        "(手)",
-        "向听",
-        "有效进张",
-        "听口",
-        "绝张空听",
-        "预计算手牌事实",
-        "近舍",
-        "共舍",
-        "舍出",
-        "第1巡",
-        "第2巡",
-        "万0/",
-        "条0/",
-        "筒0/",
-        "万1/",
-        "条1/",
-        "筒1/",
-        "万2/",
-        "条2/",
-        "筒2/",
-    ] {
-        assert!(
-            !up.contains(forbidden),
-            "mid-hand user prompt must not contain jargon/exact-count token `{forbidden}`:\n{up}"
-        );
-    }
-
-    // Natural separated direction + name (NO mechanical bracket labels) & NO "发牌员" bias.
+    // Natural separated direction + name (NO mechanical bracket labels).
     assert!(
         !up.contains("小王（上家）"),
         "mechanical bracket label found:\n{up}"
@@ -376,8 +429,6 @@ async fn six_block_context_persists_across_hands_with_chronicle_river_trajectory
         !up.contains("大川（自家）"),
         "mechanical bracket label found:\n{up}"
     );
-    assert!(!up.contains("（自己）"), "banned self label found:\n{up}");
-    assert!(!up.contains("发牌员"), "dealer-rigged bias found:\n{up}");
 
     // Strict privacy redline: opponent hidden tiles MUST NOT leak!
     assert!(
@@ -487,8 +538,21 @@ async fn privacy_redline_never_leaks_opponent_concealed_hand_or_concealed_kong_a
         captured.len()
     );
 
-    // EVERY mid-hand prompt must mask East's ConcealedKong (发财) and hide East's concealed 红中!
+    // Verify ConcealedKong reaction + follow-up scene headers and plain-language contract.
+    assert!(
+        captured[0].user_prompt.contains("【亮牌动态】"),
+        "ConcealedKong reaction must use plain-language 【亮牌动态】 header:\n{}",
+        captured[0].user_prompt
+    );
+    assert!(
+        captured[1].user_prompt.contains("【牌友接茬判断】"),
+        "ConcealedKong follow-up must use 【牌友接茬判断】 header:\n{}",
+        captured[1].user_prompt
+    );
+
+    // EVERY mid-hand prompt must stay jargon-free, mask East's ConcealedKong (发财), and hide East's concealed 红中!
     for (idx, req) in captured.iter().enumerate() {
+        assert_plain_language_banter_prompt(&req.user_prompt);
         assert!(
             !req.user_prompt.contains("发财"),
             "prompt #{idx} leaked opponent ConcealedKong tile 发财:\n{}",
@@ -509,7 +573,9 @@ async fn privacy_redline_never_leaks_opponent_concealed_hand_or_concealed_kong_a
     // Speaker's own concealed tiles DO appear in South's check-in prompt.
     let south_checkin = captured
         .iter()
-        .find(|req| req.system_prompt.contains("大川") && req.user_prompt.contains("自家出牌巡检"))
+        .find(|req| {
+            req.system_prompt.contains("大川") && req.user_prompt.contains("【自家出牌巡检】")
+        })
         .expect("South self-check-in present");
     assert!(
         south_checkin.user_prompt.contains("一万") && south_checkin.user_prompt.contains("五筒"),
@@ -606,6 +672,11 @@ async fn chronicle_and_table_transcript_reset_cleanly_on_disband_and_new_match()
     assert_eq!(m2_reqs.len(), 1, "expected 1 QuickEmote reply in Match 2");
     let up = &m2_reqs[0].user_prompt;
     assert!(
+        up.contains("【快捷互动回应】"),
+        "Match 2 QuickEmote prompt missing 【快捷互动回应】 header:\n{up}"
+    );
+    assert_plain_language_banter_prompt(up);
+    assert!(
         up.contains("本场已结 0 小局") && up.contains("尚无已结算战绩"),
         "Match 2 chronicle must start clean:\n{up}"
     );
@@ -640,40 +711,13 @@ fn all_five_humanized_personas_have_distinct_rich_bios_and_new_prompt_contract()
     let mut prompts = HashSet::new();
     for (pid, expected_cues) in persona_interjections {
         let prompt = build_system_prompt(pid);
-        assert!(
-            prompt.contains(pid.display_name()),
-            "missing persona name {}",
-            pid.display_name()
-        );
+        assert_system_prompt_contract(&prompt, pid.display_name());
         for cue in expected_cues {
             assert!(
                 prompt.contains(cue),
                 "missing persona {pid:?} colloquial cue {cue}"
             );
         }
-        assert!(prompt.contains("1 到 8 字"));
-        assert!(prompt.contains("单字感叹"));
-        assert!(prompt.contains("12 字"));
-        assert!(prompt.contains("10 到 14 字"));
-        assert!(prompt.contains("情绪和直觉反应"));
-        assert!(prompt.contains("换着花样来"));
-        assert!(!prompt.contains("2 到 18 字"));
-        assert!(!prompt.contains("4 到 14 字"));
-        assert!(!prompt.contains("10 到 26 字"));
-        assert!(!prompt.contains("发牌员"));
-        assert!(!prompt.contains("禁用词"));
-        assert!(!prompt.contains("严禁使用"));
-        assert!(
-            !prompt.contains('切'),
-            "system prompt for {pid:?} must not contain unintended '切':\n{prompt}"
-        );
-        assert!(prompt.contains("speak: false"));
-        assert!(prompt.contains("不要在句首硬加对方姓名"));
-        assert!(prompt.contains("15% 到 25%"));
-        assert!(prompt.contains("自家手牌与手感"));
-        assert!(!prompt.contains("预计算手牌事实"));
-        assert!(!prompt.contains("向听"));
-        assert!(!prompt.contains("听口"));
         assert!(
             prompts.insert(prompt),
             "duplicate system prompt for {pid:?}"
@@ -858,6 +902,13 @@ async fn off_turn_wakeups_preserve_hand_progression_and_never_inflate_stalled_st
         4,
         "expected R2 check-in + 2nd off-turn emote"
     );
+    for req in &after_r2 {
+        assert_plain_language_banter_prompt(&req.user_prompt);
+    }
+    assert!(after_r2[0].user_prompt.contains("【自家出牌巡检】"));
+    assert!(after_r2[1].user_prompt.contains("【快捷互动回应】"));
+    assert!(after_r2[2].user_prompt.contains("【自家出牌巡检】"));
+    assert!(after_r2[3].user_prompt.contains("【快捷互动回应】"));
     assert!(
         after_r2[2].user_prompt.contains("这手变化：这手没啥进展"),
         "South R2 check-in should report single-step stall:\n{}",
@@ -868,5 +919,143 @@ async fn off_turn_wakeups_preserve_hand_progression_and_never_inflate_stalled_st
             && !after_r2[3].user_prompt.contains("连续 2 手"),
         "off-turn QuickEmote must NOT inflate stalled_streak from 1 to 2:\n{}",
         after_r2[3].user_prompt
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn public_pon_meld_emits_plain_language_liangpai_and_chain_reply_prompts() {
+    // East holds 2x 发财 (F) so when South draws and discards F, East is offered Pon(F).
+    // South starts in tenpai (123m 456m 789p 23s 55p) so South deterministically discards drawn F.
+    let east_14 = tiles("F F 1m 4m 7m 1s 4s 7s 1p 4p 7p E S W");
+    let south_13 = tiles("123m 456m 789p 23s 55p");
+    let west_13 = tiles("2m 5m 8m 3s 6s 9s 2p 5p 8p E S N B");
+    let north_13 = tiles("3m 6m 9m 4s 7s 1p 3p 6p 9p E S N B");
+    let draws = tiles("F 8p N B");
+    let wall = build_preset_wall(&east_14, &south_13, &west_13, &north_13, &draws, &[])
+        .expect("public pon wall");
+    let factory: WallProviderFactory = Arc::new(move || {
+        BoxedWallProvider(Box::new(PresetWallProvider::single(
+            Seat::East,
+            wall.clone(),
+        )))
+    });
+
+    let llm = ScriptedLlmClient::from_replies(vec![
+        // 1. South's self-check-in after discarding F -> silent so South stays idle for Pon reaction.
+        PlannedReply::Immediate(Ok(BanterOutput::silent(PersonaMood::Deadpan))),
+        // 2. Victim South reacts to East's Pon(F) -> speaks, scheduling 1s chain follow-up.
+        PlannedReply::Immediate(Ok(BanterOutput {
+            speak: true,
+            mood: PersonaMood::Tilted,
+            text: "刚打就被碰！".to_string(),
+        })),
+        // 3. Follow-up AI reacts to the Pon banter chain -> silent.
+        PlannedReply::Immediate(Ok(BanterOutput::silent(PersonaMood::Mocking))),
+    ]);
+
+    let options = TableOptions::with_wall_factory(149, factory)
+        .with_pacing(PacingMode::Immediate)
+        .with_llm_client(llm.clone());
+    let runtime = TableRuntime::with_options(8789, None, options);
+    let mut east = VirtualClient::connect(&runtime, "e1", "小王").await;
+    let start_snap = start_solo_east_table(
+        &runtime,
+        &mut east,
+        MatchMode::FreeTable,
+        DEFAULT_CONTEXT_PERSONAS,
+        false,
+    )
+    .await;
+
+    // 1. East discards W -> South draws F and discards F -> East is offered Pon(F).
+    east.send(
+        &runtime,
+        &ClientMessage::SubmitAction {
+            expected_seq: start_snap.seq,
+            client_action_id: "east-d-w".to_string(),
+            action: PlayerAction::Discard {
+                tile: tile("W"),
+                from_drawn: false,
+            },
+        },
+    )
+    .await;
+    pump_ai_turn().await;
+    let mut pon_seq = None;
+    for msg in east.drain_all() {
+        if let ServerMessage::EventBatch {
+            to_seq,
+            updated_legal_actions,
+            ..
+        } = msg
+        {
+            if updated_legal_actions.contains(&PlayerAction::Pon { tile: tile("F") }) {
+                pon_seq = Some(to_seq);
+            }
+        }
+    }
+    let pon_seq = pon_seq.expect("East should be offered Pon on South's discarded F");
+
+    // 2. East declares Pon(F) -> triggers 【亮牌动态】 + 1s follow-up 【牌友接茬判断】.
+    east.send(
+        &runtime,
+        &ClientMessage::SubmitAction {
+            expected_seq: pon_seq,
+            client_action_id: "east-pon-f".to_string(),
+            action: PlayerAction::Pon { tile: tile("F") },
+        },
+    )
+    .await;
+    yield_tasks().await;
+    tokio::time::advance(BANTER_CHAIN_REPLY_DELAY + Duration::from_millis(100)).await;
+    yield_tasks().await;
+    let _ = east.drain_all();
+
+    let captured = llm.captured();
+    assert_eq!(
+        captured.len(),
+        3,
+        "expected South check-in + Pon 【亮牌动态】 reaction + 【牌友接茬判断】 follow-up, got {}",
+        captured.len()
+    );
+    for req in &captured {
+        assert_plain_language_banter_prompt(&req.user_prompt);
+    }
+
+    assert!(
+        captured[0].user_prompt.contains("【自家出牌巡检】"),
+        "expected 【自家出牌巡检】 header:\n{}",
+        captured[0].user_prompt
+    );
+
+    let meld_prompt = &captured[1].user_prompt;
+    assert!(
+        meld_prompt.contains("【亮牌动态】") && meld_prompt.contains("碰发财"),
+        "public Pon reaction must use plain-language 【亮牌动态】 header with 碰发财:\n{meld_prompt}"
+    );
+    assert!(
+        meld_prompt.contains("场上亮牌：") && meld_prompt.contains("上家 小王：碰发财"),
+        "Block 2 must display East's public Pon meld:\n{meld_prompt}"
+    );
+    for heading in [
+        "【1. 本场对局战况编年史】",
+        "【2. 本小局场上动态】",
+        "【3. 自家手牌与手感】",
+        "【4. 跨小局牌桌对话流",
+        "【5. 跨对局牌友记忆】",
+        "【6. 现实时间语境】",
+    ] {
+        assert!(
+            meld_prompt.contains(heading),
+            "public Pon prompt missing {heading}:\n{meld_prompt}"
+        );
+    }
+
+    let chain_prompt = &captured[2].user_prompt;
+    assert!(
+        chain_prompt.contains("【牌友接茬判断】")
+            && chain_prompt.contains("碰发财")
+            && chain_prompt.contains("刚打就被碰！"),
+        "Pon follow-up chain reply must include 【牌友接茬判断】, meld summary, and prior line:\n{chain_prompt}"
     );
 }

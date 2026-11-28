@@ -200,6 +200,6 @@ pwsh -File E:\majjj-llm\install-autostart.ps1 `
 - **历史无思考基线（v1，`--parallel 3 -c 12288 --reasoning-budget 0`）**：单卡独立部署显存 `7,229 MiB`（3 并发峰值 `7,237 MiB`），TTFT avg `155.7 ms`，无思考单次 E2E avg `860.3 ms`，3 并发 wall-clock `1.22s–1.56s`。
 - **Prompt 与协议调优要点**：
   1. 在 system prompt 中为 6 档 `mood` 枚举提供中文心理锚点（如 `Smug=得意欠揍`、`Tilted=红温破防`、`Mocking=阴阳嘲讽`），配合原生思考可显著提升 `speak` 与 `mood` 一致性；
-  2. 引导 `2–18` 字（常态 `4–14` 字）鲜活中文短句、默认不带人名直接开口、禁止模板化套路，并允许 `speak = false` 沉默更新`牌友情绪`；
+  2. 引导常态 `1–8` 字（允许单字感叹，常规上限 `12` 字，结算/接梗偶尔 `10–14` 字，服务端硬截断 `20` 字）极简情绪短句、默认不带人名直接开口、多用自然语气词且不设负面禁词表，并允许 `speak = false` 沉默更新`牌友情绪`；
   3. 仅允许引用输入手牌事实与公开`出牌区`中明确出现的牌名，未给出具体牌名时用泛指，避免小模型脑补暗牌；
   4. `llama.cpp b12760` 的 `/props` 中 `default_generation_settings.params.reasoning_format` 反映的是原始 `/completion` 默认值（仍显示 `none`），`/v1/chat/completions` 的思考分离是否生效以 `smoke-test.ps1` 实测 `reasoning_content` 非空且 `content` 零 `<think>` 泄漏为准。

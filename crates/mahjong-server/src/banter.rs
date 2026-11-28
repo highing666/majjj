@@ -1431,9 +1431,8 @@ mod tests {
 
     use super::{
         build_ai_discard_checkin_prompt, build_chain_reply_prompt, build_hand_settled_prompt,
-        build_meld_declared_prompt, build_system_prompt, compose_scene_and_six_blocks,
-        format_hand_facts_zh, format_tile_zh, BanterChainContext, BanterChainTrigger,
-        BanterSessionState, ChainUtterance,
+        build_meld_declared_prompt, compose_scene_and_six_blocks, format_hand_facts_zh,
+        format_tile_zh, BanterChainContext, BanterChainTrigger, BanterSessionState, ChainUtterance,
     };
     use crate::banter_context::{seat_direction_and_name, MatchBanterContext, SixBlockInput};
     use crate::persona::{PersonaId, PersonaMood};
@@ -1524,71 +1523,6 @@ mod tests {
             ready_seats: None,
             match_summary: None,
             seq: 5,
-        }
-    }
-
-    #[test]
-    fn system_prompt_enforces_humanized_short_phrase_contract_without_dealer_bias() {
-        let persona_interjections: [(PersonaId, &[&str]); 5] = [
-            (PersonaId::QuickHothead, &["诶哟", "啧", "稳咯", "搞啥子"]),
-            (PersonaId::TeaSarcasm, &["哟", "哎呀", "嗯哼", "呀"]),
-            (
-                PersonaId::StubbornBlamer,
-                &["嚯", "得", "嗨", "好家伙", "呗"],
-            ),
-            (
-                PersonaId::ChaosInstigator,
-                &["哇", "诶？", "不是吧", "笑死"],
-            ),
-            (
-                PersonaId::TiltedMaster,
-                &["啧", "嘶", "哎呀", "嗯…", "好家伙"],
-            ),
-        ];
-
-        for (pid, expected_cues) in persona_interjections {
-            let prompt = build_system_prompt(pid);
-            assert!(prompt.contains(pid.display_name()));
-            for mood in [
-                "Smug", "Mocking", "Tilted", "Nervous", "Plotting", "Deadpan",
-            ] {
-                assert!(prompt.contains(mood), "missing mood anchor {mood}");
-            }
-            for cue in expected_cues {
-                assert!(
-                    prompt.contains(cue),
-                    "persona {:?} missing colloquial interjection cue {cue}",
-                    pid
-                );
-            }
-            assert!(prompt.contains("<think>"));
-            // Tight 1-8 char normal guidance, 1-char allowed, 12-char regular cap, 10-14 settlement/callback.
-            assert!(prompt.contains("1 到 8 字"));
-            assert!(prompt.contains("单字感叹"));
-            assert!(prompt.contains("12 字"));
-            assert!(prompt.contains("10 到 14 字"));
-            assert!(!prompt.contains("2 到 18 字"));
-            assert!(!prompt.contains("4 到 14 字"));
-            assert!(!prompt.contains("10 到 26 字"));
-            assert!(!prompt.contains("发牌员"));
-            // Pure positive guidance: intuition/emotion first, varied openers, no banned-word list, no unintended '切'.
-            assert!(prompt.contains("情绪和直觉反应"));
-            assert!(prompt.contains("换着花样来"));
-            assert!(!prompt.contains("禁用词"));
-            assert!(!prompt.contains("严禁使用"));
-            assert!(
-                !prompt.contains('切'),
-                "system prompt for {pid:?} must not contain unintended '切':\n{prompt}"
-            );
-            // Preserved rules: silent mood shift, natural addressing, 15%-25% idle chat, privacy redline.
-            assert!(prompt.contains("speak: false"));
-            assert!(prompt.contains("不要在句首硬加对方姓名"));
-            assert!(prompt.contains("15% 到 25%"));
-            assert!(prompt.contains("严禁捏造"));
-            assert!(prompt.contains("自家手牌与手感"));
-            assert!(!prompt.contains("预计算手牌事实"));
-            assert!(!prompt.contains("向听"));
-            assert!(!prompt.contains("听口"));
         }
     }
 
