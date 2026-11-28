@@ -547,7 +547,7 @@ describe("TableClient", () => {
     client.dispose();
   });
 
-  it("submits 手切 (from_drawn: false) & 摸切 (from_drawn: true), unlocks on EventBatch, and drives BetweenHands/PendingDestructiveOp/Finished commands", () => {
+  it("submits 手打 (from_drawn: false) & 摸打 (from_drawn: true), unlocks on EventBatch, and drives BetweenHands/PendingDestructiveOp/Finished commands", () => {
     const sockets: MockWebSocket[] = [];
     let seqId = 0;
 
@@ -580,7 +580,7 @@ describe("TableClient", () => {
       }),
     });
 
-    // 手切 (from_drawn: false) locks input immediately
+    // 手打 (from_drawn: false) locks input immediately
     expect(client.submitAction({ Discard: { tile: 0, from_drawn: false } })).toBe(
       true,
     );
@@ -619,7 +619,7 @@ describe("TableClient", () => {
     expect(client.getState().pendingActionId).toBeNull();
     expect(client.getState().snapshot?.seq).toBe(6);
 
-    // 摸切 (from_drawn: true) uses updated seq 6
+    // 摸打 (from_drawn: true) uses updated seq 6
     expect(client.submitAction({ Discard: { tile: 9, from_drawn: true } })).toBe(
       true,
     );

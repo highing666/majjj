@@ -42,8 +42,8 @@ pub struct RuleProfile {
 /// Actions a player can submit to the table engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 pub enum PlayerAction {
-    /// Discard `tile` either directly from `drawn_tile` (`from_drawn = true`, `摸切`)
-    /// or from `closed_tiles` (`from_drawn = false`, `手切`).
+    /// Discard `tile` either directly from `drawn_tile` (`from_drawn = true`, `摸打`)
+    /// or from `closed_tiles` (`from_drawn = false`, `手打`).
     Discard { tile: Tile, from_drawn: bool },
     /// Declare a self-drawn win (`自摸`).
     Tsumo,
@@ -82,12 +82,12 @@ pub enum TurnSource {
     AfterMeld,
 }
 
-/// Public discard record in a seat's river (`牌河`).
+/// Public discard record in a seat's river (`出牌区`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 pub struct DiscardEntry {
     /// Discarded tile kind.
     pub tile: Tile,
-    /// `true` for `摸切`, `false` for `手切`.
+    /// `true` for `摸打`, `false` for `手打`.
     pub is_tsumogiri: bool,
     /// Seat that claimed this discard for a meld, if any.
     pub claimed_by: Option<Seat>,
@@ -154,7 +154,7 @@ pub struct PublicSeatView {
     pub score: i32,
     /// Number of tiles currently held in closed hand (including `drawn_tile`).
     pub hand_count: u8,
-    /// Ordered discards in this seat's river (`牌河`).
+    /// Ordered discards in this seat's river (`出牌区`).
     pub river: Vec<DiscardEntry>,
     /// Publicly visible melds declared by this seat.
     pub melds: Vec<MeldView>,

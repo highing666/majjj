@@ -237,7 +237,7 @@ fn non_riichi_defense_prefers_kabe_over_live_middle_and_deters_dangerous_added_k
     //    East holds 1123p 456s 13s 78p 99s 5m (1-shanten keeping 1123p and discarding 5m).
     //    All four 2p (1 in East + 3 in rivers) and all four 1p (2 in East + 2 in rivers)
     //    make 1p completely Kabe-safe (`remaining[1p] == 0 && remaining[2p] == 0`),
-    //    while West has 3 melds (1m, 9m, C) + Man flush + mid/late middle-tile 手切 (4s).
+    //    while West has 3 melds (1m, 9m, C) + Man flush + mid/late middle-tile 手打 (4s).
     //    TileEfficiencyBot & pure L2 discard live 5m for offense, while L3 folds Kabe-safe 1p!
     let wall1 = build_preset_wall(
         &tiles("1123p 456s 13s 78p 99s 1m"),

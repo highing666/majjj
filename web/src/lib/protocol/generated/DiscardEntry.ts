@@ -3,7 +3,7 @@ import type { Seat } from "./Seat";
 import type { Tile } from "./Tile";
 
 /**
- * Public discard record in a seat's river (`牌河`).
+ * Public discard record in a seat's river (`出牌区`).
  */
 export type DiscardEntry = { 
 /**
@@ -11,7 +11,7 @@ export type DiscardEntry = {
  */
 tile: Tile, 
 /**
- * `true` for `摸切`, `false` for `手切`.
+ * `true` for `摸打`, `false` for `手打`.
  */
 is_tsumogiri: boolean, 
 /**

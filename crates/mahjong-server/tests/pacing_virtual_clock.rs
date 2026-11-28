@@ -1140,20 +1140,20 @@ async fn assert_dealer_ai_hand_started_buffer(
 
 #[tokio::test(start_paused = true)]
 async fn hand_started_applies_buffer_before_dealer_ai_first_discard_standard() {
-    // Standard: 650ms buffer + clamped 手切 [2000..4000]ms (or long think [5000..9000]ms) = [2650..9650]ms
+    // Standard: 650ms buffer + clamped 手打 [2000..4000]ms (or long think [5000..9000]ms) = [2650..9650]ms
     assert_dealer_ai_hand_started_buffer(TablePace::Standard, 2650, 9650).await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn hand_started_applies_buffer_before_dealer_ai_first_discard_fast() {
-    // Fast: 400ms buffer + [900..1800]ms 手切 (no long think, no persona multiplier) = [1300..2200]ms
+    // Fast: 400ms buffer + [900..1800]ms 手打 (no long think, no persona multiplier) = [1300..2200]ms
     assert_dealer_ai_hand_started_buffer(TablePace::Fast, 1300, 2200).await;
 }
 
 async fn assert_ai_tsumogiri_and_tedashi_and_live_pace_switch() {
     // East (Human) discards C (unclaimed).
-    // South (AI) holds 111m 234s 567p 88p E E -> draws F (useless isolated honor) and 摸切s F.
-    // West (AI) holds 234m 567m 789m 22p 2s B -> draws 3s (completes 23s) and 手切s B!
+    // South (AI) holds 111m 234s 567p 88p E E -> draws F (useless isolated honor) and 摸打s F.
+    // West (AI) holds 234m 567m 789m 22p 2s B -> draws 3s (completes 23s) and 手打s B!
     let wall = build_preset_wall(
         &tiles("C 4m 7m 9m 1s 4s 7s 1p 4p 7p E S W N"),
         &tiles("1m 1m 1m 2s 3s 4s 5p 6p 7p 8p 8p E E"),
@@ -1190,7 +1190,7 @@ async fn assert_ai_tsumogiri_and_tedashi_and_live_pace_switch() {
     let _ = clients[0].recv_event_batch().await;
     let south_draw_at = tokio::time::Instant::now();
 
-    // South AI 摸切s F -> clamped Standard 摸切 [1400..2600]ms.
+    // South AI 摸打s F -> clamped Standard 摸打 [1400..2600]ms.
     let (_, _, ev_south_disc, _) = clients[0].recv_event_batch().await;
     assert!(matches!(
         ev_south_disc[0].kind,
@@ -1205,10 +1205,10 @@ async fn assert_ai_tsumogiri_and_tedashi_and_live_pace_switch() {
         .as_millis() as u64;
     assert!(
         (1400..=2600).contains(&south_elapsed),
-        "Standard AI 摸切 took {south_elapsed}ms"
+        "Standard AI 摸打 took {south_elapsed}ms"
     );
 
-    // West TileDrawn at +200ms -> clamped Standard 手切 [2000..4000]ms (or long think [5000..9000]ms).
+    // West TileDrawn at +200ms -> clamped Standard 手打 [2000..4000]ms (or long think [5000..9000]ms).
     let _ = clients[0].recv_event_batch().await;
     let west_draw_at = tokio::time::Instant::now();
     let (_, _, ev_west_disc, _) = clients[0].recv_event_batch().await;
@@ -1225,7 +1225,7 @@ async fn assert_ai_tsumogiri_and_tedashi_and_live_pace_switch() {
         .as_millis() as u64;
     assert!(
         (2000..=4000).contains(&west_elapsed) || (5000..=9000).contains(&west_elapsed),
-        "Standard AI 手切 took {west_elapsed}ms"
+        "Standard AI 手打 took {west_elapsed}ms"
     );
 
     // Now switch live to Fast! North draws at +200ms (since West discarded in Standard).
@@ -1251,7 +1251,7 @@ async fn assert_ai_tsumogiri_and_tedashi_and_live_pace_switch() {
             ..
         } => assert!(
             (600..=1200).contains(&north_elapsed),
-            "Fast AI 摸切 took {north_elapsed}ms"
+            "Fast AI 摸打 took {north_elapsed}ms"
         ),
         PlayerEventKind::TileDiscarded {
             seat: Seat::North,
@@ -1259,7 +1259,7 @@ async fn assert_ai_tsumogiri_and_tedashi_and_live_pace_switch() {
             ..
         } => assert!(
             (900..=1800).contains(&north_elapsed),
-            "Fast AI 手切 took {north_elapsed}ms"
+            "Fast AI 手打 took {north_elapsed}ms"
         ),
         ref other => panic!("unexpected North event {other:?}"),
     }
@@ -1348,7 +1348,7 @@ async fn assert_ai_pon_and_followup_floor(
 
 #[tokio::test(start_paused = true)]
 async fn ai_pon_and_meld_followup_floor_standard() {
-    // Clamped Standard 鸣牌 [1200..2200]ms; follow-up 手切 [2000..4000]ms or long think [5000..9000]ms.
+    // Clamped Standard 亮牌 [1200..2200]ms; follow-up 手打 [2000..4000]ms or long think [5000..9000]ms.
     assert_ai_pon_and_followup_floor(TablePace::Standard, (1200, 2200), 2000, 9000).await;
 }
 
@@ -2049,7 +2049,7 @@ async fn async_banter_never_blocks_post_pon_ai_turn_pacing() {
         std::thread::sleep(Duration::from_millis(5));
         tokio::task::yield_now().await;
     }
-    // South's follow-up discard must land within Fast 手切 [900..1800]ms directly after Pon,
+    // South's follow-up discard must land within Fast 手打 [900..1800]ms directly after Pon,
     // while the gated background LLM call is STILL in-flight!
     let ev_follow = loop {
         match east.recv_msg().await {

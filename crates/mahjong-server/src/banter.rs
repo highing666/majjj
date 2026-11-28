@@ -598,7 +598,7 @@ fn format_revealed_hand(seats: &[SeatInfo; 4], speaker: Seat, revealed: &Reveale
             .map(format_revealed_meld)
             .collect::<Vec<_>>()
             .join("、");
-        let _ = write!(line, "，鸣牌[{meld_text}]");
+        let _ = write!(line, "，亮牌[{meld_text}]");
     }
     line
 }
@@ -717,7 +717,7 @@ fn compose_scene_and_six_blocks(
 fn build_ai_discard_checkin_prompt(discarded_tile: Tile) -> String {
     format!(
         "【自家出牌巡检】你刚刚舍出 {}。\n\
-请结合下方 6 块牌桌上下文（整场战况、公开牌河、自家手牌与牌运轨迹、对话流、牌友记忆与当前时间），自主决定此刻是否开口（speak: true/false）以及牌友情绪（mood）：\
+请结合下方 6 块牌桌上下文（整场战况、公开出牌区、自家手牌与牌运轨迹、对话流、牌友记忆与当前时间），自主决定此刻是否开口（speak: true/false）以及牌友情绪（mood）：\
 若本巡平淡无波澜优先保持沉默（speak: false，情绪有变化时仅静默切 mood）；\
 若有牌运起伏、听牌/做大牌心理战、想顺着对话流接梗或聊一句轻松的日常闲话，则脱口来一句自然短句。",
         format_tile_zh(discarded_tile),
@@ -733,8 +733,8 @@ fn build_meld_declared_prompt(
 ) -> String {
     let action_desc = format_public_meld_summary(seats, speaker, actor, meld, true);
     format!(
-        "【鸣牌动态】{action_desc}，牌墙剩余 {wall_remaining} 张。\n\
-请结合下方 6 块牌桌上下文自主决定是否就这次鸣牌开口（speak: true/false）以及当前牌友情绪（mood）：想接话就自然吐槽、调侃或施压，没必要说话就保持沉默。"
+        "【亮牌动态】{action_desc}，牌墙剩余 {wall_remaining} 张。\n\
+请结合下方 6 块牌桌上下文自主决定是否就这次亮牌开口（speak: true/false）以及当前牌友情绪（mood）：想接话就自然吐槽、调侃或施压，没必要说话就保持沉默。"
     )
 }
 

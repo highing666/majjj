@@ -20,7 +20,7 @@ score: number,
  */
 hand_count: number, 
 /**
- * Ordered discards in this seat's river (`牌河`).
+ * Ordered discards in this seat's river (`出牌区`).
  */
 river: Array<DiscardEntry>, 
 /**

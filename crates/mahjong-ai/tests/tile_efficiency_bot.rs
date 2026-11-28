@@ -236,7 +236,7 @@ fn tile_efficiency_reduces_shanten_accounts_visible_and_defaults_to_tsumogiri() 
         }
     );
 
-    // 2. Iron Rule 2 (摸切): drawn_tile 5p is also in closed_tiles (55p), discarding 5p is best,
+    // 2. Iron Rule 2 (摸打): drawn_tile 5p is also in closed_tiles (55p), discarding 5p is best,
     //    must choose from_drawn = true.
     let wall2 = build_preset_wall(
         &tiles("123m 456m 789m 23p 55p W"),
@@ -1033,7 +1033,7 @@ fn run_bot_match(
                 {
                     assert!(
                         from_drawn,
-                        "bot must default to 摸切 when discarding drawn_tile {tile}"
+                        "bot must default to 摸打 when discarding drawn_tile {tile}"
                     );
                 }
             }

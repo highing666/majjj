@@ -220,7 +220,7 @@
           <div>
             <strong>报牌语音</strong>
             <span class="row-hint">
-              关闭后仅静音四家舍牌报牌，保留鸣牌胡牌喊词与台词语音
+              关闭后仅静音四家弃牌报牌，保留亮牌胡牌喊词与台词语音
             </span>
           </div>
           <input

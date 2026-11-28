@@ -392,7 +392,7 @@ impl MatchChronicle {
     }
 }
 
-/// Formats Block 2 (`本小局公开动态与牌河画像`) strictly from a single speaker's [`PlayerView`].
+/// Formats Block 2 (`本小局公开动态与出牌区画像`) strictly from a single speaker's [`PlayerView`].
 ///
 /// Privacy guarantee: opponent `MeldView::ConcealedKong` is unconditionally masked even if
 /// a caller passed a non-empty `tile` field.
@@ -409,7 +409,7 @@ pub fn format_public_table_portrait(
         _ => "尾盘紧张",
     };
     let mut out = format!(
-        "【2. 本小局公开动态与牌河画像】\n牌墙进度：剩余 {} 张（{stage}）",
+        "【2. 本小局公开动态与出牌区画像】\n牌墙进度：剩余 {} 张（{stage}）",
         view.wall_remaining
     );
 
@@ -434,22 +434,22 @@ pub fn format_public_table_portrait(
         ));
     }
     if meld_lines.is_empty() {
-        out.push_str("\n公开鸣牌：全桌暂无人鸣牌。");
+        out.push_str("\n公开亮牌：全桌暂无人亮牌。");
     } else {
-        let _ = write!(out, "\n公开鸣牌：{}", meld_lines.join("；"));
+        let _ = write!(out, "\n公开亮牌：{}", meld_lines.join("；"));
     }
 
-    // 2. Per-seat discard cadence (摸切/手切) and river suit concentration / void cues.
-    out.push_str("\n各家牌河与节奏：");
+    // 2. Per-seat discard cadence (摸打/手打) and river suit concentration / void cues.
+    out.push_str("\n各家出牌区与节奏：");
     for seat in relative_seats {
         let river = &view.seats[seat.index()].river;
         let who = seat_direction_and_name(seats, speaker, seat);
         if river.is_empty() {
-            let _ = write!(out, "\n- {who}：暂未舍牌");
+            let _ = write!(out, "\n- {who}：暂未弃牌");
             continue;
         }
 
-        // Trailing consecutive 摸切 or 手切 cadence.
+        // Trailing consecutive 摸打 or 手打 cadence.
         let last_tsumogiri = river.last().is_some_and(|d| d.is_tsumogiri);
         let streak = river
             .iter()
@@ -458,14 +458,14 @@ pub fn format_public_table_portrait(
             .count();
         let cadence = if streak >= 2 {
             if last_tsumogiri {
-                format!("连摸切{streak}手")
+                format!("连摸打{streak}手")
             } else {
-                format!("连手切{streak}手")
+                format!("连手打{streak}手")
             }
         } else if last_tsumogiri {
-            "上巡摸切".to_string()
+            "上巡摸打".to_string()
         } else {
-            "上巡手切".to_string()
+            "上巡手打".to_string()
         };
 
         // Recent up to 5 discards.
@@ -506,7 +506,7 @@ pub fn format_public_table_portrait(
                         .filter(|&&(l, _)| l != label)
                         .all(|&(_, c)| c >= 2);
                     if count == 0 && other_two_active {
-                        tendencies.push(format!("牌河未见{label}"));
+                        tendencies.push(format!("出牌区未见{label}"));
                     }
                 }
             }
@@ -1277,7 +1277,7 @@ mod tests {
         let seats = sample_seats();
         let mut view = dummy_view(Seat::South);
         // East (opponent) has a ConcealedKong (even defensively test if tile were Some!)
-        // plus 4 discards heavily concentrated in 万 with consecutive 摸切.
+        // plus 4 discards heavily concentrated in 万 with consecutive 摸打.
         view.seats[Seat::East.index()]
             .melds
             .push(MeldView::ConcealedKong {
@@ -1326,7 +1326,7 @@ mod tests {
             !portrait.contains("发财"),
             "opponent concealed kong leaked: {portrait}"
         );
-        assert!(portrait.contains("连摸切3手"));
+        assert!(portrait.contains("连摸打3手"));
         assert!(portrait.contains("集中舍万"));
     }
 
@@ -1415,7 +1415,7 @@ mod tests {
 
         for heading in [
             "【1. 本场对局战况编年史】",
-            "【2. 本小局公开动态与牌河画像】",
+            "【2. 本小局公开动态与出牌区画像】",
             "【3. 自家手牌、预计算手牌事实与牌运轨迹】",
             "【4. 跨小局牌桌对话流",
             "牌友记忆",

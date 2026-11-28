@@ -202,7 +202,7 @@ CANONICAL_PACK_SPECS: Tuple[VoicePackSpec, ...] = (
         base_instruct="沉稳低沉老成男声，中气十足、吐字厚重稳健。",
         voice_design_instruct="",
         export_reference_clip=True,
-        reference_text="打麻将讲究章法和牌感，先看牌河再定进张，慌什么慌。",
+        reference_text="打麻将讲究章法和牌感，先看出牌区再定进张，慌什么慌。",
     ),
     VoicePackSpec(
         pack_id="human_male",

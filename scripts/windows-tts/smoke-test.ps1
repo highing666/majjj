@@ -56,7 +56,7 @@ $MoodLines = @(
     @{ Mood = 'Tilted';   Text = '啧，刚补杠就被抢杠胡？！今天这破手气真绝了！' },
     @{ Mood = 'Nervous';  Text = '等等，这张发财我可不太敢舍，别回头又点炮了。' },
     @{ Mood = 'Plotting'; Text = '哼哼，你们先接着互掐吧，好戏还在后头呢。' },
-    @{ Mood = 'Deadpan';  Text = '行行行，算你手气好，下小局咱牌河里接着算账。' }
+    @{ Mood = 'Deadpan';  Text = '行行行，算你手气好，下小局咱牌桌上接着算账。' }
 )
 
 function Assert-ValidWav24kMono {
@@ -302,7 +302,7 @@ Write-Host '[smoke-tts] === 流式 Raw PCM16 真增量吐流与 TTFA 验收 ==='
 $StreamProbes = @(
     @{ Id = 'stream-probe-1'; Persona = 'QuickHothead'; Mood = 'Tilted';  Text = '啧，刚补杠就被抢杠胡？！今天这破手气真绝了！' },
     @{ Id = 'stream-probe-2'; Persona = 'TeaSarcasm';   Mood = 'Mocking'; Text = '哎哟，您这手牌打得可真稳呢，生怕别人碰着呀？' },
-    @{ Id = 'stream-probe-3'; Persona = 'TiltedMaster'; Mood = 'Deadpan'; Text = '行行行，算你手气好，下小局咱牌河里接着算账。' }
+    @{ Id = 'stream-probe-3'; Persona = 'TiltedMaster'; Mood = 'Deadpan'; Text = '行行行，算你手气好，下小局咱牌桌上接着算账。' }
 )
 $StreamTtfas = [System.Collections.Generic.List[double]]::new()
 foreach ($Probe in $StreamProbes) {

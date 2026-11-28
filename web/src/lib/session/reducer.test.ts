@@ -231,7 +231,7 @@ describe("session reducer — snapshot, lobby sync, and session lifecycle", () =
 });
 
 describe("session reducer — EventBatch folding, gap recovery, and ActionRejected", () => {
-  it("folds normal incremental events: draw, 手切/摸切 discard sorting, meld claiming without mutating scores", () => {
+  it("folds normal incremental events: draw, 手打/摸打 discard sorting, meld claiming without mutating scores", () => {
     let state = reduceServerMessage(createInitialSessionState(), {
       TableSnapshot: makeSnapshot({
         phase: "InMatch",
@@ -248,7 +248,7 @@ describe("session reducer — EventBatch folding, gap recovery, and ActionReject
     }).state;
     state = { ...state, pendingActionId: "act-discard" };
 
-    // Viewer 手切 discards tile 1 (is_tsumogiri: false) -> drawn_tile 5 folds into sorted closed_tiles
+    // Viewer 手打 discards tile 1 (is_tsumogiri: false) -> drawn_tile 5 folds into sorted closed_tiles
     let res = reduceServerMessage(state, {
       EventBatch: {
         from_seq: 3,
@@ -291,7 +291,7 @@ describe("session reducer — EventBatch folding, gap recovery, and ActionReject
     expect(state.snapshot?.player_view?.wall_remaining).toBe(68);
     expect(state.snapshot?.player_view?.turn.active_seat).toBe("South");
 
-    // South 摸切 discards tile 27; East declares ExposedKong on 27 without premature score mutation
+    // South 摸打 discards tile 27; East declares ExposedKong on 27 without premature score mutation
     res = reduceServerMessage(state, {
       EventBatch: {
         from_seq: 5,

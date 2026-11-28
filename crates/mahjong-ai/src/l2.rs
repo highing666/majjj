@@ -48,7 +48,7 @@ impl RobKongRiskModel for ZeroRobKongRisk {
 /// L2 expected-value breakdown for a single deduplicated legal candidate action.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CandidateEv {
-    /// Concrete legal action (discards pre-resolved per Iron Rule 2 `摸切` preference).
+    /// Concrete legal action (discards pre-resolved per Iron Rule 2 `摸打` preference).
     pub action: PlayerAction,
     /// Total expected net score delta relative to current sunk state (win EV + kong delta - penalties).
     pub ev: f64,
@@ -139,7 +139,7 @@ pub fn fast_path_action(view: &PlayerView) -> Option<PlayerAction> {
     None
 }
 
-/// Resolves a chosen discard `tile` using Iron Rule 2 (`摸切` `from_drawn: true` when legal).
+/// Resolves a chosen discard `tile` using Iron Rule 2 (`摸打` `from_drawn: true` when legal).
 #[must_use]
 pub fn resolve_discard_action(view: &PlayerView, best_tile: Tile) -> Option<PlayerAction> {
     if view.hand.drawn_tile == Some(best_tile) {

@@ -432,7 +432,7 @@ fn slice2_tsumogiri_and_shouqie_including_empty_shouqie_recording() {
         t(18),
         t(19),
     ];
-    // South draws 20 (摸切), West draws 14 (already in closed hand -> empty 手切), North draws 25 (手切).
+    // South draws 20 (摸打), West draws 14 (already in closed hand -> empty 手打), North draws 25 (手打).
     let head_draws = vec![t(20), t(14), t(25), t(26)];
     let wall = build_preset_wall(&dealer_14, &south_13, &west_13, &north_13, &head_draws, &[])
         .expect("valid wall");
@@ -512,7 +512,7 @@ fn slice2_tsumogiri_and_shouqie_including_empty_shouqie_recording() {
                 from_drawn: false,
             },
         )
-        .unwrap(); // empty 手切
+        .unwrap(); // empty 手打
     match project_event(&west_events[0], Seat::East).kind {
         PlayerEventKind::TileDiscarded {
             seat,

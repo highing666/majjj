@@ -235,7 +235,7 @@ async fn six_block_context_persists_across_hands_with_chronicle_river_trajectory
 
     // Block 2: Public table dynamics & river portrait.
     assert!(
-        up.contains("【2. 本小局公开动态与牌河画像】"),
+        up.contains("【2. 本小局公开动态与出牌区画像】"),
         "missing Block 2:\n{up}"
     );
     assert!(
@@ -243,11 +243,11 @@ async fn six_block_context_persists_across_hands_with_chronicle_river_trajectory
         "missing wall progress:\n{up}"
     );
     assert!(
-        up.contains("各家牌河与节奏"),
+        up.contains("各家出牌区与节奏"),
         "missing river portrait:\n{up}"
     );
     assert!(
-        up.contains("摸切") || up.contains("手切"),
+        up.contains("摸打") || up.contains("手打"),
         "missing discard cadence in Block 2:\n{up}"
     );
 
