@@ -265,12 +265,6 @@ impl MatchChronicle {
         });
     }
 
-    /// Number of settled hands recorded so far in this match.
-    #[must_use]
-    pub fn settled_count(&self) -> usize {
-        self.settled_hands.len()
-    }
-
     /// Formats Block 1 (`本场对局战况编年史`) strictly from `speaker`'s perspective.
     #[must_use]
     pub fn format_block(&self, view: &PlayerView, seats: &[SeatInfo; 4], speaker: Seat) -> String {
@@ -392,7 +386,7 @@ impl MatchChronicle {
     }
 }
 
-/// Formats Block 2 (`本小局公开动态与牌河画像`) strictly from a single speaker's [`PlayerView`].
+/// Formats Block 2 (`本小局场上动态`) strictly from a single speaker's [`PlayerView`].
 ///
 /// Privacy guarantee: opponent `MeldView::ConcealedKong` is unconditionally masked even if
 /// a caller passed a non-empty `tile` field.
@@ -403,13 +397,13 @@ pub fn format_public_table_portrait(
     speaker: Seat,
 ) -> String {
     let stage = match view.wall_remaining {
-        56.. => "开局初盘",
+        56.. => "开局阶段",
         28..=55 => "中盘阶段",
         12..=27 => "中后盘",
         _ => "尾盘紧张",
     };
     let mut out = format!(
-        "【2. 本小局公开动态与牌河画像】\n牌墙进度：剩余 {} 张（{stage}）",
+        "【2. 本小局场上动态】\n牌墙还剩 {} 张（{stage}）",
         view.wall_remaining
     );
 
@@ -434,69 +428,46 @@ pub fn format_public_table_portrait(
         ));
     }
     if meld_lines.is_empty() {
-        out.push_str("\n公开鸣牌：全桌暂无人鸣牌。");
+        out.push_str("\n场上亮牌：全桌暂无人亮牌。");
     } else {
-        let _ = write!(out, "\n公开鸣牌：{}", meld_lines.join("；"));
+        let _ = write!(out, "\n场上亮牌：{}", meld_lines.join("；"));
     }
 
-    // 2. Per-seat discard cadence (摸切/手切) and river suit concentration / void cues.
-    out.push_str("\n各家牌河与节奏：");
+    // 2. Coarse everyday per-seat table atmosphere & latest 1–2 discards.
+    out.push_str("\n各家出牌动向：");
     for seat in relative_seats {
         let river = &view.seats[seat.index()].river;
         let who = seat_direction_and_name(seats, speaker, seat);
         if river.is_empty() {
-            let _ = write!(out, "\n- {who}：暂未舍牌");
+            let _ = write!(out, "\n- {who}：还没出过牌");
             continue;
         }
 
-        // Trailing consecutive 摸切 or 手切 cadence.
-        let last_tsumogiri = river.last().is_some_and(|d| d.is_tsumogiri);
-        let streak = river
-            .iter()
-            .rev()
-            .take_while(|d| d.is_tsumogiri == last_tsumogiri)
-            .count();
-        let cadence = if streak >= 2 {
-            if last_tsumogiri {
-                format!("连摸切{streak}手")
-            } else {
-                format!("连手切{streak}手")
-            }
-        } else if last_tsumogiri {
-            "上巡摸切".to_string()
-        } else {
-            "上巡手切".to_string()
-        };
+        let mut cues = Vec::new();
 
-        // Recent up to 5 discards.
-        let recent_start = river.len().saturating_sub(5);
-        let recent_tiles: Vec<String> = river[recent_start..]
-            .iter()
-            .map(|d| {
-                let tag = if d.is_tsumogiri { "摸" } else { "手" };
-                format!("{}({tag})", format_tile_zh(d.tile))
-            })
-            .collect();
+        // Noticeable consecutive draw-discard streak (plain everyday wording).
+        let trailing_tsumogiri = river.iter().rev().take_while(|d| d.is_tsumogiri).count();
+        if trailing_tsumogiri >= 3 {
+            cues.push("一直摸啥打啥".to_string());
+        }
 
-        // Suit counts and apparent void / concentration cues.
+        // Noticeable single-suit dumping or absence without exact numeric suit counts.
         let mut man = 0usize;
         let mut bamboo = 0usize;
         let mut dot = 0usize;
-        let mut honor = 0usize;
         for entry in river {
             match entry.tile.suit() {
                 Suit::Man => man += 1,
                 Suit::Bamboo => bamboo += 1,
                 Suit::Dot => dot += 1,
-                Suit::Wind | Suit::Dragon => honor += 1,
+                Suit::Wind | Suit::Dragon => {}
             }
         }
-        let mut tendencies = Vec::new();
         if river.len() >= 4 {
-            let suit_counts = [("万", man), ("条", bamboo), ("筒", dot)];
+            let suit_counts = [("万子", man), ("条子", bamboo), ("筒子", dot)];
             for &(label, count) in &suit_counts {
                 if count >= 3 && count * 2 >= river.len() {
-                    tendencies.push(format!("集中舍{label}（似缺{label}）"));
+                    cues.push(format!("一直在扔{label}"));
                 }
             }
             if river.len() >= 6 {
@@ -506,26 +477,29 @@ pub fn format_public_table_portrait(
                         .filter(|&&(l, _)| l != label)
                         .all(|&(_, c)| c >= 2);
                     if count == 0 && other_two_active {
-                        tendencies.push(format!("牌河未见{label}"));
+                        cues.push(format!("一直没见扔过{label}"));
                     }
                 }
             }
         }
-        let suit_summary = if tendencies.is_empty() {
-            format!("万{man}/条{bamboo}/筒{dot}/字{honor}")
-        } else {
-            format!(
-                "万{man}/条{bamboo}/筒{dot}/字{honor}，{}",
-                tendencies.join("、")
-            )
-        };
 
-        let _ = write!(
-            out,
-            "\n- {who}（共舍{}张，{cadence}，{suit_summary}）：近舍 {}",
-            river.len(),
-            recent_tiles.join("、")
-        );
+        // Latest 1–2 discarded tiles without per-tile `(摸)/(手)` tags.
+        let recent_start = river.len().saturating_sub(2);
+        let recent_tiles: Vec<&str> = river[recent_start..]
+            .iter()
+            .map(|d| format_tile_zh(d.tile))
+            .collect();
+
+        if cues.is_empty() {
+            let _ = write!(out, "\n- {who}：刚打出 {}", recent_tiles.join("、"));
+        } else {
+            let _ = write!(
+                out,
+                "\n- {who}：{}；刚打出 {}",
+                cues.join("，"),
+                recent_tiles.join("、")
+            );
+        }
     }
 
     out
@@ -545,7 +519,6 @@ fn relative_seat_order(speaker: Seat) -> [Seat; 4] {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpeningHandSnapshot {
     pub shanten: i8,
-    pub ukeire: u16,
     pub directions: Vec<String>,
 }
 
@@ -553,7 +526,6 @@ impl OpeningHandSnapshot {
     fn from_facts(facts: &HandFacts) -> Self {
         Self {
             shanten: facts.shanten,
-            ukeire: facts.ukeire,
             directions: facts
                 .potential_directions
                 .iter()
@@ -565,21 +537,17 @@ impl OpeningHandSnapshot {
     #[must_use]
     pub fn format_zh(&self) -> String {
         let quality = match self.shanten {
-            ..=0 => "起手极顺（直接听牌/成胡）",
-            1 => "起手很顺（1向听）",
-            2 => "起手顺手（2向听）",
-            3 => "起手一般（3向听）",
-            4 => "起手偏散（4向听）",
-            _ => "起手很碎（多向听）",
+            ..=0 => "起手极顺，上来就听牌或成胡",
+            1 => "起手很顺",
+            2 => "起手还挺顺",
+            3 => "起手一般",
+            4 => "起手挺散",
+            _ => "起手很碎",
         };
         if self.directions.is_empty() {
-            format!("{quality}，有效进张{}张", self.ukeire)
+            quality.to_string()
         } else {
-            format!(
-                "{quality}，有效进张{}张，初始大番苗头：{}",
-                self.ukeire,
-                self.directions.join("、")
-            )
+            format!("{quality}，有{}苗头", self.directions.join("、"))
         }
     }
 }
@@ -587,12 +555,8 @@ impl OpeningHandSnapshot {
 /// One turn's progression point in an AI seat's single-hand trajectory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrajectoryStep {
-    pub turn_no: u32,
-    pub shanten: i8,
-    pub ukeire: u16,
     pub progression: HandProgression,
     pub stalled_streak: u8,
-    pub discarded: Option<Tile>,
 }
 
 /// Block 3 state: single-hand opening snapshot & rolling trajectory for one AI seat.
@@ -601,16 +565,9 @@ pub struct SeatHandTrajectory {
     opening: Option<OpeningHandSnapshot>,
     last_facts: Option<HandFacts>,
     steps: VecDeque<TrajectoryStep>,
-    turn_counter: u32,
 }
 
 impl SeatHandTrajectory {
-    /// Returns the opening hand snapshot captured at `HandStarted`, if any.
-    #[must_use]
-    pub fn opening(&self) -> Option<&OpeningHandSnapshot> {
-        self.opening.as_ref()
-    }
-
     /// Returns the latest recorded [`HandFacts`] from this seat's own hand step, if any.
     #[must_use]
     pub fn last_facts(&self) -> Option<&HandFacts> {
@@ -621,7 +578,6 @@ impl SeatHandTrajectory {
         self.opening = Some(OpeningHandSnapshot::from_facts(&initial_facts));
         self.last_facts = Some(initial_facts);
         self.steps.clear();
-        self.turn_counter = 0;
     }
 
     /// Clears all state (e.g. for human seats).
@@ -629,19 +585,13 @@ impl SeatHandTrajectory {
         self.opening = None;
         self.last_facts = None;
         self.steps.clear();
-        self.turn_counter = 0;
     }
 
     /// Records a post-discard or post-meld hand facts update.
-    pub fn record_step(&mut self, facts: HandFacts, discarded: Option<Tile>) {
-        self.turn_counter = self.turn_counter.saturating_add(1);
+    pub fn record_step(&mut self, facts: HandFacts) {
         let step = TrajectoryStep {
-            turn_no: self.turn_counter,
-            shanten: facts.shanten,
-            ukeire: facts.ukeire,
             progression: facts.progression,
             stalled_streak: facts.stalled_streak,
-            discarded,
         };
         if self.steps.len() >= MAX_TRAJECTORY_STEPS {
             self.steps.pop_front();
@@ -650,7 +600,7 @@ impl SeatHandTrajectory {
         self.last_facts = Some(facts);
     }
 
-    /// Formats Block 3 (`自家手牌、预计算手牌事实与牌运轨迹`).
+    /// Formats Block 3 (`自家手牌与手感`).
     #[must_use]
     pub fn format_block(
         &self,
@@ -659,7 +609,9 @@ impl SeatHandTrajectory {
         current_mood: PersonaMood,
         hands_revealed: bool,
     ) -> String {
-        let mut out = String::from("【3. 自家手牌、预计算手牌事实与牌运轨迹】");
+        let mut out = String::from(
+            "【3. 自家手牌与手感】\n说明：以下手感与进展仅供心里有数、定情绪用，开口不必照着念细节。",
+        );
         if !hands_revealed {
             if let Some(v) = view {
                 let _ = write!(
@@ -669,56 +621,47 @@ impl SeatHandTrajectory {
                 );
             }
             if let Some(f) = facts {
-                let _ = write!(out, "\n预计算手牌事实：{}", format_hand_facts_zh(f));
+                let _ = write!(out, "\n当前手感：{}", format_hand_facts_zh(f));
             }
         }
         if let Some(opening) = &self.opening {
-            let _ = write!(out, "\n本小局起手评估：{}", opening.format_zh());
+            let _ = write!(out, "\n本小局起手手感：{}", opening.format_zh());
         }
-        if self.steps.is_empty() {
-            out.push_str("\n近几巡牌运轨迹：本小局刚开打，尚未积累多巡进退记录。");
-        } else {
-            let step_strs: Vec<String> = self
+        if let Some(latest) = self.steps.back() {
+            let improved_count = self
                 .steps
                 .iter()
-                .map(|s| {
-                    let prog = match s.progression {
-                        HandProgression::Initial => "初始",
-                        HandProgression::CanWin => "已成胡",
-                        HandProgression::EnteredTenpai => "刚听牌",
-                        HandProgression::Improved => "提速",
-                        HandProgression::Stalled if s.stalled_streak >= 2 => "连卡",
-                        HandProgression::Stalled => "停滞",
-                        HandProgression::Regressed => "变窄",
-                    };
-                    let shanten_str = if s.shanten <= 0 {
-                        "听牌/成胡".to_string()
-                    } else {
-                        format!("{}向听", s.shanten)
-                    };
-                    let stall_note = if s.stalled_streak >= 2 {
-                        format!("/连卡{}巡", s.stalled_streak)
-                    } else {
-                        String::new()
-                    };
-                    let disc_note = s
-                        .discarded
-                        .map(|t| format!("舍{}", format_tile_zh(t)))
-                        .unwrap_or_default();
-                    if disc_note.is_empty() {
-                        format!(
-                            "第{}巡 {shanten_str}(进张{},{prog}{stall_note})",
-                            s.turn_no, s.ukeire
-                        )
-                    } else {
-                        format!(
-                            "第{}巡 {disc_note}→{shanten_str}(进张{},{prog}{stall_note})",
-                            s.turn_no, s.ukeire
-                        )
-                    }
+                .filter(|s| {
+                    matches!(
+                        s.progression,
+                        HandProgression::Improved
+                            | HandProgression::EnteredTenpai
+                            | HandProgression::CanWin
+                    )
                 })
-                .collect();
-            let _ = write!(out, "\n近几巡牌运轨迹：{}", step_strs.join(" → "));
+                .count();
+            let regressed_count = self
+                .steps
+                .iter()
+                .filter(|s| s.progression == HandProgression::Regressed)
+                .count();
+            let trend = match latest.progression {
+                HandProgression::CanWin => "刚摸到胡牌张，手气爆棚".to_string(),
+                HandProgression::EnteredTenpai => "一路顺下来，刚刚上听".to_string(),
+                _ if latest.stalled_streak >= 3 => {
+                    format!("一连 {} 手卡着没动静，手气有点背", latest.stalled_streak)
+                }
+                _ if latest.stalled_streak == 2 => "连着两手没摸到好牌，有点卡手".to_string(),
+                _ if improved_count >= 2 && regressed_count == 0 => {
+                    "近几手越摸越顺，一直在往前推".to_string()
+                }
+                _ if regressed_count >= 2 => "近几手来来回回不太顺手".to_string(),
+                _ if improved_count >= 1 => "近几手有推进，还算顺当".to_string(),
+                _ => "近几手平平淡淡，没太大波澜".to_string(),
+            };
+            let _ = write!(out, "\n近期牌运走势：{trend}。");
+        } else {
+            out.push_str("\n近期牌运走势：刚开打，还没走出几手。");
         }
         let _ = write!(
             out,
@@ -814,6 +757,7 @@ impl TableTranscript {
     }
 
     /// Returns the retained entries (oldest first, newest last).
+    #[cfg(test)]
     #[must_use]
     pub fn entries(&self) -> &VecDeque<TranscriptEntry> {
         &self.entries
@@ -827,11 +771,11 @@ impl TableTranscript {
             None => out.push_str("\n发言间隔提示：你本场对局还没开过口。"),
             Some(0) => {
                 out.push_str(
-                    "\n发言间隔提示：你距离上次开口已过 0 巡（刚说过话不久，没新梗别硬接）。",
+                    "\n发言间隔提示：你距离上次开口已过 0 轮（刚说过话不久，没新梗别硬接）。",
                 );
             }
             Some(turns) => {
-                let _ = write!(out, "\n发言间隔提示：你距离上次开口已过 {turns} 巡。");
+                let _ = write!(out, "\n发言间隔提示：你距离上次开口已过 {turns} 轮。");
             }
         }
 
@@ -846,9 +790,9 @@ impl TableTranscript {
             let age = if diff_discards == 0 {
                 "刚才".to_string()
             } else if diff_discards < 4 {
-                "不到1巡前".to_string()
+                "不到1轮前".to_string()
             } else {
-                format!("{}巡前", diff_discards / 4)
+                format!("{}轮前", diff_discards / 4)
             };
             let rel = relative_relation_zh(speaker, entry.seat);
             let name = if entry.speaker_name.trim().is_empty() {
@@ -923,25 +867,8 @@ impl MatchBanterContext {
         }
     }
 
-    /// Read-only accessor for the match chronicle (Block 1).
-    #[must_use]
-    pub fn chronicle(&self) -> &MatchChronicle {
-        &self.chronicle
-    }
-
-    /// Read-only accessor for the cross-hand public transcript (Block 4).
-    #[must_use]
-    pub fn transcript(&self) -> &TableTranscript {
-        &self.transcript
-    }
-
-    /// Read-only accessor for a single seat's current-hand trajectory (Block 3).
-    #[must_use]
-    pub fn seat_trajectory(&self, seat: Seat) -> &SeatHandTrajectory {
-        &self.seat_trajectories[seat.index()]
-    }
-
     /// Initializes or resets a single seat's per-hand trajectory with its opening [`HandFacts`].
+    #[cfg(test)]
     pub fn reset_seat_trajectory(&mut self, seat: Seat, initial_facts: HandFacts) {
         self.seat_trajectories[seat.index()].reset_for_hand(initial_facts);
     }
@@ -973,8 +900,8 @@ impl MatchBanterContext {
     }
 
     /// Records an AI seat's updated hand facts & trajectory step.
-    pub fn record_ai_hand_step(&mut self, seat: Seat, facts: HandFacts, discarded: Option<Tile>) {
-        self.seat_trajectories[seat.index()].record_step(facts, discarded);
+    pub fn record_ai_hand_step(&mut self, seat: Seat, facts: HandFacts) {
+        self.seat_trajectories[seat.index()].record_step(facts);
     }
 
     /// Records a committed `TableBanter` (`speak == true`) into the rolling match transcript.
@@ -1020,13 +947,13 @@ impl MatchBanterContext {
                 PlayerEventKind::HandStarted { .. } => {
                     self.reset_for_new_hand(game, seats);
                 }
-                PlayerEventKind::TileDiscarded { seat, tile, .. } => {
+                PlayerEventKind::TileDiscarded { seat, .. } => {
                     self.record_discard(seat);
                     let info = &seats[seat.index()];
                     if info.kind == SeatKind::Ai && info.persona_id.is_some() {
                         let view = game.project_view(seat);
                         let facts = analyze_hand_facts(&view, self.last_hand_facts(seat));
-                        self.record_ai_hand_step(seat, facts, Some(tile));
+                        self.record_ai_hand_step(seat, facts);
                     }
                 }
                 PlayerEventKind::MeldDeclared { seat: actor, .. } => {
@@ -1034,7 +961,7 @@ impl MatchBanterContext {
                     if info.kind == SeatKind::Ai && info.persona_id.is_some() {
                         let view = game.project_view(actor);
                         let facts = analyze_hand_facts(&view, self.last_hand_facts(actor));
-                        self.record_ai_hand_step(actor, facts, None);
+                        self.record_ai_hand_step(actor, facts);
                     }
                 }
                 _ => {}
@@ -1277,7 +1204,7 @@ mod tests {
         let seats = sample_seats();
         let mut view = dummy_view(Seat::South);
         // East (opponent) has a ConcealedKong (even defensively test if tile were Some!)
-        // plus 4 discards heavily concentrated in 万 with consecutive 摸切.
+        // plus 4 discards heavily concentrated in 万 with consecutive 摸打.
         view.seats[Seat::East.index()]
             .melds
             .push(MeldView::ConcealedKong {
@@ -1319,15 +1246,35 @@ mod tests {
             });
 
         let portrait = format_public_table_portrait(&view, &seats, Seat::South);
-        assert!(portrait.contains("牌墙进度：剩余 42 张"));
-        assert!(portrait.contains("自家 大川：暗杠红中"));
-        assert!(portrait.contains("上家 小王：暗杠一手（牌面保密未知）"));
+        assert!(portrait.contains("【2. 本小局场上动态】"), "{portrait}");
+        assert!(portrait.contains("牌墙还剩 42 张"), "{portrait}");
+        assert!(portrait.contains("自家 大川：暗杠红中"), "{portrait}");
+        assert!(
+            portrait.contains("上家 小王：暗杠一手（牌面保密未知）"),
+            "{portrait}"
+        );
         assert!(
             !portrait.contains("发财"),
             "opponent concealed kong leaked: {portrait}"
         );
-        assert!(portrait.contains("连摸切3手"));
-        assert!(portrait.contains("集中舍万"));
+        assert!(portrait.contains("一直摸啥打啥"), "{portrait}");
+        assert!(portrait.contains("一直在扔万子"), "{portrait}");
+        assert!(portrait.contains("刚打出 三万、四万"), "{portrait}");
+        for forbidden in [
+            "(摸)",
+            "(手)",
+            "连摸打",
+            "连手打",
+            "近舍",
+            "共舍",
+            "集中舍",
+            "万4/条0",
+        ] {
+            assert!(
+                !portrait.contains(forbidden),
+                "Block 2 must not contain jargon/exact count `{forbidden}`:\n{portrait}"
+            );
+        }
     }
 
     #[test]
@@ -1369,7 +1316,9 @@ mod tests {
         assert_eq!(transcript.entries().len(), TABLE_TRANSCRIPT_CAPACITY);
 
         let formatted = transcript.format_block(&seats, Seat::South);
-        assert!(formatted.contains("你距离上次开口已过 3 巡"));
+        assert!(formatted.contains("你距离上次开口已过 3 轮"), "{formatted}");
+        assert!(!formatted.contains("3 巡"), "{formatted}");
+        assert!(!formatted.contains("巡前"), "{formatted}");
         assert!(!formatted.contains("第一句台词"));
         assert!(!formatted.contains("快捷第2句"));
         assert!(formatted.contains("快捷第3句"));
@@ -1384,7 +1333,7 @@ mod tests {
         let facts = analyze_hand_facts(&view, None);
         let mut ctx = MatchBanterContext::default();
         ctx.reset_seat_trajectory(Seat::South, facts.clone());
-        ctx.record_ai_hand_step(Seat::South, facts.clone(), Some(Tile::new(27).unwrap()));
+        ctx.record_ai_hand_step(Seat::South, facts.clone());
 
         let mut memory = PersonaMemoryStore::in_memory();
         memory.record_grudge_note(
@@ -1415,13 +1364,43 @@ mod tests {
 
         for heading in [
             "【1. 本场对局战况编年史】",
-            "【2. 本小局公开动态与牌河画像】",
-            "【3. 自家手牌、预计算手牌事实与牌运轨迹】",
+            "【2. 本小局场上动态】",
+            "【3. 自家手牌与手感】",
             "【4. 跨小局牌桌对话流",
             "牌友记忆",
             "【6. 现实时间语境】",
         ] {
             assert!(text.contains(heading), "missing {heading} in:\n{text}");
+        }
+        assert!(
+            text.contains("仅供心里有数"),
+            "missing intuition note:\n{text}"
+        );
+        assert!(text.contains("当前手感："), "missing hand feel:\n{text}");
+        assert!(
+            text.contains("本小局起手手感："),
+            "missing opening feel:\n{text}"
+        );
+        assert!(
+            text.contains("近期牌运走势："),
+            "missing recent trend:\n{text}"
+        );
+        for forbidden in [
+            "向听",
+            "有效进张",
+            "听口",
+            "绝张空听",
+            "预计算手牌事实",
+            "第1巡",
+            "近舍",
+            "舍出",
+            "(摸)",
+            "(手)",
+        ] {
+            assert!(
+                !text.contains(forbidden),
+                "6-block context must not contain jargon `{forbidden}`:\n{text}"
+            );
         }
         assert!(text.contains("周六深夜（周末）"));
         assert!(text.contains("小王上次抢杠胡欠账"));

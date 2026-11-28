@@ -41,7 +41,7 @@
       </div>
 
       <h2>请横屏旋转手机打牌</h2>
-      <p>横屏下 14 张手牌与四家牌河更舒展易点按，告别误触与遮挡。</p>
+      <p>横屏下 14 张手牌与四家出牌区更舒展易点按，告别误触与遮挡。</p>
     </div>
 
     <button class="bypass-btn" type="button" onclick={onBypass}>

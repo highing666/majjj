@@ -122,7 +122,7 @@ async fn ai_self_checkin_fires_once_per_ai_discard_never_on_draw_and_dedups_sing
     assert!(south_req.system_prompt.contains("大川"));
     assert!(
         south_req.user_prompt.contains("自家出牌巡检")
-            && south_req.user_prompt.contains("预计算手牌事实")
+            && south_req.user_prompt.contains("当前手感：")
             && south_req.user_prompt.contains("一条")
             && south_req.user_prompt.contains("四条"),
         "South self-check-in missing own facts: {}",

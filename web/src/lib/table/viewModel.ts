@@ -296,7 +296,7 @@ export function buildMatchStandings(
 }
 
 /**
- * Finds an exact matching `Discard` action in `legalActions`, preserving `from_drawn` (`手切` vs `摸切`).
+ * Finds an exact matching `Discard` action in `legalActions`, preserving `from_drawn` (`手打` vs `摸打`).
  */
 export function findLegalDiscardAction(
   legalActions: readonly PlayerAction[],

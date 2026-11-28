@@ -112,7 +112,7 @@ impl RandomBot {
 ///
 /// Always picks an action strictly from `view.legal_actions`, obeys the "always win
 /// when offered" rule, confirms next hands in `BetweenHands`, and selects discards
-/// and meld/kong choices using public-view tile efficiency with `摸切` by default.
+/// and meld/kong choices using public-view tile efficiency with `摸打` by default.
 pub struct TileEfficiencyBot;
 
 impl TileEfficiencyBot {

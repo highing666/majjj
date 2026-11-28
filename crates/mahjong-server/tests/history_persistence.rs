@@ -83,6 +83,7 @@ async fn between_hands_persists_hands_free_table_persists_matches_and_restart_re
     let addr = server.addr();
 
     let mut ws = connect_and_hello(addr, "c1", "  Alice  ").await;
+    let mut ws_south = connect_and_hello(addr, "c-south", "Carol").await;
     send_msg(
         &mut ws,
         &ClientMessage::JoinSeat {
@@ -91,6 +92,14 @@ async fn between_hands_persists_hands_free_table_persists_matches_and_restart_re
     )
     .await;
     let _ = recv_snapshot(&mut ws).await;
+    send_msg(
+        &mut ws_south,
+        &ClientMessage::JoinSeat {
+            seat: Some(Seat::South),
+        },
+    )
+    .await;
+    let _ = recv_snapshot(&mut ws_south).await;
 
     let desired_config = LobbyConfig {
         mode: MatchMode::FreeTable,
@@ -110,9 +119,12 @@ async fn between_hands_persists_hands_free_table_persists_matches_and_restart_re
     .await;
     send_msg(&mut ws, &ClientMessage::StartMatch).await;
     let snap = recv_snapshot(&mut ws).await;
+    let _ = recv_snapshot(&mut ws_south).await;
     assert_eq!(snap.phase, TablePhase::InMatch);
 
-    // Enable then disable AI assist on East during Hand 1 so assisted_by_ai latches true.
+    // Enable AI assist on East during Hand 1 so `assisted_by_ai` latches true and East's AI
+    // deterministically plays the opening Tsumo (unassisted human South keeps the table paused at
+    // BetweenHands so there is no race between AI play and reclaiming control).
     send_msg(
         &mut ws,
         &ClientMessage::ToggleAiAssist {
@@ -121,26 +133,8 @@ async fn between_hands_persists_hands_free_table_persists_matches_and_restart_re
         },
     )
     .await;
-    send_msg(
-        &mut ws,
-        &ClientMessage::ToggleAiAssist {
-            seat: Seat::East,
-            enabled: false,
-        },
-    )
-    .await;
-    let snap_reclaimed = recv_snapshot(&mut ws).await;
-
-    send_msg(
-        &mut ws,
-        &ClientMessage::SubmitAction {
-            expected_seq: snap_reclaimed.seq,
-            client_action_id: "tsumo-1".to_string(),
-            action: PlayerAction::Tsumo,
-        },
-    )
-    .await;
     let _ = wait_for_hand_settled(&mut ws).await;
+    let _ = wait_for_hand_settled(&mut ws_south).await;
 
     // Immediately on BetweenHands, hands.jsonl must already contain 1 line on disk!
     let hands_path = data_dir.join("hands.jsonl");
@@ -156,11 +150,27 @@ async fn between_hands_persists_hands_free_table_persists_matches_and_restart_re
     assert!(!persisted_hand.aborted);
     assert!(!matches_path.exists(), "FreeTable not ended yet");
 
-    // End FreeTable cleanly after 1 settled hand -> writes matches.jsonl.
+    // End FreeTable cleanly via mutual confirmation after 1 settled hand -> writes matches.jsonl.
     send_msg(&mut ws, &ClientMessage::RequestEndFreeTable).await;
+    let pending_op = recv_snapshot(&mut ws_south)
+        .await
+        .pending_destructive_op
+        .expect("FreeTable end destructive op must be pending on South");
+    let _ = recv_snapshot(&mut ws).await;
+    send_msg(
+        &mut ws_south,
+        &ClientMessage::ConfirmDestructiveOp {
+            op_id: pending_op.op_id,
+            accept: true,
+        },
+    )
+    .await;
     let (_, _, _, _) = recv_event_batch(&mut ws).await;
     let finished_snap = recv_snapshot(&mut ws).await;
     assert_eq!(finished_snap.phase, TablePhase::Finished);
+    let (_, _, _, _) = recv_event_batch(&mut ws_south).await;
+    let finished_south = recv_snapshot(&mut ws_south).await;
+    assert_eq!(finished_south.phase, TablePhase::Finished);
 
     let matches_raw =
         fs::read_to_string(&matches_path).expect("matches.jsonl written on EndFreeTable");
@@ -173,6 +183,7 @@ async fn between_hands_persists_hands_free_table_persists_matches_and_restart_re
     assert!(persisted_match.seats[0].assisted_by_ai);
 
     drop(ws);
+    drop(ws_south);
     server.shutdown().await;
 
     // Simulate power loss leaving truncated trailing lines in both JSONL files.

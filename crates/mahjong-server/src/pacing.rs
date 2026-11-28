@@ -14,7 +14,7 @@ use crate::protocol::TablePace;
 const PACING_SEED_SALT: u64 = 0x517C_C1B7_2722_0A95;
 const LONG_THINK_SEED_SALT: u64 = 0x9E37_79B9_517C_C1B7;
 
-/// Inclusive `(min_ms, max_ms)` window for occasional `Standard` `手切` long-think pauses (ADR-0014).
+/// Inclusive `(min_ms, max_ms)` window for occasional `Standard` `手打` long-think pauses (ADR-0014).
 pub const LONG_THINK_RANGE_MS: (u64, u64) = (5_000, 9_000);
 
 /// Identity and target release instant for a deferred two-beat `EventBatch`.
@@ -134,7 +134,7 @@ pub fn action_delay_range_ms(action: PlayerAction, pace: TablePace) -> Option<(u
 }
 
 /// Public-progress-driven percentage chance (`15%` early, `20%` mid, `25%` late) that a
-/// `Standard` `手切` enters the `5,000–9,000 ms` long-think window (ADR-0014).
+/// `Standard` `手打` enters the `5,000–9,000 ms` long-think window (ADR-0014).
 ///
 /// Depends strictly on publicly visible `wall_remaining` and never inspects private hand state.
 #[must_use]

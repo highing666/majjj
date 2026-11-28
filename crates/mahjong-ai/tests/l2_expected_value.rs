@@ -56,7 +56,7 @@ fn l2_obeys_iron_rules_and_between_hands_via_decide() {
         PlayerAction::ConfirmNextHand
     );
 
-    // Iron Rule 2: 摸切 (from_drawn = true) when discarding tile equal to drawn_tile.
+    // Iron Rule 2: 摸打 (from_drawn = true) when discarding tile equal to drawn_tile.
     let wall2 = build_preset_wall(
         &tiles("123m 456m 789m 23p 55p W"),
         &tiles("111s 222s 333s 444s F"),
