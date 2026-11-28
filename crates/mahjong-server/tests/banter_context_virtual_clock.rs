@@ -87,7 +87,7 @@ async fn six_block_context_persists_across_hands_with_chronicle_river_trajectory
         PlannedReply::Immediate(Ok(BanterOutput {
             speak: true,
             mood: PersonaMood::Plotting,
-            text: "这手听口挺顺的嘛".to_string(),
+            text: "这手牌顺得很".to_string(),
         })),
         PlannedReply::Immediate(Ok(BanterOutput::silent(PersonaMood::Deadpan))),
         PlannedReply::Immediate(Ok(BanterOutput::silent(PersonaMood::Nervous))),
@@ -221,8 +221,17 @@ async fn six_block_context_persists_across_hands_with_chronicle_river_trajectory
     assert!(!r2_req.system_prompt.contains("10 到 26 字"));
     assert!(!r2_req.system_prompt.contains("发牌员"));
     assert!(!r2_req.system_prompt.contains('切'));
+    assert!(r2_req.system_prompt.contains("自家手牌与手感"));
+    assert!(!r2_req.system_prompt.contains("预计算手牌事实"));
+    assert!(!r2_req.system_prompt.contains("向听"));
+    assert!(!r2_req.system_prompt.contains("听口"));
 
     let up = &r2_req.user_prompt;
+    assert!(
+        up.contains("你刚刚打出 "),
+        "missing colloquial discard header:\n{up}"
+    );
+
     // Block 1: Match chronicle persisted from Hand 1.
     assert!(
         up.contains("【1. 本场对局战况编年史】"),
@@ -240,41 +249,39 @@ async fn six_block_context_persists_across_hands_with_chronicle_river_trajectory
     );
     assert!(up.contains("庄家连庄"), "missing dealer streak note:\n{up}");
 
-    // Block 2: Public table dynamics & river portrait.
+    // Block 2: Plain-language coarse table dynamics (no per-tile tags or exact suit counts).
     assert!(
-        up.contains("【2. 本小局公开动态与出牌区画像】"),
+        up.contains("【2. 本小局场上动态】"),
         "missing Block 2:\n{up}"
     );
+    assert!(up.contains("牌墙还剩 "), "missing wall progress:\n{up}");
     assert!(
-        up.contains("牌墙进度：剩余"),
-        "missing wall progress:\n{up}"
+        up.contains("场上亮牌："),
+        "missing public melds line:\n{up}"
     );
     assert!(
-        up.contains("各家出牌区与节奏"),
-        "missing river portrait:\n{up}"
-    );
-    assert!(
-        up.contains("摸打") || up.contains("手打"),
-        "missing discard cadence in Block 2:\n{up}"
+        up.contains("各家出牌动向：") && up.contains("刚打出 "),
+        "missing coarse table discard atmosphere in Block 2:\n{up}"
     );
 
-    // Block 3: Own hand, precomputed facts, opening hand assessment, trajectory & mood.
+    // Block 3: Plain-language own hand & feel (no shanten/ukeire/wait jargon or numeric steps).
     assert!(
-        up.contains("【3. 自家手牌、预计算手牌事实与牌运轨迹】"),
+        up.contains("【3. 自家手牌与手感】"),
         "missing Block 3:\n{up}"
     );
+    assert!(
+        up.contains("仅供心里有数"),
+        "missing intuition/mood-only guidance in Block 3:\n{up}"
+    );
     assert!(up.contains("自家手牌："), "missing own hand:\n{up}");
+    assert!(up.contains("当前手感："), "missing hand feel:\n{up}");
     assert!(
-        up.contains("预计算手牌事实："),
-        "missing precomputed facts:\n{up}"
+        up.contains("本小局起手手感："),
+        "missing opening feel:\n{up}"
     );
     assert!(
-        up.contains("本小局起手评估："),
-        "missing opening assessment:\n{up}"
-    );
-    assert!(
-        up.contains("近几巡牌运轨迹：") && up.contains("第1巡") && up.contains("第2巡"),
-        "missing multi-turn trajectory:\n{up}"
+        up.contains("近期牌运走势："),
+        "missing recent feel trend:\n{up}"
     );
     assert!(
         up.contains("自家当前牌友情绪：阴险憋大招（Plotting）"),
@@ -282,7 +289,7 @@ async fn six_block_context_persists_across_hands_with_chronicle_river_trajectory
     );
 
     // Block 4: Cross-hand TableTranscript containing Hand 1 QuickEmote + Hand 1 banter + Hand 2 banter
-    // + exact turns-since-last-spoke!
+    // + exact turns-since-last-spoke in plain `轮`!
     assert!(
         up.contains("【4. 跨小局牌桌对话流"),
         "missing Block 4:\n{up}"
@@ -296,12 +303,16 @@ async fn six_block_context_persists_across_hands_with_chronicle_river_trajectory
         "Hand 1 settlement banter must persist into Hand 2 transcript:\n{up}"
     );
     assert!(
-        up.contains("这手听口挺顺的嘛"),
+        up.contains("这手牌顺得很"),
         "Hand 2 Round 1 banter must appear in Round 2 transcript:\n{up}"
     );
     assert!(
-        up.contains("你距离上次开口已过 1 巡"),
-        "turns-since-last-spoke must equal 1 turn after speaking in Round 1:\n{up}"
+        up.contains("你距离上次开口已过 1 轮"),
+        "turns-since-last-spoke must equal 1 round after speaking in Round 1:\n{up}"
+    );
+    assert!(
+        !up.contains("1 巡") && !up.contains("巡前"),
+        "Block 4 must use `轮` instead of `巡`:\n{up}"
     );
     assert!(
         !up.contains("下家 小晚（心虚紧绷）"),
@@ -325,6 +336,36 @@ async fn six_block_context_persists_across_hands_with_chronicle_river_trajectory
         up.contains("当前现实时间：周"),
         "missing weekday/time:\n{up}"
     );
+
+    // Jargon-free & coarse-grained contract across the entire assembled user prompt.
+    for forbidden in [
+        "(摸)",
+        "(手)",
+        "向听",
+        "有效进张",
+        "听口",
+        "绝张空听",
+        "预计算手牌事实",
+        "近舍",
+        "共舍",
+        "舍出",
+        "第1巡",
+        "第2巡",
+        "万0/",
+        "条0/",
+        "筒0/",
+        "万1/",
+        "条1/",
+        "筒1/",
+        "万2/",
+        "条2/",
+        "筒2/",
+    ] {
+        assert!(
+            !up.contains(forbidden),
+            "mid-hand user prompt must not contain jargon/exact-count token `{forbidden}`:\n{up}"
+        );
+    }
 
     // Natural separated direction + name (NO mechanical bracket labels) & NO "发牌员" bias.
     assert!(
@@ -629,6 +670,10 @@ fn all_five_humanized_personas_have_distinct_rich_bios_and_new_prompt_contract()
         assert!(prompt.contains("speak: false"));
         assert!(prompt.contains("不要在句首硬加对方姓名"));
         assert!(prompt.contains("15% 到 25%"));
+        assert!(prompt.contains("自家手牌与手感"));
+        assert!(!prompt.contains("预计算手牌事实"));
+        assert!(!prompt.contains("向听"));
+        assert!(!prompt.contains("听口"));
         assert!(
             prompts.insert(prompt),
             "duplicate system prompt for {pid:?}"
@@ -739,18 +784,18 @@ async fn off_turn_wakeups_preserve_hand_progression_and_never_inflate_stalled_st
     let after_r1 = llm.captured();
     assert_eq!(after_r1.len(), 2, "expected R1 check-in + off-turn emote");
     assert!(
-        after_r1[0].user_prompt.contains("本手进展：刚刚听牌"),
+        after_r1[0].user_prompt.contains("这手变化：刚刚听牌"),
         "South R1 check-in should report EnteredTenpai:\n{}",
         after_r1[0].user_prompt
     );
     assert!(
-        after_r1[1].user_prompt.contains("本手进展：刚刚听牌"),
+        after_r1[1].user_prompt.contains("这手变化：刚刚听牌"),
         "off-turn QuickEmote MUST preserve South's EnteredTenpai progression without re-comparing against itself:\n{}",
         after_r1[1].user_prompt
     );
     assert!(
-        !after_r1[1].user_prompt.contains("原地踏步")
-            && !after_r1[1].user_prompt.contains("无效进张卡手"),
+        !after_r1[1].user_prompt.contains("这手没啥进展")
+            && !after_r1[1].user_prompt.contains("没摸到好牌，卡住了"),
         "off-turn QuickEmote must NOT corrupt progression to Stalled:\n{}",
         after_r1[1].user_prompt
     );
@@ -814,13 +859,13 @@ async fn off_turn_wakeups_preserve_hand_progression_and_never_inflate_stalled_st
         "expected R2 check-in + 2nd off-turn emote"
     );
     assert!(
-        after_r2[2].user_prompt.contains("本手进展：本手原地踏步"),
+        after_r2[2].user_prompt.contains("这手变化：这手没啥进展"),
         "South R2 check-in should report single-step stall:\n{}",
         after_r2[2].user_prompt
     );
     assert!(
-        after_r2[3].user_prompt.contains("本手进展：本手原地踏步")
-            && !after_r2[3].user_prompt.contains("已连续2手"),
+        after_r2[3].user_prompt.contains("这手变化：这手没啥进展")
+            && !after_r2[3].user_prompt.contains("连续 2 手"),
         "off-turn QuickEmote must NOT inflate stalled_streak from 1 to 2:\n{}",
         after_r2[3].user_prompt
     );

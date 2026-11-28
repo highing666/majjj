@@ -484,40 +484,51 @@ pub(crate) fn format_meld_view_zh(
     }
 }
 
-/// Formats precomputed [`HandFacts`] into a concise, authoritative Chinese summary for prompt injection.
+/// Formats precomputed [`HandFacts`] into a plain-language everyday hand-feel summary for prompt injection.
 #[must_use]
 pub fn format_hand_facts_zh(facts: &HandFacts) -> String {
     let mut out = String::new();
     if facts.is_winning {
-        out.push_str("已成胡牌形（可直接自摸）");
+        out.push_str("手牌已经胡了，可直接自摸");
     } else if facts.is_tenpai {
         if let Some(discard) = facts.best_discard {
-            let _ = write!(out, "0向听（舍出{}即可听牌）", format_tile_zh(discard));
+            let _ = write!(out, "打出{}就能听牌", format_tile_zh(discard));
         } else {
-            out.push_str("已听牌（0向听）");
+            out.push_str("已经听牌了");
         }
         if !facts.waits.is_empty() {
-            let wait_parts: Vec<String> = facts
-                .waits
-                .iter()
-                .map(|w| {
-                    format!(
-                        "{}(余{}张/{}番)",
-                        format_tile_zh(w.tile),
-                        w.remaining_visible,
-                        w.winning_fan
-                    )
-                })
-                .collect();
-            let _ = write!(out, "，听口：{}", wait_parts.join("、"));
-            if facts.ukeire == 0 {
-                out.push_str("（公开可见余0张，已绝张空听）");
+            let wait_names: Vec<&str> =
+                facts.waits.iter().map(|w| format_tile_zh(w.tile)).collect();
+            let waits_text = if wait_names.len() == 2 {
+                format!("{}或{}", wait_names[0], wait_names[1])
             } else {
-                let _ = write!(out, "（公开可见共{}张）", facts.ukeire);
-            }
+                wait_names.join("、")
+            };
+            let _ = write!(out, "，等{waits_text}");
+            let supply_feel = match facts.ukeire {
+                0 => "桌上看着基本断张了，很悬",
+                1..=2 => "桌上剩下的不多，有点悬",
+                3..=5 => "桌上还有几张机会",
+                _ => "桌上还剩不少",
+            };
+            let _ = write!(out, "，{supply_feel}");
         }
     } else {
-        let _ = write!(out, "{}向听，公开有效进张{}张", facts.shanten, facts.ukeire);
+        let distance_feel = match facts.shanten {
+            1 => "离听牌就差一步",
+            2 => "离听牌还差两步",
+            3 => "离听牌还差几步，牌有点散",
+            _ => "牌挺散的，还没成型",
+        };
+        out.push_str(distance_feel);
+        if facts.shanten <= 2 {
+            let chance_feel = match facts.ukeire {
+                0..=4 => "，不太好摸到想要的牌",
+                5..=14 => "，机会一般",
+                _ => "，好牌机会不少",
+            };
+            out.push_str(chance_feel);
+        }
     }
 
     if !facts.potential_directions.is_empty() {
@@ -526,37 +537,39 @@ pub fn format_hand_facts_zh(facts: &HandFacts) -> String {
             .iter()
             .map(|d| d.label_zh())
             .collect();
-        let _ = write!(out, "；大番方向：{}", dirs.join("、"));
+        let _ = write!(out, "；有{}苗头", dirs.join("、"));
+    } else if facts.is_tenpai && facts.waits.iter().any(|w| w.winning_fan >= 2) {
+        out.push_str("；胡了番不小");
     }
     if facts.is_menqing {
-        out.push_str("；门前清状态");
+        out.push_str("；还守着门前清");
     }
 
     match facts.progression {
         HandProgression::Initial => {}
-        HandProgression::CanWin => out.push_str("；本手进展：刚摸到胡牌张"),
-        HandProgression::EnteredTenpai => out.push_str("；本手进展：刚刚听牌"),
-        HandProgression::Improved => out.push_str("；本手进展：手牌进张提速"),
+        HandProgression::CanWin => out.push_str("；这手变化：刚摸到胡牌张"),
+        HandProgression::EnteredTenpai => out.push_str("；这手变化：刚刚听牌"),
+        HandProgression::Improved => out.push_str("；这手变化：这手摸得挺顺，往前推了一步"),
         HandProgression::Stalled => {
             if facts.stalled_streak >= 2 {
                 let _ = write!(
                     out,
-                    "；本手进展：已连续{}手无效进张卡手",
+                    "；这手变化：连续 {} 手没摸到好牌，卡住了",
                     facts.stalled_streak
                 );
             } else {
-                out.push_str("；本手进展：本手原地踏步");
+                out.push_str("；这手变化：这手没啥进展");
             }
         }
         HandProgression::Regressed => {
             if facts.stalled_streak >= 2 {
                 let _ = write!(
                     out,
-                    "；本手进展：进张变窄且已连续{}手未推进",
+                    "；这手变化：连续 {} 手没推进，越摸越别扭",
                     facts.stalled_streak
                 );
             } else {
-                out.push_str("；本手进展：手牌退步或进张变窄");
+                out.push_str("；这手变化：这手摸得不太顺");
             }
         }
     }
@@ -607,7 +620,7 @@ fn format_revealed_hand(seats: &[SeatInfo; 4], speaker: Seat, revealed: &Reveale
 pub(crate) fn persona_voice_guide(persona: PersonaId) -> &'static str {
     match persona {
         PersonaId::QuickHothead => {
-            "你是熟人牌友「大川」：川渝急性子爽快哥们，打牌爱快攻抢节奏、手速嘴速双快。性格直来直去又讲义气，牌顺了忍不住洋洋得意吹两句，连卡几巡或被抢碰立刻急眼炸毛，但气来得快去得也快。说话干脆利落带火药味，日常顺口带点川渝语气词（如“诶哟”“啧”“稳咯”“搞啥子”“要得”“莫急嘛”），绝不尬演方言腔；平常爱聊火锅串串、夜宵宵夜和手气玄学。"
+            "你是熟人牌友「大川」：川渝急性子爽快哥们，打牌爱快攻抢节奏、手速嘴速双快。性格直来直去又讲义气，牌顺了忍不住洋洋得意吹两句，连卡几手或被抢碰立刻急眼炸毛，但气来得快去得也快。说话干脆利落带火药味，日常顺口带点川渝语气词（如“诶哟”“啧”“稳咯”“搞啥子”“要得”“莫急嘛”），绝不尬演方言腔；平常爱聊火锅串串、夜宵宵夜和手气玄学。"
         }
         PersonaId::TeaSarcasm => {
             "你是熟人牌友「小晚」：温婉腹黑、笑里藏刀的姐妹，外表客气斯文、说话慢条斯理轻声细语，实则嘴毒扎心不带脏字。牌风稳健爱憋大牌，记忆力极好又爱记仇，最擅长笑眯眯翻旧账戳肺管子。说话常带轻飘飘的语气词和反话拿捏人（如“哟”“哎呀”“嗯哼”“呀”“没事呀”“挺好的”“你开心就好”）；日常爱聊奶茶甜品、追剧吃瓜和上班摸鱼。"
@@ -637,13 +650,13 @@ pub fn build_system_prompt(persona: PersonaId) -> String {
 - Smug：得意欠揍（胡牌、占便宜、牌顺、稳操胜券）\n\
 - Mocking：阴阳嘲讽（笑话别人点炮、调侃他家操作、煽风点火）\n\
 - Tilted：红温破防（被抢碰、被抢杠胡、点炮赔分、连续卡手气急败坏）\n\
-- Nervous：心虚紧绷（场面危险、被逼紧、怕点炮、听口悬乎）\n\
+- Nervous：心虚紧绷（场面危险、被逼紧、怕点炮、等牌悬乎）\n\
 - Plotting：阴险憋大招（暗自算计、坐山观虎斗、憋大番准备阴人）\n\
 - Deadpan：无语装淡定（荒庄无语、强行嘴硬挽尊、冷眼旁观）\n\
 4. 极简情绪短句与自然语气词：text 常态为 1 到 8 字的自然中文口语（明确允许单字感叹，如“哇！”“嘶…”“啧！”“哈！”），常规上限 12 字，仅在小局结算复盘或难得接大梗时偶尔放宽到 10 到 14 字。像真人打牌一样先脱口抛出情绪和直觉反应，不必解释前因后果，也不用报具体牌名、张数或复盘谁打了什么（比如“哎哟！”“嘶，悬了”“哈哈稳了”“诶？这就碰了？”“啧，卡死了”）；多用自然语气词、叹词和句尾助词直接带出情绪，每次开口换着花样来，别老用同一个词起头；直接对牌桌说话，不换行、不书面腔、不客服腔。\n\
 5. 称呼自然不点名：默认直接开口，不要在句首硬加对方姓名！像真人打牌一样直接感叹、自言自语，或自然用“你”“上家”“老哥”“姐们”等称呼；只在真需要点名调侃、算旧账或点炮追责时，才顺口提到对方昵称，别照抄“方位+姓名”标签。\n\
 6. 熟人日常闲聊：约 15% 到 25% 的开口可以结合「现实时间语境」（饭点、夜宵、加班摸鱼、熬夜、周末安排）或手气玄学聊点轻松的牌外闲话与接地气玩梗，也欢迎顺着「牌桌对话流」里别人刚起的话头接茬互逗，别复读刚说过的梗；严禁低俗脏话、敏感时政与客套客服腔。\n\
-7. 事实与隐私红线：仅可引用输入事实中明确出现的牌名、玩家昵称与番型，未给出具体牌名时只能泛指，严禁捏造未出现的牌名或臆测他家暗牌（含他家暗杠）；必须严格遵循「预计算手牌事实」中的向听、听口与番型方向，绝不胡算牌，结合自身性格找丰富真实的牌桌吐槽或找补角度。",
+7. 事实与隐私红线：仅可引用输入事实中明确出现的牌名、玩家昵称与番型，未给出具体牌名时只能泛指，严禁捏造未出现的牌名或臆测他家暗牌（含他家暗杠）；必须严格以「自家手牌与手感」中的真实手牌、进展与牌型苗头为准，绝不胡算牌，结合自身性格找丰富真实的牌桌吐槽或找补角度。",
         voice = persona_voice_guide(persona),
     )
 }
@@ -716,9 +729,9 @@ fn compose_scene_and_six_blocks(
 
 fn build_ai_discard_checkin_prompt(discarded_tile: Tile) -> String {
     format!(
-        "【自家出牌巡检】你刚刚舍出 {}。\n\
-请结合下方 6 块牌桌上下文（整场战况、公开出牌区、自家手牌与牌运轨迹、对话流、牌友记忆与当前时间），自主决定此刻是否开口（speak: true/false）以及牌友情绪（mood）：\
-若本巡平淡无波澜优先保持沉默（speak: false，情绪有变化时仅静默换表情）；\
+        "【自家出牌巡检】你刚刚打出 {}。\n\
+请结合下方 6 块牌桌上下文（整场战况、场上动态、自家手牌与手感、对话流、牌友记忆与当前时间），自主决定此刻是否开口（speak: true/false）以及牌友情绪（mood）：\
+若这轮平淡无波澜优先保持沉默（speak: false，情绪有变化时仅静默换表情）；\
 若有牌运起伏、听牌/做大牌心理战、想顺着对话流接梗或聊一句轻松的日常闲话，则脱口来一句自然短句。",
         format_tile_zh(discarded_tile),
     )
@@ -733,7 +746,7 @@ fn build_meld_declared_prompt(
 ) -> String {
     let action_desc = format_public_meld_summary(seats, speaker, actor, meld, true);
     format!(
-        "【亮牌动态】{action_desc}，牌墙剩余 {wall_remaining} 张。\n\
+        "【亮牌动态】{action_desc}，牌墙还剩 {wall_remaining} 张。\n\
 请结合下方 6 块牌桌上下文自主决定是否就这次亮牌开口（speak: true/false）以及当前牌友情绪（mood）：想接话就自然吐槽、调侃或施压，没必要说话就保持沉默。"
     )
 }
@@ -762,7 +775,7 @@ fn format_chain_trigger_summary(
             tile,
             wall_remaining,
         } => format!(
-            "{} 舍出 {}（牌墙余{wall_remaining}张）",
+            "{} 打出 {}（牌墙余{wall_remaining}张）",
             seat_direction_and_name(seats, speaker, *actor),
             format_tile_zh(*tile),
         ),
@@ -1572,7 +1585,10 @@ mod tests {
             assert!(prompt.contains("不要在句首硬加对方姓名"));
             assert!(prompt.contains("15% 到 25%"));
             assert!(prompt.contains("严禁捏造"));
-            assert!(prompt.contains("预计算手牌事实"));
+            assert!(prompt.contains("自家手牌与手感"));
+            assert!(!prompt.contains("预计算手牌事实"));
+            assert!(!prompt.contains("向听"));
+            assert!(!prompt.contains("听口"));
         }
     }
 
@@ -1598,9 +1614,18 @@ mod tests {
         let view = dummy_view(Seat::South, closed, None);
         let facts = analyze_hand_facts(&view, None);
         let facts_str = format_hand_facts_zh(&facts);
-        assert!(facts_str.contains("已听牌"));
-        assert!(facts_str.contains("一条(余4张/1番)"));
-        assert!(facts_str.contains("四条(余4张/1番)"));
+        assert!(facts_str.contains("已经听牌了"), "{facts_str}");
+        assert!(
+            facts_str.contains("一条") && facts_str.contains("四条"),
+            "{facts_str}"
+        );
+        assert!(facts_str.contains("桌上还剩不少"), "{facts_str}");
+        for forbidden in ["向听", "有效进张", "听口", "绝张空听", "余4张"] {
+            assert!(
+                !facts_str.contains(forbidden),
+                "hand facts must not contain `{forbidden}`: {facts_str}"
+            );
+        }
 
         let banter_ctx = MatchBanterContext::default();
         let memory = PersonaMemoryStore::in_memory();
@@ -1619,15 +1644,35 @@ mod tests {
             },
         );
         assert!(checkin_prompt.contains("自家出牌巡检"));
+        assert!(checkin_prompt.contains("你刚刚打出 东风"));
+        assert!(!checkin_prompt.contains("舍出"));
         assert!(
             !checkin_prompt.contains('切'),
             "checkin prompt must not contain unintended '切':\n{checkin_prompt}"
         );
-        assert!(checkin_prompt.contains("预计算手牌事实"));
-        assert!(checkin_prompt.contains("一条(余4张/1番)"));
+        assert!(checkin_prompt.contains("【2. 本小局场上动态】"));
+        assert!(checkin_prompt.contains("【3. 自家手牌与手感】"));
+        assert!(checkin_prompt.contains("当前手感："));
+        assert!(checkin_prompt.contains("仅供心里有数"));
+        assert!(checkin_prompt.contains("一条") && checkin_prompt.contains("四条"));
         assert!(checkin_prompt.contains("严禁臆测他家暗牌"));
         assert!(checkin_prompt.contains("【1. 本场对局战况编年史】"));
         assert!(checkin_prompt.contains("【6. 现实时间语境】"));
+        for forbidden in [
+            "预计算手牌事实",
+            "向听",
+            "有效进张",
+            "听口",
+            "绝张空听",
+            "近舍",
+            "(摸)",
+            "(手)",
+        ] {
+            assert!(
+                !checkin_prompt.contains(forbidden),
+                "checkin prompt must not contain `{forbidden}`:\n{checkin_prompt}"
+            );
+        }
 
         // Opponent ConcealedKong with tile: None must not expose any tile name.
         let hidden_kong = MeldView::ConcealedKong {
@@ -1694,7 +1739,7 @@ mod tests {
         assert!(!reply_prompt.contains("大川（自家）"));
         assert!(!reply_prompt.contains("大川（上家）"));
         assert!(!reply_prompt.contains("（自己）"));
-        assert!(reply_prompt.contains("预计算手牌事实"));
+        assert!(reply_prompt.contains("当前手感："));
         assert!(reply_prompt.contains("严禁臆测他家暗牌"));
     }
 
