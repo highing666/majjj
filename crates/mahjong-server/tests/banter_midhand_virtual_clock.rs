@@ -1149,19 +1149,75 @@ async fn humanized_final_tile_draw_game_skips_stale_ai_discard_checkin_and_wakes
     // Play the hand in PacingMode::Humanized: East always discards its drawn tile until wall_remaining == 1,
     // then step in 50ms increments (< 120ms Fast discard_release_delay) to observe the exact split
     // between final AI TileDiscarded and deferred HandSettled(DrawGame).
-    let mut action_idx = 0usize;
-    let mut saw_draw_game = false;
-    let mut saw_settlement_banter = false;
-    let mut final_discard_seat = None;
-    let mut calls_before_final_discard = 0usize;
-    let mut calls_right_after_final_discard = None;
+    #[derive(Default)]
+    struct DrawGameProbe {
+        saw_draw_game: bool,
+        saw_settlement_banter: bool,
+        final_discard_seat: Option<Seat>,
+        calls_right_after_final_discard: Option<usize>,
+    }
+    impl DrawGameProbe {
+        fn process(
+            &mut self,
+            msgs: Vec<ServerMessage>,
+            wall_remaining: u8,
+            llm: &ScriptedLlmClient,
+        ) {
+            for msg in msgs {
+                match msg {
+                    ServerMessage::EventBatch { events, .. } => {
+                        for ev in events {
+                            match ev.kind {
+                                PlayerEventKind::TileDiscarded { seat, .. }
+                                    if seat != Seat::East && wall_remaining == 0 =>
+                                {
+                                    self.final_discard_seat = Some(seat);
+                                    self.calls_right_after_final_discard =
+                                        Some(llm.captured().len());
+                                }
+                                PlayerEventKind::HandSettled {
+                                    settlement:
+                                        HandSettlement {
+                                            outcome: HandOutcome::DrawGame,
+                                            ..
+                                        },
+                                } => {
+                                    self.saw_draw_game = true;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    ServerMessage::TableBanter { text, .. } if text.contains("荒庄白忙活") => {
+                        self.saw_settlement_banter = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
 
-    for _ in 0..400 {
+    let mut action_idx = 0usize;
+    let mut probe = DrawGameProbe::default();
+    let mut calls_before_final_discard = 0usize;
+    let mut last_wall_remaining = u8::MAX;
+
+    for _ in 0..4_000 {
+        // Drain any AI EventBatch that finished on the Rayon pool between iterations
+        // before sending RequestSnapshot so recv_snapshot never races with EventBatch.
+        probe.process(east.drain_all(), last_wall_remaining, &llm);
+        if probe.saw_draw_game {
+            yield_tasks().await;
+            probe.process(east.drain_all(), last_wall_remaining, &llm);
+            break;
+        }
+
         east.send(&runtime, &ClientMessage::RequestSnapshot).await;
         let snap = east.recv_snapshot().await;
         let Some(view) = snap.player_view.as_ref() else {
             break;
         };
+        last_wall_remaining = view.wall_remaining;
         if let Some(discard) = view
             .legal_actions
             .iter()
@@ -1204,7 +1260,7 @@ async fn humanized_final_tile_draw_game_skips_stale_ai_discard_checkin_and_wakes
             .await;
         }
 
-        if view.wall_remaining == 0 && final_discard_seat.is_none() {
+        if view.wall_remaining == 0 && probe.final_discard_seat.is_none() {
             calls_before_final_discard = llm.captured().len();
         }
 
@@ -1218,51 +1274,26 @@ async fn humanized_final_tile_draw_game_skips_stale_ai_discard_checkin_and_wakes
         std::thread::sleep(Duration::from_millis(2));
         yield_tasks().await;
 
-        for msg in east.drain_all() {
-            match msg {
-                ServerMessage::EventBatch { events, .. } => {
-                    for ev in events {
-                        match ev.kind {
-                            PlayerEventKind::TileDiscarded { seat, .. }
-                                if seat != Seat::East && view.wall_remaining == 0 =>
-                            {
-                                final_discard_seat = Some(seat);
-                                calls_right_after_final_discard = Some(llm.captured().len());
-                            }
-                            PlayerEventKind::HandSettled {
-                                settlement:
-                                    HandSettlement {
-                                        outcome: HandOutcome::DrawGame,
-                                        ..
-                                    },
-                            } => {
-                                saw_draw_game = true;
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                ServerMessage::TableBanter { text, .. } if text.contains("荒庄白忙活") => {
-                    saw_settlement_banter = true;
-                }
-                _ => {}
-            }
-        }
+        probe.process(east.drain_all(), view.wall_remaining, &llm);
 
-        if saw_draw_game {
+        if probe.saw_draw_game {
             yield_tasks().await;
-            for msg in east.drain_all() {
-                if let ServerMessage::TableBanter { text, .. } = msg {
-                    if text.contains("荒庄白忙活") {
-                        saw_settlement_banter = true;
-                    }
-                }
-            }
+            probe.process(east.drain_all(), view.wall_remaining, &llm);
             break;
         }
     }
 
-    assert!(saw_draw_game, "expected hand to settle as DrawGame");
+    let DrawGameProbe {
+        saw_draw_game,
+        saw_settlement_banter,
+        final_discard_seat,
+        calls_right_after_final_discard,
+    } = probe;
+
+    assert!(
+        saw_draw_game,
+        "expected hand to settle as DrawGame (last_wall_remaining={last_wall_remaining}, action_idx={action_idx})"
+    );
     assert!(
         saw_settlement_banter,
         "HandSettled(DrawGame) must wake an idle AI cleanly without being blocked"

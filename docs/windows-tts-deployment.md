@@ -211,6 +211,7 @@ pwsh -File E:\majjj-tts\start-tts-server.ps1 -RootDir E:\majjj-tts -Backend qwen
 | 10–26 字中文台词端到端耗时 | avg `≤ 1,000 ms` / p95 `≤ 1,350 ms`（整句 24 kHz WAV） | 9 字短句 `1,085.7 ms`；21–24 字长句（音频 `4.1–6.6 s`，RTF `≈ 0.41x`）单开 `avg 2,337.3 ms / p95 2,929.0 ms`、双开 `avg 2,460.5 ms / p95 3,293.1 ms`（均在 `mahjong-server` `6,000 ms` HTTP 超时内稳定完成；若需更低首包时延可启用 v1.5 `stream: true`） | `[!]` |
 | 5 位`牌友角色`音色辨识度盲听 | 5 角色一耳可辨、音色无漂移 | 已对 30 条 WAV（`E:\majjj-tts\logs\blind-listen\`）人工盲听验收，完成度高、5 角色清晰可辨 | `[x]` |
 | 6 档`牌友情绪`盲听区分度 | `Smug / Mocking / Tilted / Nervous / Plotting / Deadpan` 张力达标 | 已对 6 档情绪人工盲听验收，情绪反应明显达标，正式锁定 `qwen3-custom-voice` | `[x]` |
+| 流式 Raw PCM16 真增量吐流（`ADR-0016` / Spec `#112`，`2026-11-28`） | `MAJJJ_TTS_STREAM_CHUNK_SIZE=6` 亚秒级 TTFA、偶数字节对齐、断连早停与共驻总显存 `≤ 10,800 MiB` | `smoke-test.ps1 -SkipMatrix -SkipStress` 实测：**TTFA `302.4–362.9 ms`（均值 `335.9 ms`）** vs 整句 `2,658.7–3,509.5 ms`、`32–44` 块、`MaxGap 243.6–251.8 ms`；双开 `nvidia-smi` 总显存 `9,976 / 12,288 MiB`（TTS `reserved=2,510 MiB`）；Mac 局域网中途断流后 `< 450 ms` 恢复 `queue_depth=0`；`BENDER` venv 离线/FastAPI 单测 `29/29` 全过 | `[x]` |
 
 ---
 
