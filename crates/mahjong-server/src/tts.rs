@@ -34,6 +34,12 @@ pub const TTS_SETTLEMENT_DEADLINE_MS: u32 = 6_500;
 /// Cooldown backoff duration before probing `/health` after TTS unavailability (`15 s` per Spec #81).
 pub const TTS_COOLDOWN_DURATION: Duration = Duration::from_secs(15);
 
+/// Post-first-chunk inter-chunk idle timeout for active Raw PCM16 streams (`3,000 ms` per Spec #112 / ADR-0016).
+pub const TTS_STREAM_CHUNK_IDLE_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Post-first-chunk hard duration cap for a single Raw PCM16 stream (`15 s` per Spec #112 / ADR-0016).
+pub const TTS_STREAM_MAX_DURATION: Duration = Duration::from_secs(15);
+
 const DEFAULT_HEALTH_TIMEOUT: Duration = Duration::from_secs(3);
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
 const ERROR_BODY_COLLECT_TIMEOUT: Duration = Duration::from_secs(2);

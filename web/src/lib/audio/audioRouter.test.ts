@@ -1592,4 +1592,112 @@ describe("AudioEventRouter", () => {
 
     router.dispose();
   });
+
+  it("forwards pre-first-chunk banter voice failures via onBanterVoicePreFirstChunkFailure while ignoring mid-stream errors and flushes", async () => {
+    const env = createFakeAudioEnv("running");
+    const failures: Array<{ banterId: string; seat: string }> = [];
+    let midController!: ReadableStreamDefaultController<Uint8Array>;
+    const midStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        midController = controller;
+      },
+    });
+    const fetchFn: FetchLike = vi.fn(async (url: string) => {
+      if (url.endsWith("/b-fail-500")) {
+        return {
+          ok: false,
+          status: 500,
+          json: async () => ({}),
+          arrayBuffer: async () => new ArrayBuffer(0),
+        };
+      }
+      if (url.endsWith("/b-mid-cut")) {
+        return {
+          ok: true,
+          status: 200,
+          headers: {
+            get: (name: string) =>
+              name.toLowerCase() === "x-audio-sample-rate" ? "24000" : null,
+          },
+          body: midStream,
+          json: async () => ({}),
+          arrayBuffer: async () => new ArrayBuffer(0),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        body: new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.close();
+          },
+        }),
+        json: async () => ({}),
+        arrayBuffer: async () => new ArrayBuffer(0),
+      };
+    });
+
+    const router = createAudioEventRouter({
+      initialPreferences: {
+        ...defaultDevicePreferences(false),
+        banter_voice_enabled: true,
+      },
+      createAudioContext: () => env.ctx,
+      getAudioSession: () => env.audioSession,
+      fetchFn,
+      documentTarget: env.docTarget,
+      getVisibilityState: env.getVisibilityState,
+    });
+    const unsub = router.onBanterVoicePreFirstChunkFailure((info) =>
+      failures.push(info),
+    );
+    router.unlockFromGesture();
+
+    router.enqueueBanterVoice({
+      banterId: "b-fail-500",
+      seat: "South",
+      audioUrl: "/api/banter-audio/b-fail-500",
+      sampleRate: 24000,
+      priority: "normal",
+      relativeRole: "下家",
+    });
+    router.enqueueBanterVoice({
+      banterId: "b-empty-stream",
+      seat: "West",
+      audioUrl: "/api/banter-audio/b-empty-stream",
+      sampleRate: 24000,
+      priority: "normal",
+      relativeRole: "对门",
+    });
+    await vi.waitFor(() => expect(failures).toHaveLength(2));
+    expect(failures).toEqual([
+      { banterId: "b-fail-500", seat: "South" },
+      { banterId: "b-empty-stream", seat: "West" },
+    ]);
+
+    // Mid-stream reader error after chunk 1 started playing -> must NOT notify failure listeners!
+    router.enqueueBanterVoice({
+      banterId: "b-mid-cut",
+      seat: "North",
+      audioUrl: "/api/banter-audio/b-mid-cut",
+      sampleRate: 24000,
+      priority: "highlight",
+      relativeRole: "上家",
+    });
+    midController.enqueue(new Uint8Array(4800));
+    await vi.waitFor(() =>
+      expect(router.getActiveBanterVoice()).toEqual({
+        seat: "North",
+        banterId: "b-mid-cut",
+      }),
+    );
+    midController.error(new Error("mid-stream abort"));
+    await Promise.resolve();
+    await Promise.resolve();
+    router.flushBanterVoices();
+    expect(failures).toHaveLength(2);
+
+    unsub();
+    router.dispose();
+  });
 });

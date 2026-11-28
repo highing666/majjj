@@ -111,7 +111,7 @@ impl TableSession {
         self.seat_generation[idx] += 1;
         self.banter.clear_in_flight_seat(seat);
         self.banter.clear_nudge_for_seat(seat);
-        self.tts.clear_pending_slot_for_seat(seat);
+        self.cancel_in_flight_tts_for_seat(seat, true);
         self.seat_generation[idx]
     }
 

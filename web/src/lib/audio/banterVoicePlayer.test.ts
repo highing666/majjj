@@ -906,4 +906,179 @@ describe("BanterVoicePlayer (streaming Raw PCM16)", () => {
 
     player.dispose();
   });
+
+  it("invokes onPreFirstChunkFailure for non-2xx, network error, empty stream, and pre-chunk reader error, but NEVER for mid-stream error or intentional cancellation", async () => {
+    const env = createFakeBanterAudioEnv();
+    const failures: Array<{ banterId: string; seat: string }> = [];
+    const midErrStream = createControlledStream();
+    const preErrStream = createControlledStream();
+    const preemptLoadingStream = createControlledStream();
+    const flushLoadingStream = createControlledStream();
+
+    const fetchFn: FetchLike = vi.fn(async (url: string) => {
+      if (url.endsWith("/b-404")) {
+        return {
+          ok: false,
+          status: 404,
+          json: async () => ({}),
+          arrayBuffer: async () => new ArrayBuffer(0),
+        };
+      }
+      if (url.endsWith("/b-net")) {
+        throw new Error("ECONNRESET");
+      }
+      if (url.endsWith("/b-empty")) {
+        return makePcmStreamResponse([new Uint8Array([0x7f])]);
+      }
+      if (url.endsWith("/b-pre-err")) {
+        return {
+          ok: true,
+          status: 200,
+          body: preErrStream.stream,
+          json: async () => ({}),
+          arrayBuffer: async () => new ArrayBuffer(0),
+        };
+      }
+      if (url.endsWith("/b-mid-err")) {
+        return {
+          ok: true,
+          status: 200,
+          body: midErrStream.stream,
+          json: async () => ({}),
+          arrayBuffer: async () => new ArrayBuffer(0),
+        };
+      }
+      if (url.endsWith("/b-preempt-old")) {
+        return {
+          ok: true,
+          status: 200,
+          body: preemptLoadingStream.stream,
+          json: async () => ({}),
+          arrayBuffer: async () => new ArrayBuffer(0),
+        };
+      }
+      if (url.endsWith("/b-flush-loading")) {
+        return {
+          ok: true,
+          status: 200,
+          body: flushLoadingStream.stream,
+          json: async () => ({}),
+          arrayBuffer: async () => new ArrayBuffer(0),
+        };
+      }
+      return makePcmStreamResponse([makeConstantPcm16(2400)]);
+    });
+
+    const player = createBanterVoicePlayer({
+      fetchFn,
+      onPreFirstChunkFailure: (info) => failures.push(info),
+    });
+
+    // 1. Pre-first-chunk HTTP 404 -> triggers onPreFirstChunkFailure and advances to next item.
+    player.enqueue(env.ctx, env.voGain, env.sfxGain, 1.0, {
+      banterId: "b-404",
+      seat: "South",
+      audioUrl: "/api/banter-audio/b-404",
+      sampleRate: 24000,
+      priority: "normal",
+      pan: 0.35,
+    });
+    // 2. Pre-first-chunk network rejection -> triggers onPreFirstChunkFailure.
+    player.enqueue(env.ctx, env.voGain, env.sfxGain, 1.0, {
+      banterId: "b-net",
+      seat: "West",
+      audioUrl: "/api/banter-audio/b-net",
+      sampleRate: 24000,
+      priority: "normal",
+      pan: 0,
+    });
+    // 3. Pre-first-chunk zero-sample stream (1 stray odd byte) -> triggers onPreFirstChunkFailure.
+    player.enqueue(env.ctx, env.voGain, env.sfxGain, 1.0, {
+      banterId: "b-empty",
+      seat: "North",
+      audioUrl: "/api/banter-audio/b-empty",
+      sampleRate: 24000,
+      priority: "highlight",
+      pan: -0.35,
+    });
+
+    await vi.waitFor(() => expect(failures).toHaveLength(3));
+    expect(failures).toEqual([
+      { banterId: "b-404", seat: "South" },
+      { banterId: "b-net", seat: "West" },
+      { banterId: "b-empty", seat: "North" },
+    ]);
+
+    // 4. Pre-first-chunk reader error -> triggers onPreFirstChunkFailure.
+    player.enqueue(env.ctx, env.voGain, env.sfxGain, 1.0, {
+      banterId: "b-pre-err",
+      seat: "South",
+      audioUrl: "/api/banter-audio/b-pre-err",
+      sampleRate: 24000,
+      priority: "normal",
+      pan: 0.35,
+    });
+    await Promise.resolve();
+    preErrStream.error(new Error("premature reset"));
+    await vi.waitFor(() => expect(failures).toHaveLength(4));
+    expect(failures[3]).toEqual({ banterId: "b-pre-err", seat: "South" });
+
+    // 5. Mid-stream reader error AFTER chunk 1 starts playing -> MUST NOT trigger onPreFirstChunkFailure!
+    player.enqueue(env.ctx, env.voGain, env.sfxGain, 1.0, {
+      banterId: "b-mid-err",
+      seat: "South",
+      audioUrl: "/api/banter-audio/b-mid-err",
+      sampleRate: 24000,
+      priority: "normal",
+      pan: 0.35,
+    });
+    midErrStream.push(makeConstantPcm16(4800));
+    await vi.waitFor(() => expect(env.sources).toHaveLength(1));
+    midErrStream.error(new Error("mid-stream disconnect"));
+    await Promise.resolve();
+    await Promise.resolve();
+    env.sources[0]!.node.onended?.();
+    await Promise.resolve();
+    expect(failures).toHaveLength(4);
+
+    // 6. Intentional same-seat preemption during loading -> MUST NOT trigger onPreFirstChunkFailure!
+    player.enqueue(env.ctx, env.voGain, env.sfxGain, 1.0, {
+      banterId: "b-preempt-old",
+      seat: "West",
+      audioUrl: "/api/banter-audio/b-preempt-old",
+      sampleRate: 24000,
+      priority: "normal",
+      pan: 0,
+    });
+    await Promise.resolve();
+    player.enqueue(env.ctx, env.voGain, env.sfxGain, 1.0, {
+      banterId: "b-preempt-new",
+      seat: "West",
+      audioUrl: "/api/banter-audio/b-preempt-new",
+      sampleRate: 24000,
+      priority: "normal",
+      pan: 0,
+    });
+    await vi.waitFor(() => expect(env.sources).toHaveLength(2));
+    env.sources[1]!.node.onended?.();
+    expect(failures).toHaveLength(4);
+
+    // 7. Intentional flush() / dispose() while loading -> MUST NOT trigger onPreFirstChunkFailure!
+    player.enqueue(env.ctx, env.voGain, env.sfxGain, 1.0, {
+      banterId: "b-flush-loading",
+      seat: "North",
+      audioUrl: "/api/banter-audio/b-flush-loading",
+      sampleRate: 24000,
+      priority: "normal",
+      pan: -0.35,
+    });
+    await Promise.resolve();
+    player.flush();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(failures).toHaveLength(4);
+
+    player.dispose();
+    expect(failures).toHaveLength(4);
+  });
 });

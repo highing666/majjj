@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # 流式台词语音与无默认 AI 气泡的语音优先牌桌（修订 `ADR-0011` 与 `ADR-0014`）

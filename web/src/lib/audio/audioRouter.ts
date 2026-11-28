@@ -14,6 +14,8 @@ import type {
   AudioContextStateLike,
   AudioSessionLike,
   AudioStatus,
+  BanterVoiceFailureListener,
+  BanterVoicePreFirstChunkFailure,
   BanterVoiceRequest,
   BanterVoiceStateListener,
   DynamicsCompressorNodeLike,
@@ -64,6 +66,7 @@ export interface AudioEventRouterOptions {
   readonly sfxBackend?: SfxBackend;
   readonly voManager?: VoManager;
   readonly banterVoicePlayer?: BanterVoicePlayer;
+  readonly onBanterVoicePreFirstChunkFailure?: BanterVoiceFailureListener;
   readonly fetchFn?: FetchLike;
 }
 
@@ -75,6 +78,9 @@ export interface AudioEventRouter {
   getActiveBanterVoice(): ActiveBanterVoiceState | null;
   getPendingBanterVoiceIds(): ReadonlySet<string>;
   onBanterVoiceStateChange(listener: BanterVoiceStateListener): () => void;
+  onBanterVoicePreFirstChunkFailure(
+    listener: BanterVoiceFailureListener,
+  ): () => void;
   applyPreferences(preferences: DevicePreferences): void;
   preloadVoicePacks(packIds: readonly (string | null | undefined)[]): void;
   unlockFromGesture(): boolean;
@@ -277,6 +283,21 @@ export function createAudioEventRouter(
     options.getVisibilityState ?? defaultVisibilityState;
   const sfxBackend =
     options.sfxBackend ?? createSfxBackend({ fetchFn: options.fetchFn });
+  const banterVoiceFailureListeners = new Set<BanterVoiceFailureListener>();
+  if (options.onBanterVoicePreFirstChunkFailure) {
+    banterVoiceFailureListeners.add(options.onBanterVoicePreFirstChunkFailure);
+  }
+  const emitBanterVoiceFailure = (
+    failure: BanterVoicePreFirstChunkFailure,
+  ): void => {
+    if (disposed) {
+      return;
+    }
+    for (const listener of banterVoiceFailureListeners) {
+      listener(failure);
+    }
+  };
+
   let voManager!: VoManager;
   let banterVoicePlayer!: BanterVoicePlayer;
   voManager =
@@ -290,6 +311,7 @@ export function createAudioEventRouter(
     createBanterVoicePlayer({
       fetchFn: options.fetchFn,
       isExternalVoiceActive: () => voManager.isDucking(),
+      onPreFirstChunkFailure: emitBanterVoiceFailure,
     });
 
   function clampUnitVolume(value: number, fallback: number): number {
@@ -502,6 +524,15 @@ export function createAudioEventRouter(
       return banterVoicePlayer.subscribe(listener);
     },
 
+    onBanterVoicePreFirstChunkFailure(
+      listener: BanterVoiceFailureListener,
+    ): () => void {
+      banterVoiceFailureListeners.add(listener);
+      return () => {
+        banterVoiceFailureListeners.delete(listener);
+      };
+    },
+
     applyPreferences(nextPreferences: DevicePreferences): void {
       if (disposed) {
         return;
@@ -712,6 +743,7 @@ export function createAudioEventRouter(
       voManager.dispose();
       sfxBackend.dispose();
       listeners.clear();
+      banterVoiceFailureListeners.clear();
       ctx = null;
       masterGain = null;
       sfxGain = null;

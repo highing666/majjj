@@ -44,6 +44,26 @@ pub(crate) enum LanHttpError {
     Timeout { endpoint: String, timeout_ms: u64 },
 }
 
+struct AbortOnDrop(Option<tokio::task::JoinHandle<()>>);
+
+impl AbortOnDrop {
+    fn new(handle: tokio::task::JoinHandle<()>) -> Self {
+        Self(Some(handle))
+    }
+
+    fn take(&mut self) -> tokio::task::JoinHandle<()> {
+        self.0.take().expect("conn handle not yet taken")
+    }
+}
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+        }
+    }
+}
+
 /// Active streaming HTTP/1.1 response whose underlying connection is aborted on drop.
 pub(crate) struct LanHttpStream {
     pub(crate) status: StatusCode,
@@ -238,7 +258,7 @@ impl ParsedEndpoint {
         let host_header = self.host_header.clone();
 
         let fut = async move {
-            let (status, headers, incoming, _conn_handle) = send_request_headers(
+            let (status, headers, incoming, conn_handle) = send_request_headers(
                 host,
                 port,
                 host_header,
@@ -248,6 +268,7 @@ impl ParsedEndpoint {
                 body,
             )
             .await?;
+            let _conn_guard = AbortOnDrop::new(conn_handle);
             let collected = incoming
                 .collect()
                 .await
@@ -341,9 +362,9 @@ async fn send_request_headers(
             endpoint: endpoint_str.clone(),
             reason: err.to_string(),
         })?;
-    let conn_handle = tokio::spawn(async move {
+    let mut conn_guard = AbortOnDrop::new(tokio::spawn(async move {
         let _ = conn.await;
-    });
+    }));
 
     let mut builder = Request::builder()
         .method(method)
@@ -373,5 +394,5 @@ async fn send_request_headers(
     let status = res.status();
     let headers = res.headers().clone();
     let incoming = res.into_body();
-    Ok((status, headers, incoming, conn_handle))
+    Ok((status, headers, incoming, conn_guard.take()))
 }

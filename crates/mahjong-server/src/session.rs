@@ -28,7 +28,7 @@ use crate::banter::{
     SlowThinkTicket, BANTER_CHAIN_REPLY_DELAY, STRONG_RECENCY_MAX_SEQ_DRIFT,
 };
 use crate::banter_audio::{
-    BanterAudioCache, BanterAudioSource, PendingTtsJob, TtsGuard, TtsSessionState,
+    BanterAudioCache, BanterAudioSource, DispatchedTtsJob, PendingTtsJob, TtsGuard, TtsSessionState,
 };
 use crate::banter_context::{format_view_anchor, seat_display_name, MatchBanterContext};
 use crate::history_dto::{
@@ -1252,6 +1252,7 @@ impl TableSession {
         self.in_flight_ai.clear();
         self.banter.reset_for_match_transition();
         self.tts.bump_all_seat_banter_generations();
+        self.cancel_all_in_flight_tts();
         let hand_attribution = HandAttribution::from_seats(&self.seats);
         let initial_seat_infos = self.seat_infos();
         let initial_banter_context = MatchBanterContext::new(&game, &initial_seat_infos);
@@ -1606,6 +1607,9 @@ impl TableSession {
         let next_hand_attribution =
             started_new_hand.then(|| HandAttribution::from_seats(&self.seats));
 
+        if next_hand_attribution.is_some() {
+            self.cancel_all_in_flight_tts();
+        }
         let Some(active_mut) = self.active_match.as_mut() else {
             return;
         };
@@ -1613,7 +1617,6 @@ impl TableSession {
             active_mut.hand_attribution = attribution;
             active_mut.hand_generation += 1;
             self.banter.clear_all_in_flight();
-            self.tts.clear_pending_slot();
         }
         let next_trigger = compute_ai_turn_trigger(&active_mut.game, &emitted);
         active_mut.ai_turn_trigger = next_trigger;
@@ -2189,6 +2192,7 @@ impl TableSession {
 
                 let now = tokio::time::Instant::now();
                 let (banter_id, seat_banter_generation) = self.tts.allocate_banter_id(guard.seat);
+                self.cancel_in_flight_tts_for_seat(guard.seat, false);
                 self.seats[guard.seat.index()].info.mood = Some(output.mood);
                 self.broadcast_all(ServerMessage::TableBanter {
                     banter_id: banter_id.clone(),
@@ -2371,6 +2375,7 @@ impl TableSession {
         self.in_flight_ai.clear();
         self.banter.reset_for_match_transition();
         self.tts.bump_all_seat_banter_generations();
+        self.cancel_all_in_flight_tts();
         self.pending_destructive_op = None;
         self.seq = 0;
         for slot in &mut self.seats {
@@ -2550,7 +2555,7 @@ impl TableSession {
 #[derive(Default)]
 pub(crate) struct BanterCommitOutcome {
     pub followup: Option<DelayedBanterFollowup>,
-    pub tts_job: Option<PendingTtsJob>,
+    pub tts_job: Option<DispatchedTtsJob>,
 }
 
 struct HelloParams {

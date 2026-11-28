@@ -5,6 +5,7 @@ import type {
   AudioBufferSourceNodeLike,
   AudioContextLike,
   AudioNodeLike,
+  BanterVoiceFailureListener,
   BanterVoicePriority,
   BanterVoiceStateListener,
   FetchLike,
@@ -44,6 +45,13 @@ export interface BanterVoicePlayerOptions {
    * happens only when BOTH tracks are idle.
    */
   readonly isExternalVoiceActive?: () => boolean;
+  /**
+   * Invoked ONLY when an utterance fails BEFORE its first PCM chunk starts
+   * playing (non-2xx HTTP status, network/fetch error, empty stream, or
+   * pre-first-chunk read error). NEVER invoked for mid-stream failures after
+   * playback began or for intentional local cancellations (preemption, flush, dispose).
+   */
+  readonly onPreFirstChunkFailure?: BanterVoiceFailureListener;
 }
 
 export interface BanterVoicePlayer {
@@ -158,6 +166,7 @@ export function createBanterVoicePlayer(
 ): BanterVoicePlayer {
   const fetchFn = options.fetchFn ?? defaultFetch();
   const isExternalVoiceActive = options.isExternalVoiceActive ?? (() => false);
+  const onPreFirstChunkFailure = options.onPreFirstChunkFailure;
 
   const pendingQueue: Array<{
     readonly item: BanterVoicePlaybackItem;
@@ -330,6 +339,12 @@ export function createBanterVoicePlayer(
     stopSlotResources(failed);
     drainNext();
     notifyPlaybackState();
+    if (!disposed) {
+      onPreFirstChunkFailure?.({
+        banterId: failed.item.banterId,
+        seat: failed.item.seat,
+      });
+    }
   }
 
   function schedulePcmChunk(

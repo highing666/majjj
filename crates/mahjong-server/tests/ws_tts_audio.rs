@@ -30,6 +30,21 @@ use mahjong_server::{PacingMode, ServerConfig};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
 
+struct GatedStreamEntry {
+    rx: mpsc::Receiver<Bytes>,
+    disconnected_tx: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+struct StreamDropNotifier(Option<tokio::sync::oneshot::Sender<()>>);
+
+impl Drop for StreamDropNotifier {
+    fn drop(&mut self) {
+        if let Some(tx) = self.0.take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
 #[derive(Clone)]
 struct FakeTtsState {
     healthy: Arc<Mutex<bool>>,
@@ -38,7 +53,7 @@ struct FakeTtsState {
     duration_ms: Arc<Mutex<u32>>,
     synth_delay: Arc<Mutex<Duration>>,
     return_408_once: Arc<Mutex<bool>>,
-    gated_streams: Arc<Mutex<VecDeque<mpsc::Receiver<Bytes>>>>,
+    gated_streams: Arc<Mutex<VecDeque<GatedStreamEntry>>>,
     health_requests: Arc<Mutex<usize>>,
     synth_requests: Arc<Mutex<Vec<serde_json::Value>>>,
 }
@@ -98,7 +113,26 @@ impl FakeTtsServer {
             .gated_streams
             .lock()
             .expect("lock gated streams")
-            .push_back(rx);
+            .push_back(GatedStreamEntry {
+                rx,
+                disconnected_tx: None,
+            });
+    }
+
+    fn push_gated_stream_with_disconnect(
+        &self,
+        rx: mpsc::Receiver<Bytes>,
+    ) -> tokio::sync::oneshot::Receiver<()> {
+        let (tx, disc_rx) = tokio::sync::oneshot::channel();
+        self.state
+            .gated_streams
+            .lock()
+            .expect("lock gated streams")
+            .push_back(GatedStreamEntry {
+                rx,
+                disconnected_tx: Some(tx),
+            });
+        disc_rx
     }
 
     fn base_url(&self) -> String {
@@ -189,11 +223,13 @@ async fn fake_tts_synthesize(
             .lock()
             .expect("lock gated streams")
             .pop_front();
-        let body = if let Some(rx) = gated_rx {
-            let chunk_stream = stream::unfold(rx, |mut rx| async move {
-                let bytes = rx.recv().await?;
-                Some((Ok::<Bytes, Infallible>(bytes), rx))
-            });
+        let body = if let Some(entry) = gated_rx {
+            let notifier = StreamDropNotifier(entry.disconnected_tx);
+            let chunk_stream =
+                stream::unfold((entry.rx, notifier), |(mut rx, notifier)| async move {
+                    let bytes = rx.recv().await?;
+                    Some((Ok::<Bytes, Infallible>(bytes), (rx, notifier)))
+                });
             Body::from_stream(chunk_stream)
         } else {
             let pcm = state.pcm_bytes.lock().expect("lock pcm").clone();
@@ -992,6 +1028,280 @@ async fn streaming_fanout_delivers_live_chunked_pcm_to_early_and_late_clients_wi
     assert_eq!(cached_status, StatusCode::OK);
     assert_eq!(cached_body, expected_all);
 
+    let _ = east.close(None).await;
+    let _ = west.close(None).await;
+    let _ = north.close(None).await;
+    server.shutdown().await;
+    fake_tts.shutdown();
+}
+
+#[tokio::test]
+async fn upstream_http_stream_disconnects_early_on_same_seat_preemption_and_disband() {
+    let fake_tts = FakeTtsServer::start(make_pcm16_mono_wav(120, 0x10), 100).await;
+    let (tx1, rx1) = mpsc::channel::<Bytes>(8);
+    let disc1 = fake_tts.push_gated_stream_with_disconnect(rx1);
+    let (tx2, rx2) = mpsc::channel::<Bytes>(8);
+    let disc2 = fake_tts.push_gated_stream_with_disconnect(rx2);
+
+    let server = ServerConfig::default()
+        .with_bind(IpAddr::V4(Ipv4Addr::LOCALHOST))
+        .with_port(0)
+        .with_llm_client(stub_llm_client())
+        .with_tts_url(Some(fake_tts.base_url()))
+        .spawn_with_options(
+            TableOptions::with_wall_factory(25, no_reaction_factory())
+                .with_pacing(PacingMode::Immediate),
+        )
+        .await
+        .expect("spawn server for early-disconnect test");
+
+    let mut east = connect_and_hello(server.addr(), "c-east", "小王").await;
+    let mut west = connect_and_hello(server.addr(), "c-west", "小李").await;
+    let mut north = connect_and_hello(server.addr(), "c-north", "小张").await;
+    for (client_ws, seat) in [
+        (&mut east, Seat::East),
+        (&mut west, Seat::West),
+        (&mut north, Seat::North),
+    ] {
+        send_msg(client_ws, &ClientMessage::JoinSeat { seat: Some(seat) }).await;
+        let _ = recv_snapshot(client_ws).await;
+    }
+    send_msg(&mut east, &ClientMessage::StartMatch).await;
+    let _ = recv_snapshot(&mut east).await;
+
+    // 1. Trigger b-1 on sole AI seat (South) and stream chunk 1 while keeping upstream open.
+    send_msg(
+        &mut east,
+        &ClientMessage::SendQuickEmote {
+            emote: QuickEmote::NicePlay,
+        },
+    )
+    .await;
+    let chunk1 = vec![0x41_u8; 320];
+    tx1.send(Bytes::from(chunk1.clone()))
+        .await
+        .expect("send b-1 chunk 1");
+
+    let b1_url = loop {
+        match recv_msg(&mut east).await {
+            ServerMessage::TableBanterAudioReady {
+                banter_id,
+                audio_url,
+                ..
+            } if banter_id == "b-1" => break audio_url,
+            ServerMessage::QuickEmoteBroadcast { .. }
+            | ServerMessage::TableBanter { .. }
+            | ServerMessage::LobbyUpdated { .. }
+            | ServerMessage::ServerPing { .. } => {}
+            other => panic!("unexpected msg waiting for b-1 ready: {other:?}"),
+        }
+    };
+
+    let (st1, _, mut body1) = open_http_stream(server.addr(), &b1_url, &[]).await;
+    assert_eq!(st1, StatusCode::OK);
+    assert_eq!(
+        read_exact_stream_bytes(&mut body1, chunk1.len()).await,
+        chunk1
+    );
+
+    // 2. Trigger same-seat preemption (b-2 on South) while b-1 upstream is still open!
+    send_msg(
+        &mut west,
+        &ClientMessage::SendQuickEmote {
+            emote: QuickEmote::IsThatIt,
+        },
+    )
+    .await;
+    let chunk2 = vec![0x42_u8; 320];
+    tx2.send(Bytes::from(chunk2.clone()))
+        .await
+        .expect("send b-2 chunk 1");
+
+    // Fake upstream server must observe b-1 HTTP disconnect promptly (well before 3s idle timeout)!
+    tokio::time::timeout(Duration::from_secs(1), disc1)
+        .await
+        .expect("fake upstream TTS must observe early HTTP disconnect on same-seat preemption")
+        .expect("disconnect notifier channel");
+    // Downstream client reading b-1 cleanly hits EOF without hanging.
+    let b1_tail = drain_stream_to_eof(&mut body1).await;
+    assert!(b1_tail.is_empty());
+
+    // b-2 promotes immediately and broadcasts TableBanterAudioReady("b-2")!
+    let b2_url = loop {
+        match recv_msg(&mut east).await {
+            ServerMessage::TableBanterAudioReady {
+                banter_id,
+                audio_url,
+                ..
+            } if banter_id == "b-2" => break audio_url,
+            ServerMessage::QuickEmoteBroadcast { .. }
+            | ServerMessage::TableBanter { .. }
+            | ServerMessage::LobbyUpdated { .. }
+            | ServerMessage::ServerPing { .. } => {}
+            other => panic!("unexpected msg waiting for b-2 ready: {other:?}"),
+        }
+    };
+    let (st2, _, mut body2) = open_http_stream(server.addr(), &b2_url, &[]).await;
+    assert_eq!(st2, StatusCode::OK);
+    assert_eq!(
+        read_exact_stream_bytes(&mut body2, chunk2.len()).await,
+        chunk2
+    );
+
+    // 3. Disband match while b-2 is still streaming -> upstream disconnects early & downstream EOFs!
+    send_msg(&mut east, &ClientMessage::RequestDisbandMatch).await;
+    let disband_op_id = loop {
+        match recv_msg(&mut east).await {
+            ServerMessage::TableSnapshot(snap) => {
+                if let Some(op) = snap.pending_destructive_op {
+                    break op.op_id;
+                }
+            }
+            ServerMessage::LobbyUpdated { .. } | ServerMessage::ServerPing { .. } => {}
+            other => panic!("unexpected msg waiting for disband op_id: {other:?}"),
+        }
+    };
+    send_msg(
+        &mut west,
+        &ClientMessage::ConfirmDestructiveOp {
+            op_id: disband_op_id.clone(),
+            accept: true,
+        },
+    )
+    .await;
+    send_msg(
+        &mut north,
+        &ClientMessage::ConfirmDestructiveOp {
+            op_id: disband_op_id,
+            accept: true,
+        },
+    )
+    .await;
+
+    tokio::time::timeout(Duration::from_secs(1), disc2)
+        .await
+        .expect("fake upstream TTS must observe early HTTP disconnect on match disband")
+        .expect("disconnect notifier channel 2");
+    let b2_tail = drain_stream_to_eof(&mut body2).await;
+    assert!(b2_tail.is_empty());
+
+    drop(tx1);
+    drop(tx2);
+    let _ = east.close(None).await;
+    let _ = west.close(None).await;
+    let _ = north.close(None).await;
+    server.shutdown().await;
+    fake_tts.shutdown();
+}
+
+#[tokio::test]
+async fn mid_stream_idle_timeout_closes_upstream_and_downstream_cleanly_without_fallback_or_breaker(
+) {
+    let fake_tts = FakeTtsServer::start(make_pcm16_mono_wav(120, 0x7E), 100).await;
+    let (tx1, rx1) = mpsc::channel::<Bytes>(4);
+    let disc1 = fake_tts.push_gated_stream_with_disconnect(rx1);
+
+    let server = ServerConfig::default()
+        .with_bind(IpAddr::V4(Ipv4Addr::LOCALHOST))
+        .with_port(0)
+        .with_llm_client(stub_llm_client())
+        .with_tts_url(Some(fake_tts.base_url()))
+        .spawn_with_options(
+            TableOptions::with_wall_factory(26, no_reaction_factory())
+                .with_pacing(PacingMode::Immediate),
+        )
+        .await
+        .expect("spawn server for idle-timeout test");
+
+    let mut east = connect_and_hello(server.addr(), "c-east", "小王").await;
+    let mut west = connect_and_hello(server.addr(), "c-west", "小李").await;
+    let mut north = connect_and_hello(server.addr(), "c-north", "小张").await;
+    for (client_ws, seat) in [
+        (&mut east, Seat::East),
+        (&mut west, Seat::West),
+        (&mut north, Seat::North),
+    ] {
+        send_msg(client_ws, &ClientMessage::JoinSeat { seat: Some(seat) }).await;
+        let _ = recv_snapshot(client_ws).await;
+    }
+    send_msg(&mut east, &ClientMessage::StartMatch).await;
+    let _ = recv_snapshot(&mut east).await;
+
+    // Trigger b-1, send chunk 1, then stall forever -> 3s inter-chunk idle timeout must close both sides cleanly!
+    send_msg(
+        &mut east,
+        &ClientMessage::SendQuickEmote {
+            emote: QuickEmote::NicePlay,
+        },
+    )
+    .await;
+    let chunk1 = vec![0x5A_u8; 320];
+    tx1.send(Bytes::from(chunk1.clone()))
+        .await
+        .expect("send b-1 chunk 1");
+
+    let b1_url = loop {
+        match recv_msg(&mut east).await {
+            ServerMessage::TableBanterAudioReady {
+                banter_id,
+                audio_url,
+                ..
+            } if banter_id == "b-1" => break audio_url,
+            ServerMessage::QuickEmoteBroadcast { .. }
+            | ServerMessage::TableBanter { .. }
+            | ServerMessage::LobbyUpdated { .. }
+            | ServerMessage::ServerPing { .. } => {}
+            other => panic!("unexpected msg waiting for b-1 ready: {other:?}"),
+        }
+    };
+
+    let (st1, _, mut body1) = open_http_stream(server.addr(), &b1_url, &[]).await;
+    assert_eq!(st1, StatusCode::OK);
+    assert_eq!(
+        read_exact_stream_bytes(&mut body1, chunk1.len()).await,
+        chunk1
+    );
+
+    // Wait for ~3s inter-chunk idle timeout: upstream disconnects and downstream cleanly reaches EOF.
+    tokio::time::timeout(Duration::from_secs(5), disc1)
+        .await
+        .expect("fake upstream TTS must observe disconnect on 3s inter-chunk idle timeout")
+        .expect("disconnect notifier");
+    let tail = tokio::time::timeout(Duration::from_secs(2), drain_stream_to_eof(&mut body1))
+        .await
+        .expect("downstream HTTP stream must reach EOF after idle timeout");
+    assert!(tail.is_empty());
+
+    // Immediately trigger b-2 -> must succeed without fallback for b-1 and without tripping breaker!
+    send_msg(
+        &mut west,
+        &ClientMessage::SendQuickEmote {
+            emote: QuickEmote::IsThatIt,
+        },
+    )
+    .await;
+    loop {
+        match recv_msg(&mut east).await {
+            ServerMessage::TableBanterAudioReady { banter_id, .. } if banter_id == "b-2" => break,
+            ServerMessage::TableBanterAudioFallback { banter_id, .. } => {
+                panic!(
+                    "mid-stream idle timeout must NOT emit TableBanterAudioFallback ({banter_id})"
+                );
+            }
+            ServerMessage::TtsStatusNotice { .. } => {
+                panic!(
+                    "mid-stream idle timeout must NOT trip circuit breaker / emit TtsStatusNotice"
+                );
+            }
+            ServerMessage::QuickEmoteBroadcast { .. }
+            | ServerMessage::TableBanter { .. }
+            | ServerMessage::LobbyUpdated { .. }
+            | ServerMessage::ServerPing { .. } => {}
+            other => panic!("unexpected msg waiting for b-2 ready: {other:?}"),
+        }
+    }
+
+    drop(tx1);
     let _ = east.close(None).await;
     let _ = west.close(None).await;
     let _ = north.close(None).await;

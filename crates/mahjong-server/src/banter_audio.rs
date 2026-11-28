@@ -612,6 +612,14 @@ pub(crate) struct PendingTtsJob {
     pub deadline_ms: u32,
 }
 
+/// Dispatched in-flight TTS synthesis job paired with its dispatch token and cancellation watch receiver.
+#[derive(Debug)]
+pub(crate) struct DispatchedTtsJob {
+    pub token: u64,
+    pub job: PendingTtsJob,
+    pub cancel_rx: watch::Receiver<bool>,
+}
+
 /// Non-blocking status notice emitted on `Hello` when `--no-tts` explicitly disables LAN TTS,
 /// ensuring voice-first clients always auto-restore comic banter bubbles.
 pub(crate) const TTS_DISABLED_MESSAGE: &str =
@@ -625,7 +633,7 @@ fn format_tts_unavailable_message(err_display: &str) -> String {
 #[derive(Debug)]
 pub(crate) struct TtsCommitOutcome {
     pub schedule_probe_at: Option<Instant>,
-    pub next_job: Option<PendingTtsJob>,
+    pub next_job: Option<DispatchedTtsJob>,
 }
 
 /// Outcome returned when registering the first non-empty PCM chunk of an in-flight TTS stream.
@@ -638,18 +646,25 @@ pub(crate) enum BeginTtsStreamOutcome {
         cache: Arc<std::sync::Mutex<BanterAudioCache>>,
     },
     /// Stream was stale, past deadline, or exceeded cache limits; upstream stream should be dropped.
-    Aborted { next_job: Option<PendingTtsJob> },
+    Aborted { next_job: Option<DispatchedTtsJob> },
 }
 
 /// Outcome returned when enqueueing a new TTS job into the single-in-flight + 1-slot scheduler.
 #[derive(Debug)]
 pub(crate) struct TtsEnqueueOutcome {
-    pub dispatch_now: Option<PendingTtsJob>,
+    pub dispatch_now: Option<DispatchedTtsJob>,
     pub superseded: Option<PendingTtsJob>,
 }
 
+struct InFlightTtsHandle {
+    token: u64,
+    seat: Seat,
+    banter_id: String,
+    cancel_tx: watch::Sender<bool>,
+}
+
 /// Cohesive TTS availability, monotonic `banter_id`, single-in-flight + 1-slot latest-wins
-/// serialization, and 15 s cooldown backoff coordinator owned by `TableSession`.
+/// serialization, early-stop cancellation, and 15 s cooldown backoff coordinator owned by `TableSession`.
 pub(crate) struct TtsSessionState {
     enabled: bool,
     available: bool,
@@ -658,8 +673,9 @@ pub(crate) struct TtsSessionState {
     probe_scheduled: bool,
     last_error: Option<String>,
     next_banter_seq: u64,
+    next_dispatch_token: u64,
     seat_banter_generation: [u64; 4],
-    in_flight: bool,
+    in_flight: Option<InFlightTtsHandle>,
     pending_slot: Option<PendingTtsJob>,
 }
 
@@ -677,8 +693,9 @@ impl TtsSessionState {
                 Some(TTS_DISABLED_MESSAGE.to_string())
             },
             next_banter_seq: 1,
+            next_dispatch_token: 1,
             seat_banter_generation: [0; 4],
-            in_flight: false,
+            in_flight: None,
             pending_slot: None,
         }
     }
@@ -692,8 +709,9 @@ impl TtsSessionState {
             probe_scheduled: false,
             last_error: Some(format_tts_unavailable_message(err_display)),
             next_banter_seq: 1,
+            next_dispatch_token: 1,
             seat_banter_generation: [0; 4],
-            in_flight: false,
+            in_flight: None,
             pending_slot: None,
         }
     }
@@ -733,6 +751,41 @@ impl TtsSessionState {
         }
     }
 
+    fn start_in_flight(&mut self, job: PendingTtsJob) -> DispatchedTtsJob {
+        let token = self.next_dispatch_token;
+        self.next_dispatch_token = self.next_dispatch_token.wrapping_add(1).max(1);
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        self.in_flight = Some(InFlightTtsHandle {
+            token,
+            seat: job.guard.seat,
+            banter_id: job.guard.banter_id.clone(),
+            cancel_tx,
+        });
+        DispatchedTtsJob {
+            token,
+            job,
+            cancel_rx,
+        }
+    }
+
+    /// Signals cancellation to any currently in-flight TTS synthesis task and returns its `banter_id`
+    /// so the caller can immediately converge any active fan-out stream to EOF.
+    pub(crate) fn cancel_in_flight(&mut self) -> Option<String> {
+        let handle = self.in_flight.as_ref()?;
+        let _ = handle.cancel_tx.send(true);
+        Some(handle.banter_id.clone())
+    }
+
+    /// Signals cancellation to the in-flight TTS task if it belongs to `seat`.
+    pub(crate) fn cancel_in_flight_for_seat(&mut self, seat: Seat) -> Option<String> {
+        let handle = self.in_flight.as_ref()?;
+        if handle.seat != seat {
+            return None;
+        }
+        let _ = handle.cancel_tx.send(true);
+        Some(handle.banter_id.clone())
+    }
+
     pub(crate) fn enqueue_or_dispatch(
         &mut self,
         job: PendingTtsJob,
@@ -744,10 +797,10 @@ impl TtsSessionState {
                 superseded: None,
             };
         }
-        if !self.in_flight {
-            self.in_flight = true;
+        if self.in_flight.is_none() {
+            let dispatched = self.start_in_flight(job);
             return TtsEnqueueOutcome {
-                dispatch_now: Some(job),
+                dispatch_now: Some(dispatched),
                 superseded: None,
             };
         }
@@ -758,12 +811,14 @@ impl TtsSessionState {
         }
     }
 
-    pub(crate) fn finish_in_flight(&mut self) {
-        self.in_flight = false;
-    }
-
-    pub(crate) fn mark_in_flight(&mut self) {
-        self.in_flight = true;
+    pub(crate) fn finish_in_flight(&mut self, token: u64) {
+        if self
+            .in_flight
+            .as_ref()
+            .is_some_and(|handle| handle.token == token)
+        {
+            self.in_flight = None;
+        }
     }
 
     pub(crate) fn take_pending_slot(&mut self) -> Option<PendingTtsJob> {
@@ -917,11 +972,37 @@ impl TableSession {
         }
     }
 
+    pub(crate) fn cancel_all_in_flight_tts(&mut self) {
+        self.tts.clear_pending_slot();
+        if let Some(banter_id) = self.tts.cancel_in_flight() {
+            self.banter_audio_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .finish_stream(&banter_id, false, Instant::now());
+        }
+    }
+
+    pub(crate) fn cancel_in_flight_tts_for_seat(
+        &mut self,
+        seat: Seat,
+        clear_pending_for_seat: bool,
+    ) {
+        if clear_pending_for_seat {
+            self.tts.clear_pending_slot_for_seat(seat);
+        }
+        if let Some(banter_id) = self.tts.cancel_in_flight_for_seat(seat) {
+            self.banter_audio_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .finish_stream(&banter_id, false, Instant::now());
+        }
+    }
+
     pub(crate) fn enqueue_tts_job(
         &mut self,
         job: PendingTtsJob,
         now: Instant,
-    ) -> Option<PendingTtsJob> {
+    ) -> Option<DispatchedTtsJob> {
         let outcome = self.tts.enqueue_or_dispatch(job, now);
         if let Some(superseded) = outcome.superseded {
             self.emit_tts_fallback_if_fresh(&superseded.guard, "superseded in single pending slot");
@@ -929,7 +1010,7 @@ impl TableSession {
         outcome.dispatch_now
     }
 
-    fn promote_pending_tts_job(&mut self, now: Instant) -> Option<PendingTtsJob> {
+    fn promote_pending_tts_job(&mut self, now: Instant) -> Option<DispatchedTtsJob> {
         let mut next = self.tts.take_pending_slot()?;
         if !self.is_tts_guard_fresh(&next.guard) {
             eprintln!(
@@ -952,17 +1033,17 @@ impl TableSession {
             return None;
         }
         next.request.deadline_ms = remaining_ms;
-        self.tts.mark_in_flight();
-        Some(next)
+        Some(self.tts.start_in_flight(next))
     }
 
     pub(crate) fn commit_tts_pre_first_chunk_error(
         &mut self,
+        token: u64,
         guard: TtsGuard,
         err: TtsError,
     ) -> TtsCommitOutcome {
         let now = Instant::now();
-        self.tts.finish_in_flight();
+        self.tts.finish_in_flight(token);
         let schedule_probe_at = if err.is_service_outage() {
             eprintln!(
                 "warning: TTS synthesis outage error for {}: {err}",
@@ -986,8 +1067,10 @@ impl TableSession {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn begin_tts_audio_stream(
         &mut self,
+        token: u64,
         guard: TtsGuard,
         dispatched_at: Instant,
         deadline_ms: u32,
@@ -1003,7 +1086,7 @@ impl TableSession {
                 "warning: TTS dropped stale streaming banter {}",
                 guard.banter_id
             );
-            self.tts.finish_in_flight();
+            self.tts.finish_in_flight(token);
             let next_job = self.promote_pending_tts_job(now);
             return BeginTtsStreamOutcome::Aborted { next_job };
         }
@@ -1015,7 +1098,7 @@ impl TableSession {
                 &guard,
                 &format!("first chunk arrived past {deadline_ms}ms deadline"),
             );
-            self.tts.finish_in_flight();
+            self.tts.finish_in_flight(token);
             let next_job = self.promote_pending_tts_job(now);
             return BeginTtsStreamOutcome::Aborted { next_job };
         }
@@ -1033,7 +1116,7 @@ impl TableSession {
             );
         if !registered {
             self.emit_tts_fallback_if_fresh(&guard, "streaming audio exceeded cache budget");
-            self.tts.finish_in_flight();
+            self.tts.finish_in_flight(token);
             let next_job = self.promote_pending_tts_job(now);
             return BeginTtsStreamOutcome::Aborted { next_job };
         }
@@ -1050,9 +1133,15 @@ impl TableSession {
         }
     }
 
-    pub(crate) fn finish_tts_audio_stream(&mut self) -> Option<PendingTtsJob> {
+    pub(crate) fn finish_tts_audio_stream(&mut self, token: u64) -> Option<DispatchedTtsJob> {
         let now = Instant::now();
-        self.tts.finish_in_flight();
+        self.tts.finish_in_flight(token);
+        self.promote_pending_tts_job(now)
+    }
+
+    pub(crate) fn finish_cancelled_tts_job(&mut self, token: u64) -> Option<DispatchedTtsJob> {
+        let now = Instant::now();
+        self.tts.finish_in_flight(token);
         self.promote_pending_tts_job(now)
     }
 

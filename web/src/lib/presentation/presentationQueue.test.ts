@@ -2140,4 +2140,112 @@ describe("PresentationQueue", () => {
 
     queue.dispose();
   });
+
+  it("exposes handleTableBanterAudioFallback for frontend pre-first-chunk failures even after TableBanterAudioReady arrived", () => {
+    const scheduled = new Map<number, { cb: () => void; delayMs: number }>();
+    let nextTimerId = 1;
+
+    const queue = createPresentationQueue({
+      scheduler: {
+        setTimeout(cb, delayMs) {
+          const id = nextTimerId++;
+          scheduled.set(id, { cb, delayMs });
+          return id;
+        },
+        clearTimeout(handle) {
+          scheduled.delete(handle as number);
+        },
+      },
+    });
+
+    const snap = makeSnapshot(3, "Fast");
+    snap.seats[1] = {
+      ...snap.seats[1],
+      kind: "Ai",
+      persona_id: "QuickHothead",
+      mood: "Smug",
+      nickname: "大川",
+    };
+    queue.enqueueServerMessage({ TableSnapshot: snap });
+    queue.setHideAiBanterText(true);
+
+    // 1. Active bubble receives AudioReady, then frontend pre-first-chunk fetch fails ->
+    //    handleTableBanterAudioFallback marks audioFallback=true and resets full 5500ms dwell timer!
+    queue.enqueueServerMessage({
+      TableBanter: {
+        banter_id: "b-fetch-404",
+        seat: "South",
+        persona_id: "QuickHothead",
+        mood: "Smug",
+        text: "首包前拉流 404 必须自动回显文字气泡！",
+        event_seq: 4,
+        reply_to_seat: null,
+      },
+    });
+    queue.enqueueServerMessage({
+      TableBanterAudioReady: {
+        banter_id: "b-fetch-404",
+        seat: "South",
+        audio_url: "/api/banter-audio/b-fetch-404",
+        sample_rate: 24000,
+      },
+    });
+    expect(queue.getState().activeBubbles.South?.audioFallback).toBe(false);
+
+    // Fast-pace base timer expires before fetch error returns -> bubble is temporarily null.
+    const [fastTimerId] = [...scheduled.keys()];
+    const fastTimer = scheduled.get(fastTimerId!)!;
+    scheduled.delete(fastTimerId!);
+    fastTimer.cb();
+    expect(queue.getState().activeBubbles.South).toBeNull();
+
+    queue.handleTableBanterAudioFallback({
+      banter_id: "b-fetch-404",
+      seat: "South",
+    });
+    expect(queue.getState().activeBubbles.South?.banterId).toBe("b-fetch-404");
+    expect(queue.getState().activeBubbles.South?.audioFallback).toBe(true);
+    expect(shouldShowBubbleText(queue.getState().activeBubbles.South!, true)).toBe(
+      true,
+    );
+    expect(scheduled.size).toBe(1);
+    const [fallbackTimerId] = [...scheduled.keys()];
+    expect(scheduled.get(fallbackTimerId!)?.delayMs).toBe(5500);
+
+    // 2. Once first chunk actually starts playing (setActiveBanterVoice), pending fallback entry is cleared.
+    queue.enqueueServerMessage({
+      TableBanter: {
+        banter_id: "b-playing-ok",
+        seat: "South",
+        persona_id: "QuickHothead",
+        mood: "Deadpan",
+        text: "已经开播后不应该再从缓存补弹！",
+        event_seq: 5,
+        reply_to_seat: null,
+      },
+    });
+    queue.enqueueServerMessage({
+      TableBanterAudioReady: {
+        banter_id: "b-playing-ok",
+        seat: "South",
+        audio_url: "/api/banter-audio/b-playing-ok",
+        sample_rate: 24000,
+      },
+    });
+    queue.setActiveBanterVoice({ seat: "South", banterId: "b-playing-ok" }, new Set());
+    queue.setActiveBanterVoice(null, new Set());
+    for (const [id, entry] of [...scheduled.entries()]) {
+      scheduled.delete(id);
+      entry.cb();
+    }
+    expect(queue.getState().activeBubbles.South).toBeNull();
+
+    queue.handleTableBanterAudioFallback({
+      banter_id: "b-playing-ok",
+      seat: "South",
+    });
+    expect(queue.getState().activeBubbles.South).toBeNull();
+
+    queue.dispose();
+  });
 });

@@ -13,13 +13,13 @@ use crate::banter::{
     BanterChainContext, BanterGuard, DelayedBanterFollowup, PendingBanterJob, SlowThinkTicket,
     ASYNC_BANTER_TIMEOUT,
 };
-use crate::banter_audio::{BeginTtsStreamOutcome, PcmEvenAligner, PendingTtsJob};
+use crate::banter_audio::{BeginTtsStreamOutcome, DispatchedTtsJob, PcmEvenAligner};
 use crate::llm::{LlmClient, LlmError};
 use crate::pacing::{overlapped_wait, AiTurnTrigger, ReleaseTicket};
 use crate::persona_memory::MemoryNoteJob;
 use crate::server::ServerError;
 use crate::session::TableSession;
-use crate::tts::{TtsClient, TtsError};
+use crate::tts::{TtsClient, TtsError, TTS_STREAM_CHUNK_IDLE_TIMEOUT, TTS_STREAM_MAX_DURATION};
 
 /// Computes the default worker count for the dedicated Rayon AI thinking pool:
 /// `(available_parallelism / 2).clamp(1, 4)` (or `1` if parallelism cannot be queried).
@@ -141,38 +141,72 @@ pub(crate) fn spawn_tts_health_probe(
     });
 }
 
+async fn wait_tts_cancelled(cancel_rx: &mut tokio::sync::watch::Receiver<bool>) {
+    let _ = cancel_rx.wait_for(|&cancelled| cancelled).await;
+}
+
 fn spawn_tts_synthesis_task(
     runtime: Arc<Mutex<TableSession>>,
     tts: Arc<dyn TtsClient>,
-    job: PendingTtsJob,
+    job: DispatchedTtsJob,
 ) {
     tokio::spawn(async move {
         let mut current = job;
         loop {
+            let token = current.token;
+            let pending = current.job;
+            let mut cancel_rx = current.cancel_rx;
             let mut aligner = PcmEvenAligner::default();
-            let stream_start = match tts.synthesize_stream(current.request).await {
-                Ok(mut audio_stream) => {
-                    let mut first_result: Result<hyper::body::Bytes, TtsError> =
-                        Err(TtsError::InvalidResponse {
-                            reason: "流式语音响应未返回任何有效 PCM 分片".to_string(),
-                        });
-                    while let Some(item) = audio_stream.chunks.next().await {
-                        match item {
-                            Ok(raw_chunk) => {
-                                if let Some(even_chunk) = aligner.push(raw_chunk) {
-                                    first_result = Ok(even_chunk);
-                                    break;
-                                }
-                            }
-                            Err(err) => {
-                                first_result = Err(err);
+            let ttfa_deadline = pending.dispatched_at
+                + std::time::Duration::from_millis(u64::from(pending.deadline_ms));
+            let stage1_fut = async {
+                let mut audio_stream = tts.synthesize_stream(pending.request).await?;
+                let mut first_result: Result<hyper::body::Bytes, TtsError> =
+                    Err(TtsError::InvalidResponse {
+                        reason: "流式语音响应未返回任何有效 PCM 分片".to_string(),
+                    });
+                while let Some(item) = audio_stream.chunks.next().await {
+                    match item {
+                        Ok(raw_chunk) => {
+                            if let Some(even_chunk) = aligner.push(raw_chunk) {
+                                first_result = Ok(even_chunk);
                                 break;
                             }
                         }
+                        Err(err) => {
+                            first_result = Err(err);
+                            break;
+                        }
                     }
-                    first_result.map(|first_chunk| (audio_stream, first_chunk))
                 }
-                Err(err) => Err(err),
+                first_result.map(|first_chunk| (audio_stream, first_chunk))
+            };
+            let stage1_outcome = tokio::select! {
+                biased;
+                () = wait_tts_cancelled(&mut cancel_rx) => None,
+                () = tokio::time::sleep_until(ttfa_deadline) => Some(Err(TtsError::Timeout {
+                    endpoint: tts.endpoint().to_string(),
+                    timeout_ms: u64::from(pending.deadline_ms),
+                })),
+                res = stage1_fut => Some(res),
+            };
+
+            let Some(stream_start) = stage1_outcome else {
+                eprintln!(
+                    "warning: TTS pre-first-chunk cancelled early for {}; closing upstream",
+                    pending.guard.banter_id
+                );
+                let next_job = {
+                    let mut session = runtime.lock().await;
+                    session.finish_cancelled_tts_job(token)
+                };
+                match next_job {
+                    Some(next) => {
+                        current = next;
+                        continue;
+                    }
+                    None => break,
+                }
             };
 
             let (mut audio_stream, first_chunk) = match stream_start {
@@ -180,7 +214,7 @@ fn spawn_tts_synthesis_task(
                 Err(err) => {
                     let outcome = {
                         let mut session = runtime.lock().await;
-                        session.commit_tts_pre_first_chunk_error(current.guard, err)
+                        session.commit_tts_pre_first_chunk_error(token, pending.guard, err)
                     };
                     if let Some(probe_at) = outcome.schedule_probe_at {
                         spawn_tts_health_probe(
@@ -202,9 +236,10 @@ fn spawn_tts_synthesis_task(
             let begin_outcome = {
                 let mut session = runtime.lock().await;
                 session.begin_tts_audio_stream(
-                    current.guard,
-                    current.dispatched_at,
-                    current.deadline_ms,
+                    token,
+                    pending.guard,
+                    pending.dispatched_at,
+                    pending.deadline_ms,
                     audio_stream.sample_rate,
                     audio_stream.channels,
                     first_chunk,
@@ -225,9 +260,42 @@ fn spawn_tts_synthesis_task(
                 }
             };
 
-            while let Some(item) = audio_stream.chunks.next().await {
-                match item {
-                    Ok(raw_chunk) => {
+            let stream_hard_deadline = tokio::time::Instant::now() + TTS_STREAM_MAX_DURATION;
+            let mut completed_cleanly = false;
+            loop {
+                let now = tokio::time::Instant::now();
+                if now >= stream_hard_deadline {
+                    eprintln!(
+                        "warning: TTS stream for {banter_id} reached 15s max duration cap; closing stream"
+                    );
+                    break;
+                }
+                let next_idle_deadline =
+                    (now + TTS_STREAM_CHUNK_IDLE_TIMEOUT).min(stream_hard_deadline);
+                let next_item = tokio::select! {
+                    biased;
+                    () = wait_tts_cancelled(&mut cancel_rx) => {
+                        eprintln!(
+                            "warning: TTS stream for {banter_id} cancelled mid-stream; closing upstream"
+                        );
+                        break;
+                    }
+                    () = tokio::time::sleep_until(next_idle_deadline) => {
+                        if tokio::time::Instant::now() >= stream_hard_deadline {
+                            eprintln!(
+                                "warning: TTS stream for {banter_id} reached 15s max duration cap; closing stream"
+                            );
+                        } else {
+                            eprintln!(
+                                "warning: TTS stream for {banter_id} hit 3000ms inter-chunk idle timeout; closing stream"
+                            );
+                        }
+                        break;
+                    }
+                    item = audio_stream.chunks.next() => item,
+                };
+                match next_item {
+                    Some(Ok(raw_chunk)) => {
                         if let Some(even_chunk) = aligner.push(raw_chunk) {
                             let appended = cache
                                 .lock()
@@ -245,21 +313,27 @@ fn spawn_tts_synthesis_task(
                             }
                         }
                     }
-                    Err(err) => {
+                    Some(Err(err)) => {
                         eprintln!("warning: TTS mid-stream error for {banter_id}: {err}");
+                        break;
+                    }
+                    None => {
+                        completed_cleanly = true;
                         break;
                     }
                 }
             }
 
+            drop(audio_stream);
+
             cache
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .finish_stream(&banter_id, true, tokio::time::Instant::now());
+                .finish_stream(&banter_id, completed_cleanly, tokio::time::Instant::now());
 
             let next_job = {
                 let mut session = runtime.lock().await;
-                session.finish_tts_audio_stream()
+                session.finish_tts_audio_stream(token)
             };
             match next_job {
                 Some(next) => current = next,

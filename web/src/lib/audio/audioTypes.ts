@@ -183,6 +183,15 @@ export interface ActiveBanterVoiceState {
   readonly banterId: string;
 }
 
+export interface BanterVoicePreFirstChunkFailure {
+  readonly banterId: string;
+  readonly seat: Seat;
+}
+
+export type BanterVoiceFailureListener = (
+  failure: BanterVoicePreFirstChunkFailure,
+) => void;
+
 export type BanterVoiceStateListener = (
   active: ActiveBanterVoiceState | null,
   pendingBanterIds: ReadonlySet<string>,
