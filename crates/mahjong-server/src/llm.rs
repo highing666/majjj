@@ -36,7 +36,7 @@ const DEFAULT_PRESENCE_PENALTY: f32 = 0.4;
 const DEFAULT_REPEAT_PENALTY: f32 = 1.1;
 const DEFAULT_MAX_TOKENS: u32 = 512;
 /// Safety ceiling in Unicode scalar chars for extreme runaway `speak: true` banter text.
-pub const MAX_BANTER_TEXT_CHARS: usize = 40;
+pub const MAX_BANTER_TEXT_CHARS: usize = 20;
 
 /// Boxed `Send` future returned by [`LlmClient`] methods.
 pub type LlmFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -509,7 +509,7 @@ fn build_chat_completions_payload(
                         "text": {
                             "type": "string",
                             "minLength": 0,
-                            "maxLength": 64
+                            "maxLength": 24
                         }
                     },
                     "required": ["speak", "mood", "text"],
@@ -805,6 +805,7 @@ mod tests {
         );
         assert_eq!(schema["properties"]["speak"]["type"], "boolean");
         assert_eq!(schema["properties"]["text"]["minLength"], 0);
+        assert_eq!(schema["properties"]["text"]["maxLength"], 24);
         let moods = schema["properties"]["mood"]["enum"]
             .as_array()
             .expect("mood enum array");
@@ -812,6 +813,7 @@ mod tests {
         assert!((json["temperature"].as_f64().unwrap() - 0.9).abs() < 1e-4);
         assert!((json["top_p"].as_f64().unwrap() - 0.9).abs() < 1e-4);
         assert!((json["presence_penalty"].as_f64().unwrap() - 0.4).abs() < 1e-4);
+        assert!((json["repeat_penalty"].as_f64().unwrap() - 1.1).abs() < 1e-4);
     }
 
     #[test]
@@ -825,6 +827,44 @@ mod tests {
                 speak: true,
                 mood: PersonaMood::Smug,
                 text: "这把速攻直接收菜！ 还想拦我？".to_string(),
+            }
+        );
+
+        // 1b. Single-character speak: true interjections pass cleanly
+        for single_char in ["哇", "嘶"] {
+            let body = serde_json::json!({
+                "choices": [{
+                    "message": {
+                        "content": serde_json::json!({
+                            "speak": true,
+                            "mood": "Nervous",
+                            "text": single_char,
+                        }).to_string()
+                    }
+                }]
+            })
+            .to_string();
+            let parsed_single = parse_chat_completion_response(body.as_bytes())
+                .expect("1-char speak: true must be allowed");
+            assert_eq!(
+                parsed_single,
+                BanterOutput {
+                    speak: true,
+                    mood: PersonaMood::Nervous,
+                    text: single_char.to_string(),
+                }
+            );
+        }
+
+        // 1c. Legitimate reply containing "切" passes through verbatim without filtering
+        let with_qie = r#"{"choices":[{"message":{"content":"{\"speak\":true,\"mood\":\"Mocking\",\"text\":\"切，这也能胡？\"}"}}]}"#.as_bytes();
+        assert_eq!(
+            parse_chat_completion_response(with_qie)
+                .expect("valid text containing 切 must pass untouched"),
+            BanterOutput {
+                speak: true,
+                mood: PersonaMood::Mocking,
+                text: "切，这也能胡？".to_string(),
             }
         );
 
@@ -850,8 +890,8 @@ mod tests {
             }
         );
 
-        // 4. speak: true with > 40 Unicode scalar chars is safely clamped to 40 chars
-        let runaway_text = "一二三四五六七八九十".repeat(5); // 50 chars
+        // 4. speak: true with > 20 Unicode scalar chars is safely clamped to 20 chars
+        let runaway_text = "一二三四五六七八九十".repeat(3); // 30 chars
         let runaway_json = serde_json::json!({
             "choices": [{
                 "message": {
@@ -868,8 +908,8 @@ mod tests {
             .expect("runaway banter text should be safely clamped");
         assert!(clamped.speak);
         assert_eq!(clamped.mood, PersonaMood::Tilted);
-        assert_eq!(clamped.text.chars().count(), 40);
-        assert_eq!(clamped.text, "一二三四五六七八九十".repeat(4));
+        assert_eq!(clamped.text.chars().count(), 20);
+        assert_eq!(clamped.text, "一二三四五六七八九十".repeat(2));
 
         // 5. <think> tags leaked in content or text are still rejected
         let think_tag = r#"{"choices":[{"message":{"content":"<think>hmm</think>{\"speak\":true,\"mood\":\"Smug\",\"text\":\"你好\"}"}}]}"#.as_bytes();

@@ -417,6 +417,10 @@ async fn fake_llama_server_end_to_end_json_schema_banter_timeout_and_recovery() 
     assert!(!reqs.is_empty());
     assert_eq!(reqs[0]["model"], "Qwen3.5-9B-Q5_K_M.gguf");
     assert_eq!(reqs[0]["max_tokens"], 512);
+    assert!((reqs[0]["temperature"].as_f64().unwrap() - 0.9).abs() < 1e-4);
+    assert!((reqs[0]["top_p"].as_f64().unwrap() - 0.9).abs() < 1e-4);
+    assert!((reqs[0]["presence_penalty"].as_f64().unwrap() - 0.4).abs() < 1e-4);
+    assert!((reqs[0]["repeat_penalty"].as_f64().unwrap() - 1.1).abs() < 1e-4);
     assert_eq!(reqs[0]["chat_template_kwargs"]["enable_thinking"], true);
     assert_eq!(reqs[0]["response_format"]["type"], "json_schema");
     assert_eq!(reqs[0]["response_format"]["json_schema"]["strict"], true);
@@ -427,6 +431,10 @@ async fn fake_llama_server_end_to_end_json_schema_banter_timeout_and_recovery() 
     assert_eq!(
         reqs[0]["response_format"]["json_schema"]["schema"]["properties"]["text"]["minLength"],
         0
+    );
+    assert_eq!(
+        reqs[0]["response_format"]["json_schema"]["schema"]["properties"]["text"]["maxLength"],
+        24
     );
 
     // 2. East wins Hand 1 by Tsumo -> HandSettled triggers non-blocking banter with all 4 revealed hands!
@@ -562,8 +570,9 @@ async fn fake_llama_server_end_to_end_json_schema_banter_timeout_and_recovery() 
         }
     }
 
-    // 5. Verify silent mood (speak: false + empty text + reasoning_content), >40-char safety clamp,
-    // relaxed default timeout (20s), Slow timeout error, and Http500 directly through OpenAiLlmClient.
+    // 5. Verify silent mood (speak: false + empty text + reasoning_content), 1-char interjections,
+    // verbatim pass-through of legitimate "切", >20-char safety clamp, relaxed default timeout (20s),
+    // Slow timeout error, and Http500 directly through OpenAiLlmClient.
     assert_eq!(
         mahjong_server::llm::DEFAULT_REQUEST_TIMEOUT,
         Duration::from_secs(20)
@@ -576,7 +585,7 @@ async fn fake_llama_server_end_to_end_json_schema_banter_timeout_and_recovery() 
         speak: false,
         mood: "Plotting",
         text: "",
-        reasoning_content: Some("先憋着不开口，暗中切到阴险表情"),
+        reasoning_content: Some("先憋着不开口，暗中换到阴险表情"),
     });
     let silent = http_client
         .generate_banter(mahjong_server::BanterGenerationRequest::new("sys", "usr"))
@@ -591,19 +600,60 @@ async fn fake_llama_server_end_to_end_json_schema_banter_timeout_and_recovery() 
         }
     );
 
+    for single_char in ["哇", "嘶"] {
+        fake.set_mode(FakeCompletionMode::Ok {
+            speak: true,
+            mood: "Nervous",
+            text: single_char,
+            reasoning_content: Some("脱口一个语气词"),
+        });
+        let single_out = http_client
+            .generate_banter(mahjong_server::BanterGenerationRequest::new("sys", "usr"))
+            .await
+            .expect("1-char speak: true response must pass through cleanly");
+        assert_eq!(
+            single_out,
+            mahjong_server::BanterOutput {
+                speak: true,
+                mood: PersonaMood::Nervous,
+                text: single_char.to_string(),
+            }
+        );
+    }
+
+    fake.set_mode(FakeCompletionMode::Ok {
+        speak: true,
+        mood: "Mocking",
+        text: "切，这也能胡？",
+        reasoning_content: Some("顺口带一个切字调侃"),
+    });
+    let with_qie = http_client
+        .generate_banter(mahjong_server::BanterGenerationRequest::new("sys", "usr"))
+        .await
+        .expect("valid response containing 切 must pass untouched");
+    assert_eq!(
+        with_qie,
+        mahjong_server::BanterOutput {
+            speak: true,
+            mood: PersonaMood::Mocking,
+            text: "切，这也能胡？".to_string(),
+        }
+    );
+
     fake.set_mode(FakeCompletionMode::Ok {
         speak: true,
         mood: "Tilted",
-        text: "一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二三四五六七八",
+        text: "一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十",
         reasoning_content: Some("情绪失控输出超长文本"),
     });
     let clamped = http_client
         .generate_banter(mahjong_server::BanterGenerationRequest::new("sys", "usr"))
         .await
-        .expect("runaway >40-char text must be safely clamped");
+        .expect("runaway >20-char text must be safely clamped");
     assert!(clamped.speak);
     assert_eq!(clamped.mood, PersonaMood::Tilted);
-    assert_eq!(clamped.text.chars().count(), 40);
+    assert_eq!(clamped.text.chars().count(), 20);
+    assert_eq!(clamped.text, "一二三四五六七八九十一二三四五六七八九十");
 
     fake.set_mode(FakeCompletionMode::Http500);
     let err_500 = http_client

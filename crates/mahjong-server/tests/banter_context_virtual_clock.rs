@@ -207,13 +207,20 @@ async fn six_block_context_persists_across_hands_with_chronicle_river_trajectory
 
     // System prompt contract assertions.
     assert!(r2_req.system_prompt.contains("大川"));
-    assert!(r2_req.system_prompt.contains("2 到 18 字"));
-    assert!(r2_req.system_prompt.contains("4 到 14 字"));
+    assert!(r2_req.system_prompt.contains("1 到 8 字"));
+    assert!(r2_req.system_prompt.contains("单字感叹"));
+    assert!(r2_req.system_prompt.contains("12 字"));
+    assert!(r2_req.system_prompt.contains("10 到 14 字"));
+    assert!(r2_req.system_prompt.contains("情绪和直觉反应"));
+    assert!(r2_req.system_prompt.contains("换着花样来"));
     assert!(r2_req.system_prompt.contains("speak: false"));
     assert!(r2_req.system_prompt.contains("不要在句首硬加对方姓名"));
     assert!(r2_req.system_prompt.contains("15% 到 25%"));
+    assert!(!r2_req.system_prompt.contains("2 到 18 字"));
+    assert!(!r2_req.system_prompt.contains("4 到 14 字"));
     assert!(!r2_req.system_prompt.contains("10 到 26 字"));
     assert!(!r2_req.system_prompt.contains("发牌员"));
+    assert!(!r2_req.system_prompt.contains('切'));
 
     let up = &r2_req.user_prompt;
     // Block 1: Match chronicle persisted from Hand 1.
@@ -573,18 +580,52 @@ async fn chronicle_and_table_transcript_reset_cleanly_on_disband_and_new_match()
 
 #[test]
 fn all_five_humanized_personas_have_distinct_rich_bios_and_new_prompt_contract() {
+    let persona_interjections: [(PersonaId, &[&str]); 5] = [
+        (PersonaId::QuickHothead, &["诶哟", "啧", "稳咯", "搞啥子"]),
+        (PersonaId::TeaSarcasm, &["哟", "哎呀", "嗯哼", "呀"]),
+        (
+            PersonaId::StubbornBlamer,
+            &["嚯", "得", "嗨", "好家伙", "呗"],
+        ),
+        (
+            PersonaId::ChaosInstigator,
+            &["哇", "诶？", "不是吧", "笑死"],
+        ),
+        (
+            PersonaId::TiltedMaster,
+            &["啧", "嘶", "哎呀", "嗯…", "好家伙"],
+        ),
+    ];
     let mut prompts = HashSet::new();
-    for pid in PersonaId::ALL {
+    for (pid, expected_cues) in persona_interjections {
         let prompt = build_system_prompt(pid);
         assert!(
             prompt.contains(pid.display_name()),
             "missing persona name {}",
             pid.display_name()
         );
-        assert!(prompt.contains("2 到 18 字"));
-        assert!(prompt.contains("4 到 14 字"));
+        for cue in expected_cues {
+            assert!(
+                prompt.contains(cue),
+                "missing persona {pid:?} colloquial cue {cue}"
+            );
+        }
+        assert!(prompt.contains("1 到 8 字"));
+        assert!(prompt.contains("单字感叹"));
+        assert!(prompt.contains("12 字"));
+        assert!(prompt.contains("10 到 14 字"));
+        assert!(prompt.contains("情绪和直觉反应"));
+        assert!(prompt.contains("换着花样来"));
+        assert!(!prompt.contains("2 到 18 字"));
+        assert!(!prompt.contains("4 到 14 字"));
         assert!(!prompt.contains("10 到 26 字"));
         assert!(!prompt.contains("发牌员"));
+        assert!(!prompt.contains("禁用词"));
+        assert!(!prompt.contains("严禁使用"));
+        assert!(
+            !prompt.contains('切'),
+            "system prompt for {pid:?} must not contain unintended '切':\n{prompt}"
+        );
         assert!(prompt.contains("speak: false"));
         assert!(prompt.contains("不要在句首硬加对方姓名"));
         assert!(prompt.contains("15% 到 25%"));
