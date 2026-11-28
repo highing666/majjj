@@ -265,12 +265,6 @@ impl MatchChronicle {
         });
     }
 
-    /// Number of settled hands recorded so far in this match.
-    #[must_use]
-    pub fn settled_count(&self) -> usize {
-        self.settled_hands.len()
-    }
-
     /// Formats Block 1 (`本场对局战况编年史`) strictly from `speaker`'s perspective.
     #[must_use]
     pub fn format_block(&self, view: &PlayerView, seats: &[SeatInfo; 4], speaker: Seat) -> String {
@@ -574,12 +568,6 @@ pub struct SeatHandTrajectory {
 }
 
 impl SeatHandTrajectory {
-    /// Returns the opening hand snapshot captured at `HandStarted`, if any.
-    #[must_use]
-    pub fn opening(&self) -> Option<&OpeningHandSnapshot> {
-        self.opening.as_ref()
-    }
-
     /// Returns the latest recorded [`HandFacts`] from this seat's own hand step, if any.
     #[must_use]
     pub fn last_facts(&self) -> Option<&HandFacts> {
@@ -769,6 +757,7 @@ impl TableTranscript {
     }
 
     /// Returns the retained entries (oldest first, newest last).
+    #[cfg(test)]
     #[must_use]
     pub fn entries(&self) -> &VecDeque<TranscriptEntry> {
         &self.entries
@@ -878,25 +867,8 @@ impl MatchBanterContext {
         }
     }
 
-    /// Read-only accessor for the match chronicle (Block 1).
-    #[must_use]
-    pub fn chronicle(&self) -> &MatchChronicle {
-        &self.chronicle
-    }
-
-    /// Read-only accessor for the cross-hand public transcript (Block 4).
-    #[must_use]
-    pub fn transcript(&self) -> &TableTranscript {
-        &self.transcript
-    }
-
-    /// Read-only accessor for a single seat's current-hand trajectory (Block 3).
-    #[must_use]
-    pub fn seat_trajectory(&self, seat: Seat) -> &SeatHandTrajectory {
-        &self.seat_trajectories[seat.index()]
-    }
-
     /// Initializes or resets a single seat's per-hand trajectory with its opening [`HandFacts`].
+    #[cfg(test)]
     pub fn reset_seat_trajectory(&mut self, seat: Seat, initial_facts: HandFacts) {
         self.seat_trajectories[seat.index()].reset_for_hand(initial_facts);
     }

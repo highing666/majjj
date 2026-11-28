@@ -18,7 +18,7 @@ Judgement-call review standards live in `CODING_STANDARDS.md` (consult during co
 
 ### Environment & sandbox
 
-Read `docs/agents/environment.md` before running standalone `cargo`, `git` writes, `python3`, `swift`, worktree `npm`, or `BENDER` SSH commands (covers macOS sandbox caveats, `grep`/`node` shell search, and Windows PowerShell quoting).
+Read `docs/agents/environment.md` before running standalone `cargo`, `git` writes, `python3`, or worktree `npm` commands (macOS sandbox caveats and `grep`/`node` shell search). Read `docs/agents/bender-and-assets.md` when touching `BENDER` SSH/PowerShell/CUDA, macOS `.app` LaunchServices, or local `swift`/audio asset tools.
 
 ### Architecture spec
 

@@ -48,7 +48,15 @@ scan_targets=(
 )
 shopt -u nullglob
 
-if grep -rnE "$forbidden_zh|$forbidden_rob|$forbidden_en" "${scan_targets[@]}"; then
+# Exempt frozen reference_text= literals in generate_voice_packs.py because they are verbatim
+# transcripts of already-exported voice-cloning reference WAV clips.
+matches="$(
+  grep -rnE "$forbidden_zh|$forbidden_rob|$forbidden_en" "${scan_targets[@]}" \
+    | grep -vE '^scripts/windows-tts/generate_voice_packs\.py:[0-9]+:[[:space:]]*reference_text=' \
+    || true
+)"
+if [ -n "$matches" ]; then
+  printf '%s\n' "$matches"
   echo "ERROR: forbidden GLOSSARY.md synonym found under scanned source/script/doc targets" >&2
   exit 1
 fi
