@@ -55,11 +55,16 @@
     position: fixed;
     inset: 0;
     z-index: 80;
+    min-height: 100dvh;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    padding: 24px;
+    padding: max(24px, env(safe-area-inset-top))
+      max(24px, env(safe-area-inset-right))
+      max(24px, calc(env(safe-area-inset-bottom) + 12px))
+      max(24px, env(safe-area-inset-left));
+    overflow-y: auto;
     background: rgba(9, 20, 24, 0.94);
     backdrop-filter: blur(10px);
     -webkit-backdrop-filter: blur(10px);
@@ -127,7 +132,7 @@
   .bypass-btn {
     position: absolute;
     right: max(16px, env(safe-area-inset-right));
-    bottom: max(28px, env(safe-area-inset-bottom));
+    bottom: max(28px, calc(env(safe-area-inset-bottom) + 12px));
     padding: 7px 14px;
     border-radius: 999px;
     border: 1px solid rgba(212, 168, 87, 0.45);

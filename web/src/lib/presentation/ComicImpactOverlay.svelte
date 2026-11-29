@@ -240,28 +240,28 @@
   }
 
   .slot-top {
-    top: 14px;
-    left: 16px;
+    top: max(14px, env(safe-area-inset-top));
+    left: max(16px, env(safe-area-inset-left));
   }
 
   .slot-right {
-    top: 14px;
-    right: 16px;
+    top: max(14px, env(safe-area-inset-top));
+    right: max(16px, env(safe-area-inset-right));
   }
 
   .slot-left {
     bottom: 20%;
-    left: 16px;
+    left: max(16px, env(safe-area-inset-left));
   }
 
   .slot-bottom {
     bottom: 20%;
-    right: 16px;
+    right: max(16px, env(safe-area-inset-right));
   }
 
   .skip-hint {
     position: absolute;
-    bottom: 14px;
+    bottom: max(14px, calc(env(safe-area-inset-bottom) + 10px));
     left: 50%;
     transform: translateX(-50%);
     padding: 4px 12px;

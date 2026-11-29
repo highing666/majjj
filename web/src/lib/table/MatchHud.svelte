@@ -2,7 +2,10 @@
   import type { Snippet } from "svelte";
   import type { ActiveBanterVoiceState } from "../audio/audioTypes";
   import { matchModeLabel } from "../lobby/lobbyConfig";
-  import type { ViewportDisplayState } from "../platform/viewportDisplay";
+  import {
+    resolveFullscreenControl,
+    type ViewportDisplayState,
+  } from "../platform/viewportDisplay";
   import type { ActiveBanterMap } from "../presentation/presentationQueue";
   import type { PlayerAction } from "../protocol/generated/PlayerAction";
   import type { PlayerView } from "../protocol/generated/PlayerView";
@@ -85,6 +88,8 @@
     floatingBanners,
   }: Props = $props();
 
+  const fullscreenControl = $derived(resolveFullscreenControl(viewportState));
+
   const turnBarStyle = $derived.by(() => {
     if (!tableLayout) {
       return "";
@@ -95,6 +100,34 @@
     const leftPct = (centerX / width) * 100;
     const bottomPct = (bottomPx / height) * 100;
     return `left: ${leftPct.toFixed(3)}%; bottom: ${bottomPct.toFixed(3)}%; max-width: min(calc(100% - 16px), ${turnBarRect.width}px);`;
+  });
+
+  const topLeftStyle = $derived.by(() => {
+    if (!tableLayout) {
+      return "";
+    }
+    return `left: ${tableLayout.topLeftSafeRect.x}px; top: ${tableLayout.topLeftSafeRect.y}px;`;
+  });
+
+  const topRightStyle = $derived.by(() => {
+    if (!tableLayout) {
+      return "";
+    }
+    const rightOffset = Math.max(
+      0,
+      tableLayout.width -
+        (tableLayout.topRightSafeRect.x + tableLayout.topRightSafeRect.width),
+    );
+    return `right: ${rightOffset}px; top: ${tableLayout.topRightSafeRect.y}px;`;
+  });
+
+  const floatingTopStyle = $derived.by(() => {
+    if (!tableLayout) {
+      return "";
+    }
+    const { top, centerX, maxWidth } = tableLayout.floatingTopBanner;
+    const leftPct = (centerX / tableLayout.width) * 100;
+    return `top: ${top}px; left: ${leftPct.toFixed(3)}%; max-width: ${maxWidth}px;`;
   });
 </script>
 
@@ -116,7 +149,7 @@
   {reducedEffects}
 />
 
-<div class="glass-top-left">
+<div class="glass-top-left" style={topLeftStyle}>
   <span class="glass-pill">
     {matchModeLabel(presentedSnapshot.config.mode)}
     {#if !viewportState.isShortLandscape}
@@ -125,7 +158,7 @@
   </span>
 </div>
 
-<div class="glass-top-right">
+<div class="glass-top-right" style={topRightStyle}>
   {#if showRemoteAccess && onOpenRemoteAccess}
     <button
       class="glass-btn"
@@ -140,14 +173,29 @@
       {remoteToolbarLabel}
     </button>
   {/if}
-  <button
-    class="glass-btn"
-    type="button"
-    aria-pressed={viewportState.isFullscreen}
-    onclick={onToggleFullscreen}
-  >
-    {viewportState.isFullscreen ? "退出全屏" : "全屏 F"}
-  </button>
+  {#if fullscreenControl.visible}
+    {#if fullscreenControl.kind === "open_guide"}
+      <button
+        class="glass-btn"
+        class:glass-btn-active={viewportState.fullscreenGuideOpen}
+        type="button"
+        aria-haspopup="dialog"
+        aria-expanded={viewportState.fullscreenGuideOpen}
+        onclick={onToggleFullscreen}
+      >
+        {fullscreenControl.label}
+      </button>
+    {:else}
+      <button
+        class="glass-btn"
+        type="button"
+        aria-pressed={viewportState.isFullscreen}
+        onclick={onToggleFullscreen}
+      >
+        {fullscreenControl.label}
+      </button>
+    {/if}
+  {/if}
   <button
     class="glass-btn"
     class:glass-btn-active={currentPace === "Fast"}
@@ -177,7 +225,7 @@
   </button>
 </div>
 
-<div class="match-floating-top">
+<div class="match-floating-top" style={floatingTopStyle}>
   {@render floatingBanners?.()}
   <SeatControlBar
     snapshot={seatSnapshot}
@@ -229,8 +277,8 @@
 <style>
   .glass-top-left {
     position: absolute;
-    left: max(12px, env(safe-area-inset-left));
-    top: max(8px, env(safe-area-inset-top));
+    left: max(12px, env(safe-area-inset-left), env(safe-area-inset-right));
+    top: calc(env(safe-area-inset-top) + 7px);
     z-index: 18;
     pointer-events: none;
   }
@@ -253,8 +301,8 @@
 
   .glass-top-right {
     position: absolute;
-    right: max(12px, env(safe-area-inset-right));
-    top: max(8px, env(safe-area-inset-top));
+    right: max(12px, env(safe-area-inset-left), env(safe-area-inset-right));
+    top: calc(env(safe-area-inset-top) + 7px);
     z-index: 18;
     display: flex;
     align-items: center;
@@ -305,7 +353,7 @@
 
   .match-floating-top {
     position: absolute;
-    top: max(8px, env(safe-area-inset-top));
+    top: calc(env(safe-area-inset-top) + 7px);
     left: 50%;
     transform: translateX(-50%);
     z-index: 24;
@@ -313,7 +361,13 @@
     flex-direction: column;
     align-items: center;
     gap: 6px;
-    max-width: min(520px, calc(100% - 420px));
+    max-width: min(
+      520px,
+      calc(
+        100% - max(12px, env(safe-area-inset-left), env(safe-area-inset-right)) *
+          2 - 400px
+      )
+    );
     pointer-events: none;
   }
 
@@ -422,15 +476,23 @@
 
   @media (max-width: 720px) {
     .match-floating-top {
-      top: max(36px, calc(env(safe-area-inset-top) + 30px));
-      max-width: calc(100% - 24px);
+      top: calc(env(safe-area-inset-top) + 39px);
+      max-width: calc(
+        100% - max(12px, env(safe-area-inset-left), env(safe-area-inset-right)) *
+          2
+      );
     }
   }
 
   @media (max-height: 460px) {
-    .glass-top-left,
+    .glass-top-left {
+      left: max(6px, env(safe-area-inset-left), env(safe-area-inset-right));
+      top: calc(env(safe-area-inset-top) + 5px);
+    }
+
     .glass-top-right {
-      top: max(6px, env(safe-area-inset-top));
+      right: max(6px, env(safe-area-inset-left), env(safe-area-inset-right));
+      top: calc(env(safe-area-inset-top) + 5px);
     }
 
     .glass-pill,

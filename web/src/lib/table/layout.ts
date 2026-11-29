@@ -1,6 +1,8 @@
 import {
   NARROW_PORTRAIT_MAX_WIDTH,
+  normalizeSafeAreaInsets,
   SHORT_LANDSCAPE_MAX_HEIGHT,
+  type SafeAreaInsets,
 } from "../platform/viewportDisplay";
 import type { RelativeSlot } from "./viewModel";
 
@@ -58,6 +60,12 @@ export interface CenterSealEdgeBar {
   activeRect: Rect;
 }
 
+export interface FloatingTopBannerLayout {
+  top: number;
+  centerX: number;
+  maxWidth: number;
+}
+
 export interface SeatBadgeLayout {
   compact: boolean;
   padX: number;
@@ -81,6 +89,7 @@ export interface SeatBadgeLayout {
 
 export const MELD_TILE_GAP = 1;
 export const MELD_GROUP_GAP = 8;
+export const BOTTOM_SAFE_TOUCH_BUFFER_PX = 10;
 const OPP_HAND_GAP = 1;
 const TILE_ASPECT = 1.35;
 
@@ -157,6 +166,7 @@ export interface TableLayoutOptions {
   bottomMeldGroupCount?: number;
   viewerClosedCount?: number;
   viewerHasDrawn?: boolean;
+  safeArea?: Partial<SafeAreaInsets>;
 }
 
 export interface TableLayout {
@@ -166,6 +176,9 @@ export interface TableLayout {
   cy: number;
   margin: number;
   topMargin: number;
+  bottomPad: number;
+  safeArea: SafeAreaInsets;
+  safeContentRect: Rect;
   isWide: boolean;
   isShortLandscape: boolean;
   leftWing: Rect;
@@ -173,6 +186,7 @@ export interface TableLayout {
   rightWing: Rect;
   topLeftSafeRect: Rect;
   topRightSafeRect: Rect;
+  floatingTopBanner: FloatingTopBannerLayout;
   turnBarRect: Rect;
   handTileW: number;
   handTileH: number;
@@ -439,16 +453,46 @@ function buildRiverLayoutBoxes(params: RiverLayoutBoxesParams): {
   };
 }
 
+interface ResolvedSafeAreaMetrics {
+  safeArea: SafeAreaInsets;
+  safeSide: number;
+  bottomSafeInset: number;
+  safeContentRect: Rect;
+}
+
+function resolveSafeAreaMetrics(
+  width: number,
+  height: number,
+  rawSafeArea?: Partial<SafeAreaInsets>,
+): ResolvedSafeAreaMetrics {
+  const safeArea = normalizeSafeAreaInsets(rawSafeArea);
+  const safeSide = Math.max(safeArea.left, safeArea.right);
+  const bottomSafeInset =
+    safeArea.bottom > 0 ? safeArea.bottom + BOTTOM_SAFE_TOUCH_BUFFER_PX : 0;
+  return {
+    safeArea,
+    safeSide,
+    bottomSafeInset,
+    safeContentRect: {
+      x: safeSide,
+      y: safeArea.top,
+      width: Math.max(0, width - safeSide * 2),
+      height: Math.max(0, height - safeArea.top - bottomSafeInset),
+    },
+  };
+}
+
 function computeTopSafeZones(
   width: number,
   margin: number,
   isShortLandscape: boolean,
+  safeTop = 0,
 ): {
   topLeftSafeRect: Rect;
   topRightSafeRect: Rect;
   safeBottom: number;
 } {
-  const safeY = isShortLandscape ? 5 : 7;
+  const safeY = safeTop + (isShortLandscape ? 5 : 7);
   const safeH = isShortLandscape ? 20 : 26;
   const leftW = clamp(Math.round(width * 0.16), 96, 176);
   const rightW = clamp(Math.round(width * 0.26), 144, 256);
@@ -464,6 +508,32 @@ function computeTopSafeZones(
   };
 }
 
+function computeFloatingTopBanner(
+  isWide: boolean,
+  cx: number,
+  topLeftSafeRect: Rect,
+  topRightSafeRect: Rect,
+  safeContentRect: Rect,
+): FloatingTopBannerLayout {
+  const leftClear = topLeftSafeRect.x + topLeftSafeRect.width + 8;
+  const rightClear = topRightSafeRect.x - 8;
+  const centeredAvailW = Math.floor(
+    Math.min(cx - leftClear, rightClear - cx) * 2,
+  );
+  if (isWide && centeredAvailW >= 180) {
+    return {
+      top: topLeftSafeRect.y,
+      centerX: cx,
+      maxWidth: Math.min(520, centeredAvailW, safeContentRect.width),
+    };
+  }
+  return {
+    top: topLeftSafeRect.y + topLeftSafeRect.height + 6,
+    centerX: cx,
+    maxWidth: Math.max(180, Math.min(520, safeContentRect.width - 16)),
+  };
+}
+
 function computeLandscapeTheaterLayout(
   width: number,
   height: number,
@@ -471,20 +541,28 @@ function computeLandscapeTheaterLayout(
 ): TableLayout {
   const profile = LANDSCAPE_LAYOUT_PROFILE;
   const isShortLandscape = height <= SHORT_LANDSCAPE_MAX_HEIGHT;
-  const margin = isShortLandscape ? 6 : width >= 1024 ? 12 : 8;
+  const { safeArea, safeSide, bottomSafeInset, safeContentRect } =
+    resolveSafeAreaMetrics(width, height, options.safeArea);
+  const baseMargin = isShortLandscape ? 6 : width >= 1024 ? 12 : 8;
+  const margin = Math.max(baseMargin, safeSide);
   const colGap = isShortLandscape ? 5 : 8;
-  const bottomPad = isShortLandscape ? 4 : 10;
+  const baseBottomPad = isShortLandscape ? 4 : 10;
+  const bottomPad = bottomSafeInset > 0 ? bottomSafeInset : baseBottomPad;
 
   const { topLeftSafeRect, topRightSafeRect, safeBottom } = computeTopSafeZones(
     width,
     margin,
     isShortLandscape,
+    safeArea.top,
   );
   const wingTop = safeBottom + (isShortLandscape ? 3 : 6);
   const theaterH = height - wingTop - bottomPad;
+  const isTightVertical = isShortLandscape && theaterH < 280;
 
-  const wingW =
-    width >= 1024
+  const hasSafeHorizontalCompact = isShortLandscape && safeSide > 0;
+  const wingW = hasSafeHorizontalCompact
+    ? clamp(Math.round((width - margin * 2) * 0.125), 92, 96)
+    : width >= 1024
       ? clamp(
           Math.round(width * profile.wingRatioDesktop),
           profile.wingMinDesktop,
@@ -514,9 +592,11 @@ function computeLandscapeTheaterLayout(
 
   // Compact bottom-left 自家 badge & reclaimed bottom corridor extending up to rightWing
   const viewerCardH = isShortLandscape ? 22 : 32;
-  const bottomBadgeW = isShortLandscape
-    ? clamp(Math.round(wingW * 0.94), 90, 112)
-    : clamp(Math.round(wingW * 0.78), 126, 156);
+  const bottomBadgeW = hasSafeHorizontalCompact
+    ? clamp(Math.round(wingW * 0.88), 82, 86)
+    : isShortLandscape
+      ? clamp(Math.round(wingW * 0.94), 90, 112)
+      : clamp(Math.round(wingW * 0.78), 126, 156);
   const bottomBadge: Rect = {
     x: leftWing.x,
     y: height - bottomPad - viewerCardH,
@@ -633,97 +713,34 @@ function computeLandscapeTheaterLayout(
     }
   }
 
-  const handTileH = Math.round(handTileW * TILE_ASPECT);
-  const bottomHandY = height - bottomPad - handTileH;
-  const meldTileH = Math.round(meldTileW * TILE_ASPECT);
-  const bottomMeldTotalW = calcMeldReserve(meldTileW, meldSepGap);
-  const bottomMeldAnchor: Point = {
-    x: rightWing.x - bottomSideGap,
-    y: height - bottomPad - meldTileH,
-  };
-
-  // Center viewer hand inside reclaimed bottom corridor (yielding right width to bottom melds)
-  const fullHandW = computeViewerHandSpan(
-    effectiveClosed,
-    hasDrawn,
-    handTileW,
-    handGap,
-    drawnGap,
-  );
-  const availableHandRight = bottomCorridorRight - bottomMeldTotalW;
-  const idealX = Math.round(centerCx - fullHandW / 2);
-  const viewerHandX = clamp(
-    idealX,
-    bottomCorridorLeft,
-    Math.max(bottomCorridorLeft, availableHandRight - fullHandW),
-  );
-  const viewerHandRect: Rect = {
-    x: viewerHandX,
-    y: bottomHandY,
-    width: fullHandW,
-    height: handTileH,
-  };
-  const handCenterX = Math.round(viewerHandRect.x + viewerHandRect.width / 2);
-
-  // Turn bar / ActionBar dock follows viewer hand center while clamped strictly inside centerStage
   const turnBarH = isShortLandscape ? 19 : 26;
   const turnBarGap = isShortLandscape ? 4 : 7;
-  const turnBarW = Math.min(
-    centerW - 8,
-    clamp(Math.round(centerW * 0.62), 180, 440),
-  );
-  const turnBarMinX = centerStage.x + 4;
-  const turnBarMaxX = Math.max(
-    turnBarMinX,
-    centerStage.x + centerStage.width - 4 - turnBarW,
-  );
-  const turnBarRect: Rect = {
-    x: clamp(Math.round(handCenterX - turnBarW / 2), turnBarMinX, turnBarMaxX),
-    y: bottomHandY - turnBarGap - turnBarH,
-    width: turnBarW,
-    height: turnBarH,
-  };
-
-  // Top theater band: 对门 inline badge + concealed hand + persona pocket
-  const oppGap = OPP_HAND_GAP;
-  const oppHandTileW = clamp(
-    Math.round(handTileW * 0.36),
-    12,
-    isShortLandscape ? 16 : 24,
-  );
-  const oppHandTileH = Math.round(oppHandTileW * TILE_ASPECT);
-  const topOppW = 14 * oppHandTileW + 13 * oppGap;
-  const topBandH = Math.max(oppHandTileH, isShortLandscape ? 20 : 28);
-  const topBandGap = centerW >= 460 ? 8 : 4;
-  const availTopFlank = Math.max(40, centerW - topOppW - topBandGap * 2);
-  const topBadgeW = clamp(Math.round(availTopFlank * 0.52), 64, 160);
-  const topPocketW = clamp(availTopFlank - topBadgeW, 44, 152);
-  const topGroupW = topBadgeW + topBandGap + topOppW + topBandGap + topPocketW;
-  const topGroupX = Math.round(centerCx - topGroupW / 2);
-
-  const topBadge: Rect = {
-    x: topGroupX,
-    y: wingTop + Math.round((topBandH - (isShortLandscape ? 19 : 26)) / 2),
-    width: topBadgeW,
-    height: isShortLandscape ? 19 : 26,
-  };
-  const topOppRect: Rect = {
-    x: topBadge.x + topBadge.width + topBandGap,
-    y: wingTop + Math.round((topBandH - oppHandTileH) / 2),
-    width: topOppW,
-    height: oppHandTileH,
-  };
-  const topPocket: Rect = {
-    x: topOppRect.x + topOppRect.width + topBandGap,
-    y: topBadge.y,
-    width: topPocketW,
-    height: topBadge.height,
-  };
+  const topBadgeH = isTightVertical ? 17 : isShortLandscape ? 19 : 26;
+  const topBandMinH = isTightVertical ? 17 : isShortLandscape ? 20 : 28;
+  const topMeldGap = isTightVertical ? 2 : isShortLandscape ? 3 : 7;
+  const topMeldPad = isTightVertical ? 2 : isShortLandscape ? 3 : 6;
+  const playBottomGap = isTightVertical ? 2 : isShortLandscape ? 3 : 7;
+  const sealH = isShortLandscape ? 20 : 28;
+  const sealGap = isTightVertical ? 2 : isShortLandscape ? 3 : 6;
+  const riverGap = isShortLandscape ? 1 : 2;
+  const troughPadX = isShortLandscape ? 3 : 5;
+  const troughPadY = isTightVertical ? 1 : isShortLandscape ? 2 : 4;
+  const sideMeldGap = isTightVertical ? 3 : isShortLandscape ? 4 : 6;
+  const perLineV = isShortLandscape
+    ? profile.perLineVCompact
+    : profile.perLineVDesktop;
+  const maxLinesV = height >= 640 ? 3 : 2;
+  const perLineH = isShortLandscape
+    ? profile.perLineHCompact
+    : profile.perLineHDesktop;
+  const maxLinesH = isShortLandscape
+    ? profile.maxLinesHCompact
+    : profile.maxLinesHDesktop;
 
   // Wing badges & persona pockets (strictly preserved at top of wings, never occluded)
   const wingBadgeH = isShortLandscape ? 19 : 26;
   const wingPocketH = isShortLandscape ? 20 : 36;
-  const wingInnerGap = isShortLandscape ? 3 : 5;
+  const wingInnerGap = isTightVertical ? 2 : isShortLandscape ? 3 : 5;
 
   const leftBadge: Rect = {
     x: leftWing.x,
@@ -758,18 +775,151 @@ function computeLandscapeTheaterLayout(
       isShortLandscape,
       rightWingWidth: wingW,
     }) + QUICK_EMOTE_DOCK_METRICS.reservePadY;
-  const wingMidTop = leftPocket.y + leftPocket.height + wingInnerGap + 2;
-  const leftMidBottom = bottomBadge.y - wingInnerGap - 2;
+  const wingMidPad = isTightVertical ? 1 : 2;
+  const wingMidTop = leftPocket.y + leftPocket.height + wingInnerGap + wingMidPad;
+  const leftMidBottom = bottomBadge.y - wingInnerGap - wingMidPad;
   const rightMidBottom = height - bottomPad - quickEmoteReserveH - wingInnerGap;
   const wingMidH = Math.max(
-    96,
+    0,
     Math.min(leftMidBottom, rightMidBottom) - wingMidTop,
   );
 
+  // Under tight-vertical budgets (e.g. ultra-short landscape or safeArea.top > 0),
+  // compress opposite concealed band & trough pad first, then proportionally shrink hand/meld tiles if needed
+  const computeOppHandTileW = (hw: number): number =>
+    isTightVertical
+      ? clamp(Math.round(hw * 0.32), 10, 13)
+      : clamp(Math.round(hw * 0.36), 12, isShortLandscape ? 16 : 24);
+
+  if (isTightVertical) {
+    const estOppH = Math.round(computeOppHandTileW(handTileW) * TILE_ASPECT);
+    const estTopBandH = Math.max(estOppH, topBandMinH);
+    const minCenterRiverH = Math.round(12 * TILE_ASPECT);
+    const minPlayH =
+      sealH +
+      sealGap * 2 +
+      troughPadY * 4 +
+      2 * (maxLinesV * minCenterRiverH + (maxLinesV - 1) * riverGap);
+    const fixedCenterVertOverhead =
+      estTopBandH +
+      topMeldGap +
+      topMeldPad +
+      minPlayH +
+      playBottomGap +
+      turnBarH +
+      turnBarGap;
+    const availHandAndMeldH = Math.max(36, theaterH - fixedCenterVertOverhead);
+    const curHandH = Math.round(handTileW * TILE_ASPECT);
+    const curMeldH = Math.round(meldTileW * TILE_ASPECT);
+    if (curHandH + curMeldH > availHandAndMeldH) {
+      const scale = Math.max(0.35, availHandAndMeldH / (curHandH + curMeldH));
+      handTileW = Math.max(16, Math.min(handTileW, Math.floor(handTileW * scale)));
+      meldTileW = Math.max(10, Math.min(meldTileW, Math.floor(meldTileW * scale)));
+      const remainingH =
+        availHandAndMeldH - Math.round(meldTileW * TILE_ASPECT);
+      if (Math.round(handTileW * TILE_ASPECT) > remainingH) {
+        handTileW = Math.max(
+          14,
+          Math.min(handTileW, Math.floor(remainingH / TILE_ASPECT)),
+        );
+      }
+    }
+
+    // Ensure 3-tile side meld below 5-tile side river stays strictly above QuickEmoteBar
+    const minSideRiverH = perLineH * 8 + (perLineH - 1) * riverGap;
+    const maxSideMeldH = wingMidH - troughPadY * 2 - sideMeldGap - minSideRiverH;
+    const maxMeldWByWing = Math.floor((maxSideMeldH - 2 * MELD_TILE_GAP) / 3);
+    if (meldTileW > maxMeldWByWing) {
+      meldTileW = Math.max(8, Math.min(meldTileW, maxMeldWByWing));
+    }
+  }
+
+  const handTileH = Math.round(handTileW * TILE_ASPECT);
+  const bottomHandY = height - bottomPad - handTileH;
+  const meldTileH = Math.round(meldTileW * TILE_ASPECT);
+  const bottomMeldTotalW = calcMeldReserve(meldTileW, meldSepGap);
+  const bottomMeldAnchor: Point = {
+    x: rightWing.x - bottomSideGap,
+    y: height - bottomPad - meldTileH,
+  };
+
+  // Center viewer hand inside reclaimed bottom corridor (yielding right width to bottom melds)
+  const fullHandW = computeViewerHandSpan(
+    effectiveClosed,
+    hasDrawn,
+    handTileW,
+    handGap,
+    drawnGap,
+  );
+  const availableHandRight = bottomCorridorRight - bottomMeldTotalW;
+  const idealX = Math.round(centerCx - fullHandW / 2);
+  const viewerHandX = clamp(
+    idealX,
+    bottomCorridorLeft,
+    Math.max(bottomCorridorLeft, availableHandRight - fullHandW),
+  );
+  const viewerHandRect: Rect = {
+    x: viewerHandX,
+    y: bottomHandY,
+    width: fullHandW,
+    height: handTileH,
+  };
+  const handCenterX = Math.round(viewerHandRect.x + viewerHandRect.width / 2);
+
+  // Turn bar / ActionBar dock follows viewer hand center while clamped strictly inside centerStage
+  const turnBarW = Math.min(
+    centerW - 8,
+    clamp(Math.round(centerW * 0.62), 180, 440),
+  );
+  const turnBarMinX = centerStage.x + 4;
+  const turnBarMaxX = Math.max(
+    turnBarMinX,
+    centerStage.x + centerStage.width - 4 - turnBarW,
+  );
+  const turnBarRect: Rect = {
+    x: clamp(Math.round(handCenterX - turnBarW / 2), turnBarMinX, turnBarMaxX),
+    y: bottomHandY - turnBarGap - turnBarH,
+    width: turnBarW,
+    height: turnBarH,
+  };
+
+  // Top theater band: 对门 inline badge + concealed hand + persona pocket
+  const oppGap = OPP_HAND_GAP;
+  const oppHandTileW = computeOppHandTileW(handTileW);
+  const oppHandTileH = Math.round(oppHandTileW * TILE_ASPECT);
+  const topOppW = 14 * oppHandTileW + 13 * oppGap;
+  const topBandH = Math.max(oppHandTileH, topBandMinH);
+  const topBandGap = centerW >= 460 ? 8 : 4;
+  const availTopFlank = Math.max(40, centerW - topOppW - topBandGap * 2);
+  const topBadgeW = clamp(Math.round(availTopFlank * 0.52), 64, 160);
+  const topPocketW = clamp(availTopFlank - topBadgeW, 44, 152);
+  const topGroupW = topBadgeW + topBandGap + topOppW + topBandGap + topPocketW;
+  const topGroupX = Math.round(centerCx - topGroupW / 2);
+
+  const topBadge: Rect = {
+    x: topGroupX,
+    y: wingTop + Math.round((topBandH - topBadgeH) / 2),
+    width: topBadgeW,
+    height: topBadgeH,
+  };
+  const topOppRect: Rect = {
+    x: topBadge.x + topBadge.width + topBandGap,
+    y: wingTop + Math.round((topBandH - oppHandTileH) / 2),
+    width: topOppW,
+    height: oppHandTileH,
+  };
+  const topPocket: Rect = {
+    x: topOppRect.x + topOppRect.width + topBandGap,
+    y: topBadge.y,
+    width: topPocketW,
+    height: topBadge.height,
+  };
+
   const maxSideTileByH = Math.floor((wingMidH - 13 * oppGap) / 14);
+  const minOppSideTileW = Math.min(10, Math.max(4, maxSideTileByH));
   const oppSideTileW = clamp(
     Math.min(Math.round(oppHandTileW * 0.8), maxSideTileByH),
-    10,
+    minOppSideTileW,
     17,
   );
   const oppSideTileH = Math.round(oppSideTileW * TILE_ASPECT);
@@ -789,16 +939,15 @@ function computeLandscapeTheaterLayout(
   };
 
   // Dedicated top meld strip strictly taller than meldTileH so top melds never touch riverTroughs.top
-  const topMeldY = wingTop + topBandH + (isShortLandscape ? 3 : 7);
-  const topMeldBandH = meldTileH + (isShortLandscape ? 3 : 6);
+  const topMeldY = wingTop + topBandH + topMeldGap;
+  const topMeldBandH = meldTileH + topMeldPad;
 
   // River sizing across centerStage (10/row) and wings (6/col desktop, 5/col compact, 2 cols)
   const playTop = topMeldY + topMeldBandH;
-  const playBottom = turnBarRect.y - (isShortLandscape ? 3 : 7);
+  const playBottom = turnBarRect.y - playBottomGap;
   const playH = Math.max(60, playBottom - playTop);
   const cy = Math.round(playTop + playH / 2);
 
-  const sealH = isShortLandscape ? 20 : 28;
   const sealW = clamp(Math.round(centerW * 0.24), 116, 178);
   const centerSeal: Rect = {
     x: Math.round(centerCx - sealW / 2),
@@ -806,23 +955,6 @@ function computeLandscapeTheaterLayout(
     width: sealW,
     height: sealH,
   };
-
-  const riverGap = isShortLandscape ? 1 : 2;
-  const sealGap = isShortLandscape ? 3 : 6;
-  const troughPadX = isShortLandscape ? 3 : 5;
-  const troughPadY = isShortLandscape ? 2 : 4;
-  const sideMeldGap = isShortLandscape ? 4 : 6;
-
-  const perLineV = isShortLandscape
-    ? profile.perLineVCompact
-    : profile.perLineVDesktop;
-  const maxLinesV = height >= 640 ? 3 : 2;
-  const perLineH = isShortLandscape
-    ? profile.perLineHCompact
-    : profile.perLineHDesktop;
-  const maxLinesH = isShortLandscape
-    ? profile.maxLinesHCompact
-    : profile.maxLinesHDesktop;
 
   const availPerVerticalRiverH = Math.floor(
     (playH - sealH - sealGap * 2 - troughPadY * 4) / 2,
@@ -838,12 +970,12 @@ function computeLandscapeTheaterLayout(
   const availWingRiverW = wingW - oppSideTileH - wingRiverGap;
   // Reserve vertical space in wings so side melds below side river troughs stay above QuickEmoteBar
   const sampleSideMeldH = computeMeldSpan(3, 1, meldTileW);
-  const availSideRiverH = Math.max(
-    perLineH * 14,
+  const sideRiverBudgetH = Math.max(
+    0,
     wingMidH - troughPadY * 2 - sideMeldGap - sampleSideMeldH,
   );
   const maxRiverW_WingV = Math.floor(
-    (availSideRiverH - (perLineH - 1) * riverGap) / perLineH,
+    (sideRiverBudgetH - (perLineH - 1) * riverGap) / perLineH,
   );
   const maxRiverH_WingH = Math.floor(
     (availWingRiverW - troughPadX * 2 - (maxLinesH - 1) * riverGap) / maxLinesH,
@@ -857,7 +989,7 @@ function computeLandscapeTheaterLayout(
   );
   const riverTileW = clamp(
     rawMaxRiverW,
-    Math.min(15, Math.max(12, rawMaxRiverW)),
+    Math.min(15, Math.max(6, rawMaxRiverW)),
     profile.riverTileCap,
   );
   const { riverTileH, rivers, riverTroughs, riverGrid } = buildRiverLayoutBoxes({
@@ -877,6 +1009,14 @@ function computeLandscapeTheaterLayout(
     troughPadY,
   });
 
+  const floatingTopBanner = computeFloatingTopBanner(
+    true,
+    centerCx,
+    topLeftSafeRect,
+    topRightSafeRect,
+    safeContentRect,
+  );
+
   return {
     width,
     height,
@@ -885,6 +1025,9 @@ function computeLandscapeTheaterLayout(
     cy,
     margin,
     topMargin: wingTop,
+    bottomPad,
+    safeArea,
+    safeContentRect,
     isWide: true,
     isShortLandscape,
     leftWing,
@@ -892,6 +1035,7 @@ function computeLandscapeTheaterLayout(
     rightWing,
     topLeftSafeRect,
     topRightSafeRect,
+    floatingTopBanner,
     turnBarRect,
     handTileW,
     handTileH,
@@ -952,12 +1096,15 @@ function computePortraitFallbackLayout(
   height: number,
   options: TableLayoutOptions = {},
 ): TableLayout {
-  const margin = 8;
-  const bottomPad = 10;
+  const { safeArea, safeSide, bottomSafeInset, safeContentRect } =
+    resolveSafeAreaMetrics(width, height, options.safeArea);
+  const margin = Math.max(8, safeSide);
+  const bottomPad = bottomSafeInset > 0 ? bottomSafeInset : 10;
   const { topLeftSafeRect, topRightSafeRect, safeBottom } = computeTopSafeZones(
     width,
     margin,
     false,
+    safeArea.top,
   );
   const topBandY = safeBottom + 6;
   const topBadgeH = 24;
@@ -1175,6 +1322,14 @@ function computePortraitFallbackLayout(
     troughPadY,
   });
 
+  const floatingTopBanner = computeFloatingTopBanner(
+    false,
+    cx,
+    topLeftSafeRect,
+    topRightSafeRect,
+    safeContentRect,
+  );
+
   return {
     width,
     height,
@@ -1182,6 +1337,9 @@ function computePortraitFallbackLayout(
     cy,
     margin,
     topMargin: topBandY,
+    bottomPad,
+    safeArea,
+    safeContentRect,
     isWide: false,
     isShortLandscape: false,
     leftWing,
@@ -1189,6 +1347,7 @@ function computePortraitFallbackLayout(
     rightWing,
     topLeftSafeRect,
     topRightSafeRect,
+    floatingTopBanner,
     turnBarRect,
     handTileW,
     handTileH,

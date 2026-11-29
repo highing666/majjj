@@ -17,7 +17,7 @@ const REMOTE_GATE_HTML: &str = r#"<!doctype html>
 <style>
 :root{color-scheme:light;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
 *{box-sizing:border-box}
-body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;background:#f5efe4;color:#241b14}
+body{margin:0;min-height:100vh;min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:max(20px,env(safe-area-inset-top)) max(20px,env(safe-area-inset-right)) max(20px,env(safe-area-inset-bottom)) max(20px,env(safe-area-inset-left));background:#f5efe4;color:#241b14}
 main{width:100%;max-width:380px;background:#fffaf2;border:1px solid #e3d6c3;border-radius:16px;padding:24px;box-shadow:0 12px 30px rgba(36,27,20,.08)}
 h1{margin:0 0 8px;font-size:20px;line-height:1.3}
 p{margin:0 0 18px;font-size:14px;line-height:1.5;color:#6c5c4c}

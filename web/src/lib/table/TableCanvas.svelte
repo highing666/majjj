@@ -1,5 +1,9 @@
 <script lang="ts">
   import { Application } from "pixi.js";
+  import {
+    ZERO_SAFE_AREA_INSETS,
+    type SafeAreaInsets,
+  } from "../platform/viewportDisplay";
   import type { TableSnapshot } from "../protocol/generated/TableSnapshot";
   import type { Tile } from "../protocol/generated/Tile";
   import type { PendingAddedKong } from "../session/reducer";
@@ -16,6 +20,7 @@
     snapshot: TableSnapshot;
     pendingAddedKong: PendingAddedKong | null;
     inputLocked: boolean;
+    safeArea?: SafeAreaInsets;
     confirmDiscard?: boolean;
     paperGrainEnabled?: boolean;
     reducedEffects?: boolean;
@@ -32,6 +37,7 @@
     snapshot,
     pendingAddedKong,
     inputLocked,
+    safeArea = ZERO_SAFE_AREA_INSETS,
     confirmDiscard = false,
     paperGrainEnabled = true,
     reducedEffects = false,
@@ -63,6 +69,7 @@
   });
 
   let latestRenderParams: TableRenderParams | null = null;
+  let latestSafeArea: SafeAreaInsets = ZERO_SAFE_AREA_INSETS;
 
   function triggerRefresh(): void {
     if (onRefresh) {
@@ -107,7 +114,7 @@
           onLayoutChange?.(layout);
         },
       });
-      nextRenderer.resize(width, height);
+      nextRenderer.resize(width, height, latestSafeArea);
       if (latestRenderParams !== null) {
         nextRenderer.render(latestRenderParams);
       }
@@ -243,7 +250,7 @@
               currentWidth = Math.max(320, size.width);
               currentHeight = Math.max(280, size.height);
               app.renderer.resize(currentWidth, currentHeight);
-              renderer.resize(currentWidth, currentHeight);
+              renderer.resize(currentWidth, currentHeight, latestSafeArea);
             }
           });
           resizeObserver.observe(container);
@@ -288,6 +295,14 @@
       }
       container.replaceChildren();
     };
+  });
+
+  $effect(() => {
+    const nextSafeArea = safeArea;
+    latestSafeArea = nextSafeArea;
+    if (sceneRenderer) {
+      sceneRenderer.setSafeArea(nextSafeArea);
+    }
   });
 
   $effect(() => {
@@ -341,7 +356,11 @@
     align-items: center;
     justify-content: center;
     gap: 10px;
-    padding: 20px;
+    padding: max(20px, env(safe-area-inset-top))
+      max(20px, env(safe-area-inset-right))
+      max(20px, env(safe-area-inset-bottom))
+      max(20px, env(safe-area-inset-left));
+    overflow-y: auto;
     color: #f5eedf;
     text-align: center;
   }
@@ -354,7 +373,10 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 16px;
+    padding: max(16px, env(safe-area-inset-top))
+      max(16px, env(safe-area-inset-right))
+      max(16px, env(safe-area-inset-bottom))
+      max(16px, env(safe-area-inset-left));
     color: #f5eedf;
     font-weight: 600;
     text-align: center;

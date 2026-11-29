@@ -82,6 +82,7 @@
   } from "./lib/table/viewModel";
   import type { WebGLRecoveryState } from "./lib/table/webglRecovery";
   import AudioResumeCapsule from "./lib/ui/AudioResumeCapsule.svelte";
+  import FullscreenGuideModal from "./lib/ui/FullscreenGuideModal.svelte";
   import SettingsModal from "./lib/ui/SettingsModal.svelte";
   import {
     createTtsNoticeController,
@@ -390,6 +391,7 @@
       historyState.open ||
       takeOverTarget !== null ||
       viewportState.showRotateOverlay ||
+      viewportState.fullscreenGuideOpen ||
       shutdownState.phase === "confirming" ||
       shutdownState.phase === "submitting" ||
       shutdownState.phase === "error" ||
@@ -627,6 +629,9 @@
       onTakeOverSeat={isRemote
         ? undefined
         : (seatInfo) => openTakeOverModal(seatInfo, "offline_human")}
+      showPwaHint={viewportState.showLobbyPwaHint}
+      onOpenFullscreenGuide={() => viewportDisplay.openFullscreenGuide()}
+      onDismissPwaHint={() => viewportDisplay.dismissLobbyPwaHint()}
       {remoteAccessState}
       {remoteAccessActions}
     />
@@ -643,6 +648,7 @@
             snapshot={presentedSnapshot}
             pendingAddedKong={presentationState.pendingAddedKong}
             {inputLocked}
+            safeArea={viewportState.safeArea}
             confirmDiscard={devicePrefs.confirm_discard}
             paperGrainEnabled={renderQualityState.paperGrainEnabled}
             reducedEffects={renderQualityState.reducedEffects}
@@ -936,6 +942,13 @@
     onClose={() => (settingsOpen = false)}
   />
 
+  <FullscreenGuideModal
+    open={viewportState.fullscreenGuideOpen}
+    {isRemote}
+    inMatch={isSeatedMatch}
+    onClose={() => viewportDisplay.closeFullscreenGuide()}
+  />
+
   <RemoteAccessModal
     open={remoteAccessModalOpen}
     state={remoteAccessState}
@@ -1170,7 +1183,17 @@
     left: 50%;
     transform: translateX(-50%);
     z-index: 46;
-    max-width: min(460px, calc(100% - 24px));
+    max-width: min(
+      460px,
+      calc(
+        100% -
+          max(
+            24px,
+            max(env(safe-area-inset-left), env(safe-area-inset-right)) * 2 +
+              16px
+          )
+      )
+    );
     pointer-events: none;
   }
 

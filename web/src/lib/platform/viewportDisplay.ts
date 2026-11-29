@@ -1,7 +1,46 @@
 import type { TablePhase } from "../protocol/generated/TablePhase";
+import { createMemoryStorage, type StorageLike } from "../session/storage";
+import {
+  detectCoarseTouch,
+  detectIosPhone,
+  detectStandalone,
+  resolveFullscreenControl,
+  resolveFullscreenEntryMode,
+  type FullscreenControlPresentation,
+  type FullscreenEntryMode,
+  type MatchMediaQuery,
+  type NavigatorLike,
+} from "./deviceCapabilities";
+import {
+  createBrowserSafeAreaProbe,
+  normalizeSafeAreaInsets,
+  safeAreasEqual,
+  ZERO_SAFE_AREA_INSETS,
+  type SafeAreaInsets,
+  type SafeAreaProbeHandle,
+} from "./safeArea";
+
+export {
+  createBrowserSafeAreaProbe,
+  detectCoarseTouch,
+  detectIosPhone,
+  detectStandalone,
+  normalizeSafeAreaInsets,
+  resolveFullscreenControl,
+  resolveFullscreenEntryMode,
+  safeAreasEqual,
+  ZERO_SAFE_AREA_INSETS,
+  type FullscreenControlPresentation,
+  type FullscreenEntryMode,
+  type MatchMediaQuery,
+  type NavigatorLike,
+  type SafeAreaInsets,
+  type SafeAreaProbeHandle,
+};
 
 export const SHORT_LANDSCAPE_MAX_HEIGHT = 460;
 export const NARROW_PORTRAIT_MAX_WIDTH = 600;
+export const LOBBY_PWA_HINT_DISMISSED_KEY = "majjj.ios_pwa_hint_dismissed";
 const FULLSCREEN_ESCAPE_GRACE_MS = 400;
 
 export interface KeyEventTargetLike {
@@ -25,9 +64,18 @@ export interface FullscreenDocumentLike {
   removeEventListener(type: string, listener: (event?: unknown) => void): void;
 }
 
+export interface VisualViewportLike {
+  addEventListener(type: string, listener: (event?: unknown) => void): void;
+  removeEventListener(type: string, listener: (event?: unknown) => void): void;
+}
+
 export interface ViewportWindowLike {
   readonly innerWidth: number;
   readonly innerHeight: number;
+  readonly visualViewport?: VisualViewportLike | null;
+  readonly matchMedia?: MatchMediaQuery;
+  readonly requestAnimationFrame?: (callback: () => void) => number;
+  readonly cancelAnimationFrame?: (handle: number) => void;
   addEventListener(type: string, listener: (event?: unknown) => void): void;
   removeEventListener(type: string, listener: (event?: unknown) => void): void;
 }
@@ -46,11 +94,18 @@ export interface ViewportKeyEventLike {
 export interface ViewportDisplayState {
   width: number;
   height: number;
+  safeArea: SafeAreaInsets;
   isShortLandscape: boolean;
   isNarrowPortrait: boolean;
   phase: TablePhase | null;
   isSeated: boolean;
   hasModalOpen: boolean;
+  isStandalone: boolean;
+  isIosPhone: boolean;
+  fullscreenEntryMode: FullscreenEntryMode;
+  fullscreenGuideOpen: boolean;
+  pwaHintDismissed: boolean;
+  showLobbyPwaHint: boolean;
   nativeFullscreenSupported: boolean;
   nativeFullscreen: boolean;
   viewportImmersive: boolean;
@@ -62,7 +117,13 @@ export interface ViewportDisplayState {
 export interface ViewportDisplayControllerOptions {
   readonly documentTarget?: FullscreenDocumentLike | null;
   readonly windowTarget?: ViewportWindowLike | null;
+  readonly navigatorTarget?: NavigatorLike | null;
+  readonly matchMedia?: MatchMediaQuery | null;
+  readonly storage?: StorageLike | null;
+  readonly readSafeAreaInsets?: () => Partial<SafeAreaInsets> | null;
   readonly now?: () => number;
+  readonly requestAnimationFrame?: ((callback: () => void) => number) | null;
+  readonly cancelAnimationFrame?: ((handle: number) => void) | null;
 }
 
 export interface ViewportDisplayController {
@@ -73,6 +134,9 @@ export interface ViewportDisplayController {
   setViewportSize(width: number, height: number): void;
   toggleFullscreen(): Promise<void>;
   exitFullscreen(): Promise<void>;
+  openFullscreenGuide(): void;
+  closeFullscreenGuide(): void;
+  dismissLobbyPwaHint(): void;
   bypassPortrait(): void;
   handleKeyDown(event: ViewportKeyEventLike): boolean;
   shouldSuppressActionBarEscape(): boolean;
@@ -137,8 +201,121 @@ function hasNativeFullscreenSupport(
   );
 }
 
+function resolveMatchMedia(
+  options: ViewportDisplayControllerOptions,
+  windowTarget: ViewportWindowLike | null,
+): MatchMediaQuery | null {
+  if (options.matchMedia !== undefined) {
+    return options.matchMedia;
+  }
+  if (options.windowTarget !== undefined) {
+    return typeof windowTarget?.matchMedia === "function"
+      ? (q) => windowTarget.matchMedia!(q)
+      : null;
+  }
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    return (q) => window.matchMedia(q);
+  }
+  return null;
+}
+
+function resolveNavigatorTarget(
+  options: ViewportDisplayControllerOptions,
+): NavigatorLike | null {
+  if (options.navigatorTarget !== undefined) {
+    return options.navigatorTarget;
+  }
+  if (options.windowTarget !== undefined || options.documentTarget !== undefined) {
+    return null;
+  }
+  return typeof navigator !== "undefined"
+    ? (navigator as unknown as NavigatorLike)
+    : null;
+}
+
+function resolveAnimationFrameScheduler(
+  options: ViewportDisplayControllerOptions,
+  windowTarget: ViewportWindowLike | null,
+): {
+  requestFrame: ((callback: () => void) => number) | null;
+  cancelFrame: ((handle: number) => void) | null;
+} {
+  let requestFrame: ((callback: () => void) => number) | null = null;
+  if (options.requestAnimationFrame !== undefined) {
+    requestFrame = options.requestAnimationFrame;
+  } else if (options.windowTarget !== undefined || options.documentTarget !== undefined) {
+    requestFrame =
+      typeof windowTarget?.requestAnimationFrame === "function"
+        ? (cb) => windowTarget.requestAnimationFrame!(cb)
+        : null;
+  } else if (
+    typeof window !== "undefined" &&
+    typeof window.requestAnimationFrame === "function"
+  ) {
+    requestFrame = (cb) => window.requestAnimationFrame(cb);
+  }
+
+  let cancelFrame: ((handle: number) => void) | null = null;
+  if (options.cancelAnimationFrame !== undefined) {
+    cancelFrame = options.cancelAnimationFrame;
+  } else if (options.windowTarget !== undefined || options.documentTarget !== undefined) {
+    cancelFrame =
+      typeof windowTarget?.cancelAnimationFrame === "function"
+        ? (handle) => windowTarget.cancelAnimationFrame!(handle)
+        : null;
+  } else if (
+    typeof window !== "undefined" &&
+    typeof window.cancelAnimationFrame === "function"
+  ) {
+    cancelFrame = (handle) => window.cancelAnimationFrame(handle);
+  }
+
+  return { requestFrame, cancelFrame };
+}
+
+function resolveStorage(options: ViewportDisplayControllerOptions): StorageLike {
+  if (options.storage !== undefined) {
+    return options.storage ?? createMemoryStorage();
+  }
+  if (options.windowTarget !== undefined || options.documentTarget !== undefined) {
+    return createMemoryStorage();
+  }
+  if (typeof window !== "undefined") {
+    try {
+      const storage = window.localStorage;
+      if (storage) {
+        return storage;
+      }
+    } catch {
+      // Fall back to in-memory storage when localStorage is blocked.
+    }
+  }
+  return createMemoryStorage();
+}
+
+function safeReadStorage(storage: StorageLike, key: string): string | null {
+  try {
+    return storage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function safeWriteStorage(
+  storage: StorageLike,
+  key: string,
+  value: string,
+): void {
+  try {
+    storage.setItem(key, value);
+  } catch {
+    // Keep in-memory dismissal state authoritative when storage writes fail.
+  }
+}
+
 /**
  * Coordinates fullscreen toggling (native Fullscreen API with `100dvh` viewport fallback),
+ * four-state host fullscreen entry classification, iOS fullscreen guide modal & lobby PWA hint,
  * `F` shortcut routing, short-landscape detection, and the portrait rotate overlay state machine.
  */
 export function createViewportDisplayController(
@@ -152,18 +329,45 @@ export function createViewportDisplayController(
     options.windowTarget === undefined
       ? defaultWindowTarget()
       : options.windowTarget;
+  const matchMedia = resolveMatchMedia(options, windowTarget);
+  const navigatorTarget = resolveNavigatorTarget(options);
+  const { requestFrame, cancelFrame } = resolveAnimationFrameScheduler(
+    options,
+    windowTarget,
+  );
+  const storage = resolveStorage(options);
+  const visualViewportTarget = windowTarget?.visualViewport ?? null;
   const nowFn = options.now ?? defaultNow;
+  const useBrowserProbe =
+    options.readSafeAreaInsets === undefined &&
+    options.documentTarget === undefined &&
+    options.windowTarget === undefined;
+  const browserProbe = useBrowserProbe ? createBrowserSafeAreaProbe() : null;
+  const sampleSafeArea = (): SafeAreaInsets => {
+    if (options.readSafeAreaInsets) {
+      return normalizeSafeAreaInsets(options.readSafeAreaInsets());
+    }
+    if (browserProbe) {
+      return browserProbe.read();
+    }
+    return { ...ZERO_SAFE_AREA_INSETS };
+  };
 
   let width = normalizeDim(windowTarget?.innerWidth, 1280);
   let height = normalizeDim(windowTarget?.innerHeight, 720);
+  let safeArea = sampleSafeArea();
   let phase: TablePhase | null = null;
   let isSeated = false;
   let hasModalOpen = false;
+  let fullscreenGuideOpen = false;
+  let pwaHintDismissed =
+    safeReadStorage(storage, LOBBY_PWA_HINT_DISMISSED_KEY) === "1";
   let nativeFullscreen = Boolean(readNativeFullscreenElement(documentTarget));
   let viewportImmersive = false;
   let portraitBypassed = false;
   let lastEscapeExitAtMs: number | null = null;
   let programmaticNativeExit = false;
+  let pendingSafeAreaRaf: number | null = null;
   let disposed = false;
 
   const listeners = new Set<(state: ViewportDisplayState) => void>();
@@ -171,18 +375,39 @@ export function createViewportDisplayController(
   function buildState(): ViewportDisplayState {
     const isShortLandscape = height <= SHORT_LANDSCAPE_MAX_HEIGHT;
     const isNarrowPortrait = width < height && width < NARROW_PORTRAIT_MAX_WIDTH;
+    const nativeFullscreenSupported = hasNativeFullscreenSupport(documentTarget);
+    const isStandalone = detectStandalone(matchMedia, navigatorTarget);
+    const isIosPhone = detectIosPhone(navigatorTarget);
+    const isCoarseTouch = detectCoarseTouch(matchMedia, navigatorTarget);
+    const fullscreenEntryMode = resolveFullscreenEntryMode(
+      isStandalone,
+      isIosPhone,
+      isCoarseTouch,
+      nativeFullscreenSupported,
+    );
+    const showLobbyPwaHint =
+      fullscreenEntryMode === "ios_guide" &&
+      phase === "Lobby" &&
+      !pwaHintDismissed;
     const isFullscreen = nativeFullscreen || viewportImmersive;
     const showRotateOverlay =
       phase === "InMatch" && isSeated && isNarrowPortrait && !portraitBypassed;
     return {
       width,
       height,
+      safeArea: { ...safeArea },
       isShortLandscape,
       isNarrowPortrait,
       phase,
       isSeated,
       hasModalOpen,
-      nativeFullscreenSupported: hasNativeFullscreenSupport(documentTarget),
+      isStandalone,
+      isIosPhone,
+      fullscreenEntryMode,
+      fullscreenGuideOpen,
+      pwaHintDismissed,
+      showLobbyPwaHint,
+      nativeFullscreenSupported,
       nativeFullscreen,
       viewportImmersive,
       isFullscreen,
@@ -193,15 +418,29 @@ export function createViewportDisplayController(
 
   let current = buildState();
 
+  function cloneState(state: ViewportDisplayState): ViewportDisplayState {
+    return {
+      ...state,
+      safeArea: { ...state.safeArea },
+    };
+  }
+
   function statesEqual(a: ViewportDisplayState, b: ViewportDisplayState): boolean {
     return (
       a.width === b.width &&
       a.height === b.height &&
+      safeAreasEqual(a.safeArea, b.safeArea) &&
       a.isShortLandscape === b.isShortLandscape &&
       a.isNarrowPortrait === b.isNarrowPortrait &&
       a.phase === b.phase &&
       a.isSeated === b.isSeated &&
       a.hasModalOpen === b.hasModalOpen &&
+      a.isStandalone === b.isStandalone &&
+      a.isIosPhone === b.isIosPhone &&
+      a.fullscreenEntryMode === b.fullscreenEntryMode &&
+      a.fullscreenGuideOpen === b.fullscreenGuideOpen &&
+      a.pwaHintDismissed === b.pwaHintDismissed &&
+      a.showLobbyPwaHint === b.showLobbyPwaHint &&
       a.nativeFullscreenSupported === b.nativeFullscreenSupported &&
       a.nativeFullscreen === b.nativeFullscreen &&
       a.viewportImmersive === b.viewportImmersive &&
@@ -218,18 +457,45 @@ export function createViewportDisplayController(
     }
     current = next;
     for (const listener of listeners) {
-      listener({ ...current });
+      listener(cloneState(current));
     }
   }
 
   function applyViewportSize(nextWidth: number, nextHeight: number): void {
     width = normalizeDim(nextWidth, width);
     height = normalizeDim(nextHeight, height);
+    safeArea = sampleSafeArea();
     const isNarrowPortrait = width < height && width < NARROW_PORTRAIT_MAX_WIDTH;
     if (!isNarrowPortrait && portraitBypassed) {
       portraitBypassed = false;
     }
     syncAndNotify();
+  }
+
+  function cancelDeferredSafeAreaSample(): void {
+    if (pendingSafeAreaRaf !== null) {
+      cancelFrame?.(pendingSafeAreaRaf);
+      pendingSafeAreaRaf = null;
+    }
+  }
+
+  function scheduleDeferredSafeAreaSample(): void {
+    cancelDeferredSafeAreaSample();
+    if (disposed || !requestFrame) {
+      return;
+    }
+    pendingSafeAreaRaf = requestFrame(() => {
+      pendingSafeAreaRaf = null;
+      if (disposed) {
+        return;
+      }
+      if (windowTarget) {
+        applyViewportSize(windowTarget.innerWidth, windowTarget.innerHeight);
+      } else {
+        safeArea = sampleSafeArea();
+        syncAndNotify();
+      }
+    });
   }
 
   async function exitNativeFullscreen(): Promise<void> {
@@ -302,6 +568,15 @@ export function createViewportDisplayController(
     if (disposed) {
       return;
     }
+    const mode = buildState().fullscreenEntryMode;
+    if (mode === "hidden") {
+      return;
+    }
+    if (mode === "ios_guide") {
+      fullscreenGuideOpen = !fullscreenGuideOpen;
+      syncAndNotify();
+      return;
+    }
     if (
       nativeFullscreen ||
       viewportImmersive ||
@@ -321,6 +596,7 @@ export function createViewportDisplayController(
       phase !== "InMatch" ||
       !isSeated ||
       hasModalOpen ||
+      fullscreenGuideOpen ||
       event.repeat ||
       event.ctrlKey ||
       event.metaKey ||
@@ -335,6 +611,10 @@ export function createViewportDisplayController(
       return false;
     }
     if (event.key === "f" || event.key === "F") {
+      const mode = buildState().fullscreenEntryMode;
+      if (mode === "hidden" || mode === "ios_guide") {
+        return false;
+      }
       event.preventDefault?.();
       void toggleFullscreen();
       return true;
@@ -356,18 +636,15 @@ export function createViewportDisplayController(
     const wasNative = nativeFullscreen;
     const hasNative = Boolean(readNativeFullscreenElement(documentTarget));
     nativeFullscreen = hasNative;
+    safeArea = sampleSafeArea();
     if (wasNative && !hasNative && !programmaticNativeExit) {
       lastEscapeExitAtMs = nowFn();
-    }
-    if (!hasNative && !viewportImmersive) {
-      // Ensure state stays synced when native fullscreen is exited externally.
-      syncAndNotify();
-      return;
     }
     if (hasNative) {
       viewportImmersive = false;
     }
     syncAndNotify();
+    scheduleDeferredSafeAreaSample();
   };
 
   const onWindowResize = () => {
@@ -375,6 +652,31 @@ export function createViewportDisplayController(
       return;
     }
     applyViewportSize(windowTarget.innerWidth, windowTarget.innerHeight);
+  };
+
+  const onOrientationChange = () => {
+    if (disposed) {
+      return;
+    }
+    if (windowTarget) {
+      applyViewportSize(windowTarget.innerWidth, windowTarget.innerHeight);
+    } else {
+      safeArea = sampleSafeArea();
+      syncAndNotify();
+    }
+    scheduleDeferredSafeAreaSample();
+  };
+
+  const onVisualViewportChange = () => {
+    if (disposed) {
+      return;
+    }
+    if (windowTarget) {
+      applyViewportSize(windowTarget.innerWidth, windowTarget.innerHeight);
+    } else {
+      safeArea = sampleSafeArea();
+      syncAndNotify();
+    }
   };
 
   const onWindowKeyDown = (rawEvent?: unknown) => {
@@ -387,12 +689,14 @@ export function createViewportDisplayController(
   documentTarget?.addEventListener("fullscreenchange", onFullscreenChange);
   documentTarget?.addEventListener("webkitfullscreenchange", onFullscreenChange);
   windowTarget?.addEventListener("resize", onWindowResize);
-  windowTarget?.addEventListener("orientationchange", onWindowResize);
+  windowTarget?.addEventListener("orientationchange", onOrientationChange);
   windowTarget?.addEventListener("keydown", onWindowKeyDown);
+  visualViewportTarget?.addEventListener("resize", onVisualViewportChange);
+  visualViewportTarget?.addEventListener("scroll", onVisualViewportChange);
 
   return {
     getState(): ViewportDisplayState {
-      return { ...current };
+      return cloneState(current);
     },
 
     subscribe(listener: (state: ViewportDisplayState) => void): () => void {
@@ -432,6 +736,31 @@ export function createViewportDisplayController(
     toggleFullscreen,
     exitFullscreen,
 
+    openFullscreenGuide(): void {
+      if (disposed) {
+        return;
+      }
+      fullscreenGuideOpen = true;
+      syncAndNotify();
+    },
+
+    closeFullscreenGuide(): void {
+      if (disposed) {
+        return;
+      }
+      fullscreenGuideOpen = false;
+      syncAndNotify();
+    },
+
+    dismissLobbyPwaHint(): void {
+      if (disposed) {
+        return;
+      }
+      pwaHintDismissed = true;
+      safeWriteStorage(storage, LOBBY_PWA_HINT_DISMISSED_KEY, "1");
+      syncAndNotify();
+    },
+
     bypassPortrait(): void {
       if (disposed) {
         return;
@@ -443,7 +772,11 @@ export function createViewportDisplayController(
     handleKeyDown,
 
     shouldSuppressActionBarEscape(): boolean {
-      if (nativeFullscreen || Boolean(readNativeFullscreenElement(documentTarget))) {
+      if (
+        fullscreenGuideOpen ||
+        nativeFullscreen ||
+        Boolean(readNativeFullscreenElement(documentTarget))
+      ) {
         return true;
       }
       if (lastEscapeExitAtMs !== null) {
@@ -457,6 +790,7 @@ export function createViewportDisplayController(
         return;
       }
       disposed = true;
+      cancelDeferredSafeAreaSample();
       documentTarget?.removeEventListener(
         "fullscreenchange",
         onFullscreenChange,
@@ -466,8 +800,17 @@ export function createViewportDisplayController(
         onFullscreenChange,
       );
       windowTarget?.removeEventListener("resize", onWindowResize);
-      windowTarget?.removeEventListener("orientationchange", onWindowResize);
+      windowTarget?.removeEventListener("orientationchange", onOrientationChange);
       windowTarget?.removeEventListener("keydown", onWindowKeyDown);
+      visualViewportTarget?.removeEventListener(
+        "resize",
+        onVisualViewportChange,
+      );
+      visualViewportTarget?.removeEventListener(
+        "scroll",
+        onVisualViewportChange,
+      );
+      browserProbe?.dispose();
       listeners.clear();
     },
   };

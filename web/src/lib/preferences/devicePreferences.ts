@@ -2,7 +2,13 @@ import {
   isHumanVoicePackId,
   type HumanVoicePackId,
 } from "../audio/voicePackSchema";
+import {
+  detectCoarseTouch,
+  type MatchMediaQuery,
+} from "../platform/deviceCapabilities";
 import { createMemoryStorage, type StorageLike } from "../session/storage";
+
+export type { MatchMediaQuery };
 
 export type IosAudioSessionMode = "playback" | "ambient";
 
@@ -18,8 +24,6 @@ export interface DevicePreferences {
   confirm_discard: boolean;
   reduced_effects: boolean;
 }
-
-export type MatchMediaQuery = (query: string) => { matches: boolean };
 
 export interface DevicePreferencesStoreOptions {
   defaultConfirmDiscard?: boolean;
@@ -92,16 +96,7 @@ export function detectDefaultConfirmDiscard(
     matchMedia ??
     (typeof window !== "undefined" && typeof window.matchMedia === "function"
       ? (q: string) => window.matchMedia(q)
-      : undefined);
-
-  if (queryFn) {
-    if (queryFn("(hover: hover) and (pointer: fine)").matches) {
-      return false;
-    }
-    if (queryFn("(pointer: coarse)").matches || queryFn("(hover: none)").matches) {
-      return true;
-    }
-  }
+      : null);
 
   const touchPoints =
     maxTouchPoints ??
@@ -109,7 +104,7 @@ export function detectDefaultConfirmDiscard(
     typeof navigator.maxTouchPoints === "number"
       ? navigator.maxTouchPoints
       : 0);
-  return touchPoints > 0;
+  return detectCoarseTouch(queryFn, { maxTouchPoints: touchPoints });
 }
 
 /**

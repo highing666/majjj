@@ -94,11 +94,15 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 16px;
+    padding: var(--modal-safe-pad-top) var(--modal-safe-pad-right)
+      var(--modal-safe-pad-bottom) var(--modal-safe-pad-left);
+    overflow-y: auto;
   }
 
   .confirm-modal {
     width: min(420px, 100%);
+    max-height: var(--modal-safe-max-height);
+    overflow-y: auto;
     display: flex;
     flex-direction: column;
     gap: 14px;

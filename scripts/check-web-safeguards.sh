@@ -468,7 +468,7 @@ if (!fs.existsSync(publicManifestPath)) {
   }
 }
 
-// 6. Zero-Pixi boundary in pure table & persona modules (inverted allowlist: protect new files by default)
+// 7. Zero-Pixi boundary in pure table & persona modules (inverted allowlist: protect new files by default)
 const pixiImportRegex = /\bfrom\s+["\x27]pixi\.js["\x27]|import\s+["\x27]pixi\.js["\x27]|require\(\s*["\x27]pixi\.js["\x27]\s*\)/;
 const pixiAllowedFiles = new Set([
   "web/src/lib/table/TableCanvas.svelte",
@@ -491,6 +491,54 @@ for (const dir of [path.join(srcRoot, "lib", "table"), path.join(srcRoot, "lib",
     const clean = stripCommentsPreservingLineNumbers(fs.readFileSync(fullPath, "utf8"));
     if (pixiImportRegex.test(clean)) {
       failures.push(`${relFile}: prohibited pixi.js import in pure/non-canvas module`);
+    }
+  }
+}
+
+// 8. ADR-0017 mobile fullscreen & safe-area mechanical safeguards
+const indexHtmlPath = path.join(webRoot, "index.html");
+if (!fs.existsSync(indexHtmlPath)) {
+  failures.push("missing web/index.html");
+} else {
+  const indexHtml = fs.readFileSync(indexHtmlPath, "utf8");
+  for (const [label, regex] of [
+    ["viewport-fit=cover", /\bviewport-fit=cover\b/],
+    ["mobile-web-app-capable meta", /name=["\x27]mobile-web-app-capable["\x27]/],
+    ["apple-mobile-web-app-capable meta", /name=["\x27]apple-mobile-web-app-capable["\x27]/],
+  ]) {
+    if (!regex.test(indexHtml)) {
+      failures.push(`web/index.html: missing ${label} (ADR-0017)`);
+    }
+  }
+}
+
+const platformDir = path.join(srcRoot, "lib", "platform");
+for (const fullPath of collectFiles(platformDir)) {
+  const base = path.basename(fullPath);
+  if (/\.test\.[cm]?[jt]s$/.test(base) || !/\.(ts|js|svelte)$/.test(base)) {
+    continue;
+  }
+  const clean = stripCommentsPreservingLineNumbers(fs.readFileSync(fullPath, "utf8"));
+  const lines = clean.split("\n");
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    if (/\bscrollTo\s*\(/.test(lines[idx])) {
+      failures.push(
+        `${path.relative(cwd, fullPath)}:${idx + 1}: prohibited iOS fake-scroll address-bar hack (ADR-0017): ${lines[idx].trim()}`,
+      );
+    }
+  }
+}
+
+for (const fullPath of collectFiles(srcRoot)) {
+  if (!fullPath.endsWith(".svelte")) {
+    continue;
+  }
+  const clean = stripCommentsPreservingLineNumbers(fs.readFileSync(fullPath, "utf8"));
+  if (/\brole=["\x27]dialog["\x27]|\baria-modal=["\x27]true["\x27]/.test(clean)) {
+    if (!/--modal-safe-pad-|env\(\s*safe-area-inset-/.test(clean)) {
+      failures.push(
+        `${path.relative(cwd, fullPath)}: dialog/modal overlay must consume --modal-safe-pad-* or env(safe-area-inset-*) (ADR-0017)`,
+      );
     }
   }
 }

@@ -691,12 +691,14 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 16px;
+    padding: var(--modal-safe-pad-top) var(--modal-safe-pad-right)
+      var(--modal-safe-pad-bottom) var(--modal-safe-pad-left);
+    overflow-y: auto;
   }
 
   .history-modal {
     width: min(820px, 100%);
-    max-height: 90dvh;
+    max-height: min(90dvh, var(--modal-safe-max-height));
     overflow-y: auto;
     display: flex;
     flex-direction: column;

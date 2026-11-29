@@ -13,6 +13,7 @@ import {
 } from "./layout";
 import {
   ADR_0013_VIEWPORT_MATRIX,
+  ADR_0017_SAFE_AREA_VIEWPORT_MATRIX,
   computeBottomMeldRect,
   computeTestMeldSpan,
   rectsOverlap,
@@ -500,5 +501,379 @@ describe("Cross-column enlarged theater computeTableLayout (ADR-0013)", () => {
     expect(compactNonDealer.rolePillW).toBe(24);
     expect(compactNonDealer.nameMaxW).toBe(8);
     expectRectContains(compactRect, compactNonDealer.rolePillRect);
+  });
+
+  it("enforces symmetric safe-area containment, bottom anti-touch buffer, hand width protection, and zero overlap across ADR-0017 matrix x 0..4 melds", () => {
+    for (const vp of ADR_0017_SAFE_AREA_VIEWPORT_MATRIX) {
+      const safeSide = Math.max(vp.safeArea.left, vp.safeArea.right);
+      const expectedBottomSafeInset =
+        vp.safeArea.bottom > 0 ? vp.safeArea.bottom + 10 : 0;
+
+      // Baseline 0-meld checks: handTileW protection & symmetric margins
+      const baseLayout = computeTableLayout(vp.width, vp.height, {
+        safeArea: vp.safeArea,
+      });
+      expect(baseLayout.width, `${vp.name} physical width`).toBe(vp.width);
+      expect(baseLayout.height, `${vp.name} physical height`).toBe(vp.height);
+      expect(baseLayout.safeContentRect, `${vp.name} safeContentRect`).toEqual({
+        x: safeSide,
+        y: vp.safeArea.top,
+        width: vp.width - safeSide * 2,
+        height: vp.height - vp.safeArea.top - expectedBottomSafeInset,
+      });
+      if (vp.wide) {
+        expect(baseLayout.cx, `${vp.name} physical center cx`).toBe(
+          Math.round(vp.width / 2),
+        );
+        // Symmetric horizontal margins even for asymmetric left-only/right-only safe area
+        expect(
+          baseLayout.leftWing.x,
+          `${vp.name} symmetric left margin`,
+        ).toBe(vp.width - (baseLayout.rightWing.x + baseLayout.rightWing.width));
+        expect(
+          baseLayout.topLeftSafeRect.x,
+          `${vp.name} top HUD capsules aligned symmetrically with wings`,
+        ).toBe(baseLayout.leftWing.x);
+        expect(
+          vp.width -
+            (baseLayout.topRightSafeRect.x + baseLayout.topRightSafeRect.width),
+          `${vp.name} top-right HUD capsule aligned symmetrically with right wing`,
+        ).toBe(baseLayout.leftWing.x);
+      }
+      if (vp.minHandW !== undefined) {
+        expect(
+          baseLayout.handTileW,
+          `${vp.name} handTileW >= ${vp.minHandW}`,
+        ).toBeGreaterThanOrEqual(vp.minHandW);
+      }
+
+      for (const scenario of VIEWER_MELD_SCENARIOS) {
+        const { bottomMeldTileCount, bottomMeldGroupCount } = scenario.options;
+        const layout = computeTableLayout(vp.width, vp.height, {
+          ...scenario.options,
+          safeArea: vp.safeArea,
+        });
+        const tag = `${vp.name} / ${scenario.label}`;
+
+        if (vp.wide) {
+          expect(layout.cx, `${tag} cx centered`).toBe(Math.round(vp.width / 2));
+        }
+
+        if (vp.safeArea.bottom > 0) {
+          const maxBottomY = vp.height - (vp.safeArea.bottom + 10);
+          expect(layout.bottomPad, `${tag} bottomPad`).toBe(vp.safeArea.bottom + 10);
+          expect(
+            layout.viewerHandRect.y + layout.viewerHandRect.height,
+            `${tag} viewerHand above bottom touch buffer`,
+          ).toBeLessThanOrEqual(maxBottomY);
+          expect(
+            layout.badges.bottom.y + layout.badges.bottom.height,
+            `${tag} bottomBadge above bottom touch buffer`,
+          ).toBeLessThanOrEqual(maxBottomY);
+          expect(
+            layout.melds.bottom.y + layout.meldTileH,
+            `${tag} bottomMeld anchor above bottom touch buffer`,
+          ).toBeLessThanOrEqual(maxBottomY);
+        }
+
+        const sampleMeldW = computeTestMeldSpan(3, 1, layout.meldTileW);
+        const coreBoxes: Array<[string, Rect]> = [
+          ["topLeftSafe", layout.topLeftSafeRect],
+          ["topRightSafe", layout.topRightSafeRect],
+          ["centerSeal", layout.centerSeal],
+          ["turnBar", layout.turnBarRect],
+          ["viewerHand", layout.viewerHandRect],
+          ["oppTop", layout.oppHands.top],
+          ["oppLeft", layout.oppHands.left],
+          ["oppRight", layout.oppHands.right],
+          ["badgeTop", layout.badges.top],
+          ["badgeRight", layout.badges.right],
+          ["badgeLeft", layout.badges.left],
+          ["badgeBottom", layout.badges.bottom],
+          ["pocketTop", layout.personaPockets.top],
+          ["pocketLeft", layout.personaPockets.left],
+          ["pocketRight", layout.personaPockets.right],
+          ["troughBottom", layout.riverTroughs.bottom],
+          ["troughTop", layout.riverTroughs.top],
+          ["troughLeft", layout.riverTroughs.left],
+          ["troughRight", layout.riverTroughs.right],
+          [
+            "topMeld",
+            {
+              x: layout.melds.top.x - sampleMeldW,
+              y: layout.melds.top.y,
+              width: sampleMeldW,
+              height: layout.meldTileH,
+            },
+          ],
+          [
+            "leftMeld",
+            {
+              x: layout.melds.left.x,
+              y: layout.melds.left.y,
+              width: layout.meldTileH,
+              height: sampleMeldW,
+            },
+          ],
+          [
+            "rightMeld",
+            {
+              x: layout.melds.right.x - layout.meldTileH,
+              y: layout.melds.right.y,
+              width: layout.meldTileH,
+              height: sampleMeldW,
+            },
+          ],
+        ];
+
+        if (vp.wide) {
+          coreBoxes.push(["quickEmoteDock", computeQuickEmoteDockRect(layout)]);
+        }
+
+        const bottomMeldRect = computeBottomMeldRect(
+          layout,
+          bottomMeldTileCount,
+          bottomMeldGroupCount,
+        );
+        if (bottomMeldRect !== null) {
+          coreBoxes.push(["bottomMelds", bottomMeldRect]);
+        }
+
+        for (const [name, box] of coreBoxes) {
+          expect(box.x, `${tag}/${name} inside safe left`).toBeGreaterThanOrEqual(
+            layout.safeContentRect.x,
+          );
+          expect(box.y, `${tag}/${name} inside safe top`).toBeGreaterThanOrEqual(
+            layout.safeContentRect.y,
+          );
+          expect(
+            box.x + box.width,
+            `${tag}/${name} inside safe right`,
+          ).toBeLessThanOrEqual(
+            layout.safeContentRect.x + layout.safeContentRect.width,
+          );
+          expect(
+            box.y + box.height,
+            `${tag}/${name} inside safe bottom`,
+          ).toBeLessThanOrEqual(
+            layout.safeContentRect.y + layout.safeContentRect.height,
+          );
+        }
+
+        for (let i = 0; i < coreBoxes.length; i += 1) {
+          for (let j = i + 1; j < coreBoxes.length; j += 1) {
+            expect(
+              rectsOverlap(coreBoxes[i][1], coreBoxes[j][1]),
+              `${tag}: ${coreBoxes[i][0]} overlaps ${coreBoxes[j][0]}`,
+            ).toBe(false);
+          }
+        }
+      }
+    }
+
+    // Asymmetric left-only and right-only safe areas produce identical symmetric geometry
+    const leftOnly = computeTableLayout(874, 402, {
+      safeArea: { top: 0, right: 0, bottom: 21, left: 59 },
+    });
+    const rightOnly = computeTableLayout(874, 402, {
+      safeArea: { top: 0, right: 59, bottom: 21, left: 0 },
+    });
+    expect(leftOnly.leftWing).toEqual(rightOnly.leftWing);
+    expect(leftOnly.rightWing).toEqual(rightOnly.rightWing);
+    expect(leftOnly.centerStage).toEqual(rightOnly.centerStage);
+    expect(leftOnly.viewerHandRect).toEqual(rightOnly.viewerHandRect);
+    expect(leftOnly.cx).toBe(437);
+  });
+
+  it("exposes single-sourced floatingTopBanner geometry clearing top capsules and safeContentRect", () => {
+    // Wide desktop: sits on top capsule row centered at cx and strictly clears topLeft/topRight capsules
+    const desktop = computeTableLayout(1512, 982);
+    expect(desktop.floatingTopBanner.centerX).toBe(desktop.cx);
+    expect(desktop.floatingTopBanner.top).toBe(desktop.topLeftSafeRect.y);
+    const desktopHalfW = desktop.floatingTopBanner.maxWidth / 2;
+    expect(desktop.floatingTopBanner.centerX - desktopHalfW).toBeGreaterThanOrEqual(
+      desktop.topLeftSafeRect.x + desktop.topLeftSafeRect.width + 8,
+    );
+    expect(desktop.floatingTopBanner.centerX + desktopHalfW).toBeLessThanOrEqual(
+      desktop.topRightSafeRect.x - 8,
+    );
+    expect(desktop.floatingTopBanner.maxWidth).toBeLessThanOrEqual(520);
+
+    // iPhone 17 PWA landscape: wide with symmetric safe area; if centered room >= 180 sits on top row, otherwise drops below
+    const iphone17 = computeTableLayout(874, 402, {
+      safeArea: { top: 0, right: 59, bottom: 21, left: 59 },
+    });
+    expect(iphone17.floatingTopBanner.centerX).toBe(iphone17.cx);
+    expect(iphone17.floatingTopBanner.maxWidth).toBeLessThanOrEqual(
+      iphone17.safeContentRect.width,
+    );
+    const iphoneBannerRect: Rect = {
+      x: iphone17.floatingTopBanner.centerX - iphone17.floatingTopBanner.maxWidth / 2,
+      y: iphone17.floatingTopBanner.top,
+      width: iphone17.floatingTopBanner.maxWidth,
+      height: 20,
+    };
+    expect(rectsOverlap(iphoneBannerRect, iphone17.topLeftSafeRect)).toBe(false);
+    expect(rectsOverlap(iphoneBannerRect, iphone17.topRightSafeRect)).toBe(false);
+
+    // Narrow portrait with top safe area: drops strictly below top capsules and stays inside safeContentRect
+    const portrait = computeTableLayout(390, 844, {
+      safeArea: { top: 59, right: 0, bottom: 34, left: 0 },
+    });
+    expect(portrait.floatingTopBanner.centerX).toBe(portrait.cx);
+    expect(portrait.floatingTopBanner.top).toBe(
+      portrait.topLeftSafeRect.y + portrait.topLeftSafeRect.height + 6,
+    );
+    expect(portrait.floatingTopBanner.maxWidth).toBeLessThanOrEqual(
+      portrait.safeContentRect.width - 16,
+    );
+  });
+
+  it("compresses oppHandTileW/topBandH and troughPadY under isTightVertical before shrinking handTileW, and applies vertical-floor fallback on ultra-short viewports", () => {
+    const pwa = computeTableLayout(844, 390, {
+      safeArea: { top: 0, right: 47, bottom: 21, left: 47 },
+    });
+    const safari = computeTableLayout(844, 325, {
+      safeArea: { top: 0, right: 47, bottom: 21, left: 47 },
+    });
+
+    // Tight-vertical Safari compresses opposite hand band and discard trough vertical pad while keeping handTileW >= 37
+    expect(safari.handTileW).toBeGreaterThanOrEqual(37);
+    expect(safari.oppHandTileW).toBeLessThan(pwa.oppHandTileW);
+    expect(safari.badges.top.height).toBeLessThan(pwa.badges.top.height);
+    const pwaTroughPadY = (pwa.riverTroughs.top.height - pwa.rivers.top.height) / 2;
+    const safariTroughPadY =
+      (safari.riverTroughs.top.height - safari.rivers.top.height) / 2;
+    expect(safariTroughPadY).toBeLessThan(pwaTroughPadY);
+
+    // Ultra-short tight-vertical safe-area viewports across 0..4 melds: zero overlap & strict safe-area containment
+    const ultraShortCases = [
+      {
+        name: "ultra-short 844x280 safe-area",
+        width: 844,
+        height: 280,
+        safeArea: { top: 0, right: 47, bottom: 21, left: 47 },
+      },
+      {
+        name: "short landscape with top inset 844x310",
+        width: 844,
+        height: 310,
+        safeArea: { top: 20, right: 47, bottom: 21, left: 47 },
+      },
+      {
+        name: "extreme vertical-floor 844x280 with top+bottom inset",
+        width: 844,
+        height: 280,
+        safeArea: { top: 20, right: 47, bottom: 21, left: 47 },
+      },
+    ];
+
+    for (const vp of ultraShortCases) {
+      for (const scenario of VIEWER_MELD_SCENARIOS) {
+        const { bottomMeldTileCount, bottomMeldGroupCount } = scenario.options;
+        const layout = computeTableLayout(vp.width, vp.height, {
+          ...scenario.options,
+          safeArea: vp.safeArea,
+        });
+        const tag = `${vp.name} / ${scenario.label}`;
+
+        expect(layout.bottomPad, `${tag} bottomPad`).toBe(vp.safeArea.bottom + 10);
+        const sampleMeldW = computeTestMeldSpan(3, 1, layout.meldTileW);
+        const coreBoxes: Array<[string, Rect]> = [
+          ["topLeftSafe", layout.topLeftSafeRect],
+          ["topRightSafe", layout.topRightSafeRect],
+          ["centerSeal", layout.centerSeal],
+          ["turnBar", layout.turnBarRect],
+          ["viewerHand", layout.viewerHandRect],
+          ["oppTop", layout.oppHands.top],
+          ["oppLeft", layout.oppHands.left],
+          ["oppRight", layout.oppHands.right],
+          ["badgeTop", layout.badges.top],
+          ["badgeRight", layout.badges.right],
+          ["badgeLeft", layout.badges.left],
+          ["badgeBottom", layout.badges.bottom],
+          ["pocketTop", layout.personaPockets.top],
+          ["pocketLeft", layout.personaPockets.left],
+          ["pocketRight", layout.personaPockets.right],
+          ["troughBottom", layout.riverTroughs.bottom],
+          ["troughTop", layout.riverTroughs.top],
+          ["troughLeft", layout.riverTroughs.left],
+          ["troughRight", layout.riverTroughs.right],
+          ["quickEmoteDock", computeQuickEmoteDockRect(layout)],
+          [
+            "topMeld",
+            {
+              x: layout.melds.top.x - sampleMeldW,
+              y: layout.melds.top.y,
+              width: sampleMeldW,
+              height: layout.meldTileH,
+            },
+          ],
+          [
+            "leftMeld",
+            {
+              x: layout.melds.left.x,
+              y: layout.melds.left.y,
+              width: layout.meldTileH,
+              height: sampleMeldW,
+            },
+          ],
+          [
+            "rightMeld",
+            {
+              x: layout.melds.right.x - layout.meldTileH,
+              y: layout.melds.right.y,
+              width: layout.meldTileH,
+              height: sampleMeldW,
+            },
+          ],
+        ];
+        const bottomMeldRect = computeBottomMeldRect(
+          layout,
+          bottomMeldTileCount,
+          bottomMeldGroupCount,
+        );
+        if (bottomMeldRect !== null) {
+          coreBoxes.push(["bottomMelds", bottomMeldRect]);
+        }
+
+        for (const [name, box] of coreBoxes) {
+          expect(box.x, `${tag}/${name} inside safe left`).toBeGreaterThanOrEqual(
+            layout.safeContentRect.x,
+          );
+          expect(box.y, `${tag}/${name} inside safe top`).toBeGreaterThanOrEqual(
+            layout.safeContentRect.y,
+          );
+          expect(
+            box.x + box.width,
+            `${tag}/${name} inside safe right`,
+          ).toBeLessThanOrEqual(
+            layout.safeContentRect.x + layout.safeContentRect.width,
+          );
+          expect(
+            box.y + box.height,
+            `${tag}/${name} inside safe bottom`,
+          ).toBeLessThanOrEqual(
+            layout.safeContentRect.y + layout.safeContentRect.height,
+          );
+        }
+
+        for (let i = 0; i < coreBoxes.length; i += 1) {
+          for (let j = i + 1; j < coreBoxes.length; j += 1) {
+            expect(
+              rectsOverlap(coreBoxes[i][1], coreBoxes[j][1]),
+              `${tag}: ${coreBoxes[i][0]} overlaps ${coreBoxes[j][0]}`,
+            ).toBe(false);
+          }
+        }
+      }
+    }
+
+    // Extreme vertical-floor viewport triggers proportional handTileW shrink below standard Safari width
+    const extremeFloor = computeTableLayout(844, 280, {
+      safeArea: { top: 20, right: 47, bottom: 21, left: 47 },
+    });
+    expect(extremeFloor.handTileW).toBeLessThan(safari.handTileW);
+    expect(extremeFloor.handTileW).toBeGreaterThanOrEqual(16);
   });
 });

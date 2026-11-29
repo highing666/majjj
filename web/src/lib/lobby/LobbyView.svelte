@@ -33,6 +33,9 @@
     onOpenSettings?: () => void;
     onOpenHistory?: () => void;
     onTakeOverSeat?: (seatInfo: SeatInfo) => void;
+    showPwaHint?: boolean;
+    onOpenFullscreenGuide?: () => void;
+    onDismissPwaHint?: () => void;
     remoteAccessState?: RemoteAccessState | null;
     remoteAccessActions?: RemoteAccessActions | null;
   }
@@ -51,6 +54,9 @@
     onOpenSettings,
     onOpenHistory,
     onTakeOverSeat,
+    showPwaHint = false,
+    onOpenFullscreenGuide,
+    onDismissPwaHint,
     remoteAccessState = null,
     remoteAccessActions = null,
   }: Props = $props();
@@ -422,6 +428,37 @@
   </article>
 {/snippet}
 
+{#if showPwaHint}
+  <aside class="banner pwa-hint-banner" aria-label="iPhone 全屏提示">
+    <div class="pwa-hint-copy">
+      <strong class="pwa-hint-title">iPhone 全屏打牌更畅快</strong>
+      <span class="pwa-hint-desc">
+        添加到主屏幕后可无地址栏真全屏，对局中也可在 Safari 菜单选择「隐藏工具栏」。
+      </span>
+    </div>
+    <div class="pwa-hint-actions">
+      {#if onOpenFullscreenGuide}
+        <button
+          class="btn btn-jade pwa-hint-btn"
+          type="button"
+          onclick={onOpenFullscreenGuide}
+        >
+          查看步骤
+        </button>
+      {/if}
+      {#if onDismissPwaHint}
+        <button
+          class="btn btn-subtle pwa-hint-btn"
+          type="button"
+          onclick={onDismissPwaHint}
+        >
+          不再提示
+        </button>
+      {/if}
+    </div>
+  </aside>
+{/if}
+
 <section class="lobby-grid" class:lobby-grid-single={!tableModel.showLanPanel}>
   <div class="lobby-main">
     <div class="card">
@@ -766,6 +803,47 @@
     margin: 4px 0 0;
     font-size: 13px;
     color: var(--ink-muted);
+  }
+
+  .pwa-hint-banner {
+    background: linear-gradient(180deg, #f3faf7 0%, var(--jade-soft) 100%);
+    border-color: #9ed4be;
+    color: var(--ink);
+    padding: 10px 14px;
+    gap: 10px 14px;
+  }
+
+  .pwa-hint-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    flex: 1 1 220px;
+  }
+
+  .pwa-hint-title {
+    font-size: 13px;
+    line-height: 1.3;
+    color: var(--jade);
+  }
+
+  .pwa-hint-desc {
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--ink-muted);
+  }
+
+  .pwa-hint-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    flex: 0 0 auto;
+  }
+
+  .pwa-hint-btn {
+    padding: 6px 11px;
+    font-size: 12px;
   }
 
   .lobby-grid {
