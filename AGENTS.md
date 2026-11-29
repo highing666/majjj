@@ -26,4 +26,4 @@ Authoritative v1 rules, protocol, AI, AV, and delivery slices: `docs/specs/v1-ar
 
 ### Verification
 
-Run `./scripts/check.sh` (`make check`) before finishing; use `./scripts/check.sh --sandbox` (with `--since <base>` for scoped checks) plus `make test-server` (`BypassSandbox: true`) when sandboxed (details in `docs/agents/environment.md`). After marking a PR ready, run `gh pr checks <pr>` (`BypassSandbox: true`) to confirm Linux CI parity.
+Run `./scripts/check.sh` (`make check`) before finishing; when sandboxed, run `./scripts/check.sh --sandbox --since main` (or unscoped `./scripts/check.sh --sandbox` when `crates/mahjong-core` or `crates/mahjong-ai` changed) plus `make test-server` (`BypassSandbox: true`, details in `docs/agents/environment.md`). After marking a PR ready, run `gh pr checks <pr>` (`BypassSandbox: true`) to confirm Linux CI parity.
