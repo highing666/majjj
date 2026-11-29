@@ -1,5 +1,4 @@
 <script lang="ts">
-  import personaAtlasPngUrl from "../../assets/atlas/personas@2x.png";
   import type { PersonaId } from "../protocol/generated/PersonaId";
   import type { PersonaMood } from "../protocol/generated/PersonaMood";
   import { getPersonaMeta } from "../protocol/personas";
@@ -32,7 +31,8 @@
   style="
     width: {projection.size}px;
     height: {projection.size}px;
-    background-image: url({personaAtlasPngUrl});
+    background-color: {meta.bgHex};
+    background-image: url('{projection.imageUrl}');
     background-size: {projection.backgroundSize};
     background-position: {projection.backgroundPosition};
     border-color: {meta.accentHex};
