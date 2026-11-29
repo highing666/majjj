@@ -86,6 +86,52 @@ icns_path="$repo_root/assets/Majjj.icns"
 magic="$(head -c 4 "$icns_path" | tr -d '\0')"
 assert_eq "icns" "$magic" "Majjj.icns header magic"
 
+assert_icns_complete() {
+  local target_icns="$1"
+  local label="$2"
+  node -e '
+const fs = require("fs");
+const [filePath, label] = process.argv.slice(1);
+const data = fs.readFileSync(filePath);
+if (data.length < 8 || data.subarray(0, 4).toString("ascii") !== "icns") {
+  console.error(`${label}: invalid icns header`);
+  process.exit(1);
+}
+const declaredLen = data.readUInt32BE(4);
+if (declaredLen !== data.length) {
+  console.error(`${label}: declared length ${declaredLen} != file length ${data.length}`);
+  process.exit(1);
+}
+const found = new Set();
+let pos = 8;
+while (pos + 8 <= data.length) {
+  const ctype = data.subarray(pos, pos + 4).toString("ascii");
+  const clen = data.readUInt32BE(pos + 4);
+  if (clen < 8 || pos + clen > data.length) {
+    console.error(`${label}: malformed chunk ${ctype} length ${clen}`);
+    process.exit(1);
+  }
+  found.add(ctype);
+  pos += clen;
+}
+if (pos !== data.length) {
+  console.error(`${label}: trailing bytes at offset ${pos} != ${data.length}`);
+  process.exit(1);
+}
+const required = ["ic11", "ic12", "ic07", "ic13", "ic08", "ic14", "ic09", "ic10"];
+const missing = required.filter((k) => !found.has(k));
+if (!found.has("icp4") && !found.has("ic04")) missing.unshift("icp4/ic04");
+if (!found.has("icp5") && !found.has("ic05")) missing.unshift("icp5/ic05");
+if (missing.length > 0) {
+  console.error(`${label}: missing icon chunks ${missing.join(", ")}`);
+  process.exit(1);
+}
+' "$target_icns" "$label" || fail "$label"
+}
+
+assert_icns_complete "$icns_path" "committed assets/Majjj.icns"
+[ -x "$repo_root/scripts/build-app-icons.sh" ] || fail "missing executable scripts/build-app-icons.sh"
+
 # Helper: create isolated test workspace with stubbed OS tools in PATH
 make_test_env() {
   local name="$1"
@@ -644,6 +690,272 @@ test_real_darwin_codesign() {
 
 if [ "$run_mac" -eq 1 ] && [ "$(uname -s)" = "Darwin" ] && command -v codesign >/dev/null 2>&1; then
   test_real_darwin_codesign
+fi
+
+# 5c. Offline deterministic App Icon derivation (macOS .icns + PWA PNGs from single master PNG; Darwin only)
+test_app_icon_derivation_darwin() {
+  local root
+  root="$(make_test_env app-icons)"
+  trap "rm -rf '$root'" RETURN
+
+  local out1="$root/out1"
+  local out2="$root/out2"
+  local shared_swift_cache="$root/swift-cache"
+  mkdir -p "$out1" "$out2" "$shared_swift_cache"
+
+  # 1. Derive twice from default finalized master PNG -> verify completeness + byte-identical determinism
+  MAJJJ_SWIFT_MODULE_CACHE="$shared_swift_cache" \
+    "$repo_root/scripts/build-app-icons.sh" \
+    --icns-out "$out1/Majjj.icns" \
+    --pwa-dir "$out1/icons" \
+    --iconset-out "$out1/Majjj.iconset" >/dev/null
+
+  MAJJJ_SWIFT_MODULE_CACHE="$shared_swift_cache" \
+    "$repo_root/scripts/build-app-icons.sh" \
+    --icns-out "$out2/Majjj.icns" \
+    --pwa-dir "$out2/icons" \
+    --iconset-out "$out2/Majjj.iconset" >/dev/null
+
+  assert_icns_complete "$out1/Majjj.icns" "derived out1/Majjj.icns"
+  assert_icns_complete "$out2/Majjj.icns" "derived out2/Majjj.icns"
+  cmp -s "$out1/Majjj.icns" "$out2/Majjj.icns" || fail "derived Majjj.icns must be byte-identical across runs"
+
+  # Verify Apple iconutil natively decodes the synthesized .icns into all 10 standard .iconset PNGs
+  if [ -x /usr/bin/iconutil ]; then
+    /usr/bin/iconutil -c iconset "$out1/Majjj.icns" -o "$root/roundtrip.iconset" || \
+      fail "iconutil -c iconset failed to decode derived Majjj.icns"
+    for expected_png in \
+      icon_16x16.png icon_16x16@2x.png icon_32x32.png icon_32x32@2x.png \
+      icon_128x128.png icon_128x128@2x.png icon_256x256.png icon_256x256@2x.png \
+      icon_512x512.png icon_512x512@2x.png; do
+      [ -s "$root/roundtrip.iconset/$expected_png" ] || \
+        fail "iconutil roundtrip missing $expected_png"
+    done
+  fi
+
+  node -e '
+const fs = require("fs");
+const path = require("path");
+const [dir1, dir2] = process.argv.slice(1);
+function readPngDims(p) {
+  const b = fs.readFileSync(p);
+  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  if (b.length < 24 || !b.subarray(0, 8).equals(sig) || b.subarray(12, 16).toString("ascii") !== "IHDR") {
+    throw new Error(`invalid PNG: ${p}`);
+  }
+  return { w: b.readUInt32BE(16), h: b.readUInt32BE(20), buf: b };
+}
+const iconsetSpecs = [
+  ["icon_16x16.png", 16],
+  ["icon_16x16@2x.png", 32],
+  ["icon_32x32.png", 32],
+  ["icon_32x32@2x.png", 64],
+  ["icon_128x128.png", 128],
+  ["icon_128x128@2x.png", 256],
+  ["icon_256x256.png", 256],
+  ["icon_256x256@2x.png", 512],
+  ["icon_512x512.png", 512],
+  ["icon_512x512@2x.png", 1024],
+];
+for (const [name, px] of iconsetSpecs) {
+  const p1 = path.join(dir1, "Majjj.iconset", name);
+  const p2 = path.join(dir2, "Majjj.iconset", name);
+  const d1 = readPngDims(p1);
+  const d2 = readPngDims(p2);
+  if (d1.w !== px || d1.h !== px) throw new Error(`${name}: expected ${px}x${px}, got ${d1.w}x${d1.h}`);
+  if (!d1.buf.equals(d2.buf)) throw new Error(`${name}: non-deterministic output across runs`);
+}
+const pwaSpecs = [
+  ["icon-192.png", 192],
+  ["icon-512.png", 512],
+  ["apple-touch-icon.png", 180],
+];
+for (const [name, px] of pwaSpecs) {
+  const p1 = path.join(dir1, "icons", name);
+  const p2 = path.join(dir2, "icons", name);
+  const d1 = readPngDims(p1);
+  const d2 = readPngDims(p2);
+  if (d1.w !== px || d1.h !== px) throw new Error(`PWA ${name}: expected ${px}x${px}, got ${d1.w}x${d1.h}`);
+  if (!d1.buf.equals(d2.buf)) throw new Error(`PWA ${name}: non-deterministic output across runs`);
+}
+' "$out1" "$out2" || fail "derived iconset/PWA PNG dimensions or determinism check failed"
+
+  # 2. Committed assets/Majjj.icns and web/public/icons/*.png match freshly derived outputs
+  for pwa_name in icon-192.png icon-512.png apple-touch-icon.png; do
+    cmp -s "$out1/icons/$pwa_name" "$repo_root/web/public/icons/$pwa_name" || \
+      fail "committed web/public/icons/$pwa_name differs from freshly derived output"
+  done
+  cmp -s "$out1/Majjj.icns" "$repo_root/assets/Majjj.icns" || \
+    fail "committed assets/Majjj.icns differs from freshly derived output"
+
+  # 3. Synthetic 1024x1024 master PNG changes both macOS iconset and PWA PNGs (proves derivation from master, not procedural vectors)
+  local synth_master="$root/synth-master.png"
+  local synth_out="$root/synth-out"
+  mkdir -p "$synth_out"
+  node -e '
+const fs = require("fs");
+const zlib = require("zlib");
+const [outPath, sizeArg] = process.argv.slice(1);
+const size = Number(sizeArg);
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i += 1) {
+    c ^= buf[i];
+    for (let k = 0; k < 8; k += 1) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+function chunk(type, payload) {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(payload.length, 0);
+  const body = Buffer.concat([Buffer.from(type, "ascii"), payload]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(body), 0);
+  return Buffer.concat([len, body, crc]);
+}
+const ihdr = Buffer.alloc(13);
+ihdr.writeUInt32BE(size, 0);
+ihdr.writeUInt32BE(size, 4);
+ihdr[8] = 8; // bit depth
+ihdr[9] = 2; // RGB
+const row = Buffer.alloc(1 + size * 3);
+row[0] = 0;
+for (let x = 0; x < size; x += 1) {
+  row[1 + x * 3] = 0xd8;
+  row[1 + x * 3 + 1] = 0x24;
+  row[1 + x * 3 + 2] = 0x8c;
+}
+const raw = Buffer.concat(Array.from({ length: size }, () => row));
+const idat = zlib.deflateSync(raw);
+const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+fs.writeFileSync(outPath, Buffer.concat([sig, chunk("IHDR", ihdr), chunk("IDAT", idat), chunk("IEND", Buffer.alloc(0))]));
+' "$synth_master" 1024
+
+  MAJJJ_SWIFT_MODULE_CACHE="$shared_swift_cache" \
+    "$repo_root/scripts/build-app-icons.sh" \
+    --master "$synth_master" \
+    --icns-out "$synth_out/Majjj.icns" \
+    --pwa-dir "$synth_out/icons" \
+    --iconset-out "$synth_out/Majjj.iconset" >/dev/null
+
+  if cmp -s "$out1/icons/icon-192.png" "$synth_out/icons/icon-192.png"; then
+    fail "synthetic master PNG must change derived PWA icon-192.png"
+  fi
+  if cmp -s "$out1/Majjj.iconset/icon_512x512@2x.png" "$synth_out/Majjj.iconset/icon_512x512@2x.png"; then
+    fail "synthetic master PNG must change derived macOS icon_512x512@2x.png"
+  fi
+
+  # 4. Legacy 1-arg scripts/build-icon.swift <output-iconset-dir> invocation still works
+  local legacy_iconset="$root/legacy.iconset"
+  local swift_bin="swift"
+  if [ -x "/Library/Developer/CommandLineTools/usr/bin/swift" ]; then
+    swift_bin="/Library/Developer/CommandLineTools/usr/bin/swift"
+  fi
+  DEVELOPER_DIR="${DEVELOPER_DIR:-/Library/Developer/CommandLineTools}" \
+    CLANG_MODULE_CACHE_PATH="$shared_swift_cache" \
+    SWIFT_MODULE_CACHE_PATH="$shared_swift_cache" \
+    "$swift_bin" -module-cache-path "$shared_swift_cache" \
+    "$repo_root/scripts/build-icon.swift" "$legacy_iconset"
+  cmp -s "$out1/Majjj.iconset/icon_512x512@2x.png" "$legacy_iconset/icon_512x512@2x.png" || \
+    fail "legacy build-icon.swift 1-arg invocation must match unified pipeline output"
+
+  # 5. Reject missing or undersized (<1024x1024) master PNG
+  if MAJJJ_SWIFT_MODULE_CACHE="$shared_swift_cache" \
+    "$repo_root/scripts/build-app-icons.sh" --master "$root/does-not-exist.png" --icns-out "$root/bad.icns" --pwa-dir "$root/bad-icons" >/dev/null 2>&1; then
+    fail "build-app-icons.sh must fail on missing master PNG"
+  fi
+  local tiny_master="$root/tiny.png"
+  node -e '
+const fs = require("fs");
+const zlib = require("zlib");
+const [outPath] = process.argv.slice(1);
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i += 1) {
+    c ^= buf[i];
+    for (let k = 0; k < 8; k += 1) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+function chunk(type, payload) {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(payload.length, 0);
+  const body = Buffer.concat([Buffer.from(type, "ascii"), payload]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(body), 0);
+  return Buffer.concat([len, body, crc]);
+}
+const ihdr = Buffer.alloc(13);
+ihdr.writeUInt32BE(64, 0);
+ihdr.writeUInt32BE(64, 4);
+ihdr[8] = 8;
+ihdr[9] = 2;
+const row = Buffer.alloc(1 + 64 * 3);
+const raw = Buffer.concat(Array.from({ length: 64 }, () => row));
+const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+fs.writeFileSync(outPath, Buffer.concat([sig, chunk("IHDR", ihdr), chunk("IDAT", zlib.deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]));
+' "$tiny_master"
+  if MAJJJ_SWIFT_MODULE_CACHE="$shared_swift_cache" \
+    "$repo_root/scripts/build-app-icons.sh" --master "$tiny_master" --icns-out "$root/tiny.icns" --pwa-dir "$root/tiny-icons" >/dev/null 2>&1; then
+    fail "build-app-icons.sh must reject undersized (<1024x1024) master PNG"
+  fi
+}
+
+if [ "$run_mac" -eq 1 ] && [ "$(uname -s)" = "Darwin" ]; then
+  test_app_icon_derivation_darwin
+fi
+
+# 5d. PWA icon presence, dimensions, apple-touch-icon, and master PNG guardrail self-test (cross-platform)
+test_pwa_icon_safeguards() {
+  local root
+  root="$(make_test_env pwa-safeguards)"
+  trap "rm -rf '$root'" RETURN
+
+  mkdir -p "$root/scripts" "$root/web/assets-src/app-icon"
+  cp "$repo_root/scripts/check-web-safeguards.sh" "$root/scripts/check-web-safeguards.sh"
+  chmod +x "$root/scripts/check-web-safeguards.sh"
+  ln -s "$repo_root/web/src" "$root/web/src"
+  cp "$repo_root/web/index.html" "$root/web/index.html"
+  cp -R "$repo_root/web/public" "$root/web/public"
+  cp "$repo_root/web/assets-src/app-icon/app-icon-master.png" "$root/web/assets-src/app-icon/app-icon-master.png"
+
+  # Baseline must pass
+  "$root/scripts/check-web-safeguards.sh" >/dev/null || \
+    fail "check-web-safeguards.sh baseline copy must pass"
+
+  # 1. Removing apple-touch-icon.png must fail
+  mv "$root/web/public/icons/apple-touch-icon.png" "$root/apple-touch-icon.png.bak"
+  if "$root/scripts/check-web-safeguards.sh" >/dev/null 2>&1; then
+    fail "check-web-safeguards.sh must fail when apple-touch-icon.png is missing"
+  fi
+  mv "$root/apple-touch-icon.png.bak" "$root/web/public/icons/apple-touch-icon.png"
+
+  # 2. Wrong dimensions on icon-192.png (180x180 instead of 192x192) must fail
+  cp "$root/web/public/icons/icon-192.png" "$root/icon-192.png.bak"
+  cp "$root/web/public/icons/apple-touch-icon.png" "$root/web/public/icons/icon-192.png"
+  if "$root/scripts/check-web-safeguards.sh" >/dev/null 2>&1; then
+    fail "check-web-safeguards.sh must fail when icon-192.png dimensions do not match 192x192"
+  fi
+  mv "$root/icon-192.png.bak" "$root/web/public/icons/icon-192.png"
+
+  # 3. Wrong dimensions on apple-touch-icon.png (192x192 instead of 180x180) must fail
+  cp "$root/web/public/icons/apple-touch-icon.png" "$root/apple-touch-icon.png.bak"
+  cp "$root/web/public/icons/icon-192.png" "$root/web/public/icons/apple-touch-icon.png"
+  if "$root/scripts/check-web-safeguards.sh" >/dev/null 2>&1; then
+    fail "check-web-safeguards.sh must fail when apple-touch-icon.png dimensions are not 180x180"
+  fi
+  mv "$root/apple-touch-icon.png.bak" "$root/web/public/icons/apple-touch-icon.png"
+
+  # 4. Missing app-icon-master.png must fail
+  mv "$root/web/assets-src/app-icon/app-icon-master.png" "$root/master.png.bak"
+  if "$root/scripts/check-web-safeguards.sh" >/dev/null 2>&1; then
+    fail "check-web-safeguards.sh must fail when app-icon-master.png is missing"
+  fi
+  mv "$root/master.png.bak" "$root/web/assets-src/app-icon/app-icon-master.png"
+}
+
+if [ "$run_mac" -eq 1 ]; then
+  test_pwa_icon_safeguards
 fi
 
 if [ "$run_win" -eq 1 ]; then
