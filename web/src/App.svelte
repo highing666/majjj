@@ -407,6 +407,10 @@
   });
 
   $effect(() => {
+    audioRouter.setTableActive(isSeatedMatch);
+  });
+
+  $effect(() => {
     viewportDisplay.setModalOpen(hasModalOpen);
   });
 

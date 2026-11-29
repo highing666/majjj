@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { BGM_TRACK_LIST, type BgmTrackId } from "../audio/bgmSchema";
   import {
     HUMAN_VOICE_PACK_LIST,
     type HumanVoicePackId,
@@ -88,7 +89,7 @@
   }
 
   function handleVolumeInput(
-    field: "master_volume" | "sfx_volume" | "voice_volume",
+    field: "master_volume" | "sfx_volume" | "voice_volume" | "bgm_volume",
     event: Event,
   ): void {
     const raw = Number((event.currentTarget as HTMLInputElement).value);
@@ -99,6 +100,10 @@
 
   function setAudioSession(mode: IosAudioSessionMode): void {
     onUpdatePreferences({ ios_audio_session: mode });
+  }
+
+  function selectBgmTrack(trackId: BgmTrackId): void {
+    onUpdatePreferences({ bgm_track_id: trackId });
   }
 
   function selectHumanVoicePack(voicePackId: HumanVoicePackId): void {
@@ -213,6 +218,63 @@
             step="0.05"
             value={preferences.voice_volume}
             oninput={(e) => handleVolumeInput("voice_volume", e)}
+          />
+        </label>
+
+        <label class="toggle-row">
+          <div>
+            <strong>牌桌配乐</strong>
+            <span class="row-hint">
+              仅在进入牌桌对局后懒加载并无缝循环播放，大厅页保持静默
+            </span>
+          </div>
+          <input
+            type="checkbox"
+            checked={preferences.bgm_enabled}
+            onchange={(e) =>
+              onUpdatePreferences({
+                bgm_enabled: (e.currentTarget as HTMLInputElement).checked,
+              })}
+          />
+        </label>
+
+        <div class="segmented-group" class:bgm-dimmed={!preferences.bgm_enabled}>
+          <div class="group-label">
+            <span>牌桌配乐曲目</span>
+            <span class="row-hint">两首纯器乐无缝循环曲目，语音或高光时刻自动柔和压低</span>
+          </div>
+          <div class="segmented-buttons" role="group" aria-label="牌桌配乐曲目">
+            {#each BGM_TRACK_LIST as track (track.id)}
+              <button
+                class="seg-btn bgm-track-btn"
+                class:seg-active={preferences.bgm_track_id === track.id}
+                type="button"
+                aria-pressed={preferences.bgm_track_id === track.id}
+                onclick={() => selectBgmTrack(track.id)}
+              >
+                <span class="bgm-track-title">{track.title}</span>
+                <span class="bgm-track-style">{track.style}</span>
+              </button>
+            {/each}
+          </div>
+        </div>
+
+        <label class="slider-row" class:bgm-dimmed={!preferences.bgm_enabled}>
+          <div class="slider-head">
+            <span>牌桌配乐音量</span>
+            <span class="slider-value">
+              {formatPercent(preferences.bgm_volume)}
+            </span>
+          </div>
+          <input
+            class="range-input"
+            type="range"
+            min="0"
+            max="1"
+            step="0.02"
+            value={preferences.bgm_volume}
+            disabled={!preferences.bgm_enabled}
+            oninput={(e) => handleVolumeInput("bgm_volume", e)}
           />
         </label>
 
@@ -623,6 +685,27 @@
     background: var(--accent);
     border-color: var(--accent);
     color: #fff;
+  }
+
+  .bgm-dimmed {
+    opacity: 0.62;
+  }
+
+  .bgm-track-btn {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .bgm-track-title {
+    line-height: 1.2;
+  }
+
+  .bgm-track-style {
+    font-size: 11px;
+    font-weight: 400;
+    opacity: 0.8;
   }
 
   .settings-footer {

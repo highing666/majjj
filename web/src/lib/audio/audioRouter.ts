@@ -29,6 +29,12 @@ import {
   createBanterVoicePlayer,
   type BanterVoicePlayer,
 } from "./banterVoicePlayer";
+import { createBgmPlayer, type BgmPlayer } from "./bgmPlayer";
+import {
+  DEFAULT_BGM_TRACK_ID,
+  DEFAULT_BGM_VOLUME,
+  normalizeBgmTrackId,
+} from "./bgmSchema";
 import { createSfxBackend, type SfxBackend } from "./sfxBackend";
 import {
   meldKindToVoiceSlot,
@@ -66,6 +72,7 @@ export interface AudioEventRouterOptions {
   readonly sfxBackend?: SfxBackend;
   readonly voManager?: VoManager;
   readonly banterVoicePlayer?: BanterVoicePlayer;
+  readonly bgmPlayer?: BgmPlayer;
   readonly fetchFn?: FetchLike;
 }
 
@@ -81,6 +88,7 @@ export interface AudioEventRouter {
     listener: BanterVoiceFailureListener,
   ): () => void;
   applyPreferences(preferences: DevicePreferences): void;
+  setTableActive(active: boolean): void;
   preloadVoicePacks(packIds: readonly (string | null | undefined)[]): void;
   unlockFromGesture(): boolean;
   bindGestureUnlock(target?: EventTargetLike | null): () => void;
@@ -151,6 +159,14 @@ const MELD_VO_CATEGORY: Record<MeldKind, VoActionCategory> = {
   ExposedKong: "Kong",
   AddedKong: "Kong",
   ConcealedKong: "Kong",
+};
+
+const BGM_STINGER_DUCK_MS: Partial<Record<SfxSlotId, number>> = {
+  meld_pon: 520,
+  meld_kong: 760,
+  win_tier_1: 1050,
+  win_tier_2: 1450,
+  win_tier_3: 1950,
 };
 
 function resolvePan(role: RelativeRole | null): number {
@@ -265,9 +281,10 @@ function resolveVoRequest(
 }
 
 /**
- * Coordinates the Web Audio mixing graph (`sfxGain` + `voGain` -> `masterGain` ->
+ * Coordinates the Web Audio mixing graph (`sfxGain` + `voGain` + `bgmGain` -> `masterGain` ->
  * `DynamicsCompressorNode` -> `destination`), public-info SFX layering, relative panning,
- * v2 VO pack arbitration/ducking, and Safari `audioSession` / W3C `interrupted` recovery.
+ * v2 VO pack arbitration/ducking, lazy-loaded `牌桌配乐` (`TableBgm`) playback/ducking,
+ * and Safari `audioSession` / W3C `interrupted` recovery.
  */
 export function createAudioEventRouter(
   options: AudioEventRouterOptions = {},
@@ -296,11 +313,73 @@ export function createAudioEventRouter(
 
   let voManager!: VoManager;
   let banterVoicePlayer!: BanterVoicePlayer;
+  let bgmPlayer!: BgmPlayer;
+
+  let ctx: AudioContextLike | null = null;
+  let masterGain: GainNodeLike | null = null;
+  let sfxGain: GainNodeLike | null = null;
+  let voGain: GainNodeLike | null = null;
+  let bgmGain: GainNodeLike | null = null;
+  let compressor: DynamicsCompressorNodeLike | null = null;
+  let lastHoverAt = -Infinity;
+  let desiredVoicePacks: string[] = [];
+  let tableActive = false;
+  let stingerDuckTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
+  let stingerDuckUntilMs = 0;
+  let stingerDuckActive = false;
+  let disposed = false;
+
+  const listeners = new Set<AudioStatusListener>();
+
+  function clearStingerDuckTimer(): void {
+    if (stingerDuckTimer !== null) {
+      globalThis.clearTimeout(stingerDuckTimer);
+      stingerDuckTimer = null;
+    }
+    stingerDuckUntilMs = 0;
+    stingerDuckActive = false;
+  }
+
+  function syncBgmDucking(): void {
+    if (disposed || !bgmPlayer) {
+      return;
+    }
+    const isDucked =
+      banterVoicePlayer.isPlaying() ||
+      (voManager.isHighPriorityActive?.() ?? false) ||
+      stingerDuckActive;
+    bgmPlayer.setDucked(isDucked, ctx, bgmGain);
+  }
+
+  function triggerStingerDuck(slot: SfxSlotId): void {
+    const durationMs = BGM_STINGER_DUCK_MS[slot];
+    if (!durationMs) {
+      return;
+    }
+    const untilMs = Date.now() + durationMs;
+    if (untilMs > stingerDuckUntilMs) {
+      stingerDuckUntilMs = untilMs;
+    }
+    stingerDuckActive = true;
+    if (stingerDuckTimer !== null) {
+      globalThis.clearTimeout(stingerDuckTimer);
+    }
+    const remainingMs = Math.max(1, stingerDuckUntilMs - Date.now());
+    stingerDuckTimer = globalThis.setTimeout(() => {
+      stingerDuckTimer = null;
+      stingerDuckUntilMs = 0;
+      stingerDuckActive = false;
+      syncBgmDucking();
+    }, remainingMs);
+    syncBgmDucking();
+  }
+
   voManager =
     options.voManager ??
     createVoManager({
       fetchFn: options.fetchFn,
       isExternalVoiceActive: () => banterVoicePlayer.isPlaying(),
+      onHighPriorityChange: () => syncBgmDucking(),
     });
   banterVoicePlayer =
     options.banterVoicePlayer ??
@@ -309,6 +388,20 @@ export function createAudioEventRouter(
       isExternalVoiceActive: () => voManager.isDucking(),
       onPreFirstChunkFailure: emitBanterVoiceFailure,
     });
+  bgmPlayer =
+    options.bgmPlayer ??
+    createBgmPlayer({
+      fetchFn: options.fetchFn,
+      onStateChange: () => {
+        if (!disposed) {
+          notify();
+        }
+      },
+    });
+
+  const unsubscribeBanterState = banterVoicePlayer.subscribe(() => {
+    syncBgmDucking();
+  });
 
   function clampUnitVolume(value: number, fallback: number): number {
     if (typeof value !== "number" || !Number.isFinite(value)) {
@@ -320,10 +413,16 @@ export function createAudioEventRouter(
   function normalizePreferences(
     input: DevicePreferences,
     fallbackVoiceVolume = 1,
+    fallbackBgmVolume = DEFAULT_BGM_VOLUME,
+    fallbackBgmTrackId = DEFAULT_BGM_TRACK_ID,
   ): DevicePreferences {
     return {
       ...input,
       voice_volume: clampUnitVolume(input.voice_volume, fallbackVoiceVolume),
+      bgm_enabled:
+        typeof input.bgm_enabled === "boolean" ? input.bgm_enabled : true,
+      bgm_volume: clampUnitVolume(input.bgm_volume, fallbackBgmVolume),
+      bgm_track_id: normalizeBgmTrackId(input.bgm_track_id, fallbackBgmTrackId),
       tile_call_voice_enabled: Boolean(input.tile_call_voice_enabled),
       banter_voice_enabled: Boolean(input.banter_voice_enabled),
     };
@@ -332,16 +431,22 @@ export function createAudioEventRouter(
   let prefs: DevicePreferences = normalizePreferences(
     options.initialPreferences ?? defaultDevicePreferences(),
   );
-  let ctx: AudioContextLike | null = null;
-  let masterGain: GainNodeLike | null = null;
-  let sfxGain: GainNodeLike | null = null;
-  let voGain: GainNodeLike | null = null;
-  let compressor: DynamicsCompressorNodeLike | null = null;
-  let lastHoverAt = -Infinity;
-  let desiredVoicePacks: string[] = [];
-  let disposed = false;
 
-  const listeners = new Set<AudioStatusListener>();
+  function syncBgm(): void {
+    if (disposed) {
+      return;
+    }
+    bgmPlayer.sync({
+      ctx,
+      bgmGain,
+      tableActive,
+      enabled: prefs.bgm_enabled,
+      muted: prefs.muted,
+      baseVolume: prefs.bgm_volume,
+      trackId: prefs.bgm_track_id,
+    });
+    syncBgmDucking();
+  }
 
   function applyAudioSession(): void {
     try {
@@ -368,6 +473,10 @@ export function createAudioEventRouter(
       masterVolume: prefs.master_volume,
       sfxVolume: prefs.sfx_volume,
       voiceVolume: prefs.voice_volume,
+      bgmEnabled: prefs.bgm_enabled,
+      bgmVolume: prefs.bgm_volume,
+      bgmTrackId: prefs.bgm_track_id,
+      bgmPlaying: bgmPlayer.isPlaying(),
       tileCallVoiceEnabled: prefs.tile_call_voice_enabled,
       banterVoiceEnabled: prefs.banter_voice_enabled,
       backendMode: sfxBackend.getMode(),
@@ -385,7 +494,9 @@ export function createAudioEventRouter(
   const handleStateChange = (): void => {
     if (!disposed && ctx !== null && ctx.state !== "running") {
       banterVoicePlayer.flush();
+      clearStingerDuckTimer();
     }
+    syncBgm();
     notify();
   };
 
@@ -401,7 +512,10 @@ export function createAudioEventRouter(
       // Only resume from 'suspended'; never call resume() while W3C 'interrupted'.
       ctx
         .resume()
-        .then(() => notify())
+        .then(() => {
+          syncBgm();
+          notify();
+        })
         .catch(() => notify());
     }
     notify();
@@ -467,8 +581,13 @@ export function createAudioEventRouter(
     voGain = created.createGain();
     voGain.gain.value = prefs.voice_volume;
 
+    // Create bgmGain 4th so gainNodes[1] (sfxGain) and gainNodes[2] (voGain) indices stay stable.
+    bgmGain = created.createGain();
+    bgmGain.gain.value = 0;
+
     sfxGain.connect(masterGain);
     voGain.connect(masterGain);
+    bgmGain.connect(masterGain);
     masterGain.connect(compressor);
     compressor.connect(created.destination);
 
@@ -540,6 +659,8 @@ export function createAudioEventRouter(
       const normalized = normalizePreferences(
         nextPreferences,
         prev.voice_volume,
+        prev.bgm_volume,
+        prev.bgm_track_id,
       );
       const sessionChanged =
         prev.ios_audio_session !== normalized.ios_audio_session;
@@ -548,6 +669,11 @@ export function createAudioEventRouter(
         prev.master_volume !== normalized.master_volume;
       const sfxChanged = prev.sfx_volume !== normalized.sfx_volume;
       const voiceChanged = prev.voice_volume !== normalized.voice_volume;
+      const bgmChanged =
+        prev.muted !== normalized.muted ||
+        prev.bgm_enabled !== normalized.bgm_enabled ||
+        prev.bgm_volume !== normalized.bgm_volume ||
+        prev.bgm_track_id !== normalized.bgm_track_id;
       const banterDisabled =
         prev.banter_voice_enabled && !normalized.banter_voice_enabled;
 
@@ -564,6 +690,25 @@ export function createAudioEventRouter(
         syncSfx: sfxChanged,
         syncVoice: voiceChanged,
       });
+      if (bgmChanged) {
+        syncBgm();
+      }
+      notify();
+    },
+
+    setTableActive(active: boolean): void {
+      if (disposed) {
+        return;
+      }
+      const next = Boolean(active);
+      if (tableActive === next) {
+        return;
+      }
+      tableActive = next;
+      if (!tableActive) {
+        clearStingerDuckTimer();
+      }
+      syncBgm();
       notify();
     },
 
@@ -601,9 +746,14 @@ export function createAudioEventRouter(
       if (audioCtx.state === "suspended") {
         audioCtx
           .resume()
-          .then(() => notify())
+          .then(() => {
+            syncBgm();
+            notify();
+          })
           .catch(() => notify());
         playSilentUnlockBuffer(audioCtx);
+      } else if (audioCtx.state === "running") {
+        syncBgm();
       }
       notify();
       return true;
@@ -667,6 +817,7 @@ export function createAudioEventRouter(
         sfxBackend.play(audioCtx, sfxGain, sfxMapping.slot, {
           pan: sfxMapping.pan,
         });
+        triggerStingerDuck(sfxMapping.slot);
       }
 
       if (voMapping !== null) {
@@ -728,6 +879,8 @@ export function createAudioEventRouter(
         return;
       }
       disposed = true;
+      clearStingerDuckTimer();
+      unsubscribeBanterState();
       if (documentTarget) {
         documentTarget.removeEventListener(
           "visibilitychange",
@@ -738,6 +891,7 @@ export function createAudioEventRouter(
         ctx.removeEventListener("statechange", handleStateChange);
         void ctx.close?.().catch(() => {});
       }
+      bgmPlayer.dispose();
       banterVoicePlayer.dispose();
       voManager.dispose();
       sfxBackend.dispose();
@@ -747,6 +901,7 @@ export function createAudioEventRouter(
       masterGain = null;
       sfxGain = null;
       voGain = null;
+      bgmGain = null;
       compressor = null;
     },
   };

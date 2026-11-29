@@ -1,13 +1,14 @@
 import type { IosAudioSessionMode } from "../preferences/devicePreferences";
 import type { RelativeRole } from "../presentation/semanticEvents";
 import type { Seat } from "../protocol/generated/Seat";
+import type { BgmTrackId } from "./bgmSchema";
 import type {
   VoicePackManifest,
   VoiceSlotId,
   VoiceSpriteSlice,
 } from "./voicePackSchema";
 
-export type { VoicePackManifest, VoiceSlotId, VoiceSpriteSlice };
+export type { BgmTrackId, VoicePackManifest, VoiceSlotId, VoiceSpriteSlice };
 
 export type SfxSlotId =
   | "hover"
@@ -109,6 +110,9 @@ export interface AudioScheduledSourceNodeLike extends AudioNodeLike {
 export interface AudioBufferSourceNodeLike extends AudioScheduledSourceNodeLike {
   buffer: AudioBufferLike | null;
   readonly playbackRate: AudioParamLike;
+  loop?: boolean;
+  loopStart?: number;
+  loopEnd?: number;
 }
 
 export interface OscillatorNodeLike extends AudioScheduledSourceNodeLike {
@@ -220,6 +224,10 @@ export interface AudioStatus {
   readonly masterVolume: number;
   readonly sfxVolume: number;
   readonly voiceVolume: number;
+  readonly bgmEnabled: boolean;
+  readonly bgmVolume: number;
+  readonly bgmTrackId: BgmTrackId;
+  readonly bgmPlaying: boolean;
   readonly tileCallVoiceEnabled: boolean;
   readonly banterVoiceEnabled: boolean;
   readonly backendMode: SfxBackendMode;

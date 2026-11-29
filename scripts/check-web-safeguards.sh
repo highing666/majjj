@@ -216,12 +216,13 @@ for (const atlasJsonPath of collectFiles(atlasDir).filter((f) => /@2x\.json$/i.t
   }
 }
 
-// 4. SFX AudioSprite .m4a budget: <= 307200 bytes (300 KB) AND parsed mvhd duration < 15.0 s
-// (Scoped strictly to sfx-sprite*.m4a; VoicePack AudioSprites under assets/vo/ have their own budget.)
-const MAX_M4A_BYTES = 307200;
-const MAX_M4A_DURATION_SEC = 15.0;
+// 4. SFX AudioSprite .m4a budget (ADR-0018): <= 614400 bytes (600 KiB) AND parsed mvhd duration <= 25.0 s
+// (Scoped strictly to sfx-sprite*.m4a; VoicePack under assets/vo/ and TableBgm under assets/bgm/ have their own budgets.)
+const MAX_M4A_BYTES = 600 * 1024;
+const MAX_M4A_DURATION_SEC = 25.0;
 const m4aFiles = [];
 const srcSpriteM4a = path.join(srcAssetsDir, "audio", "sfx-sprite.m4a");
+const srcSpriteJson = path.join(srcAssetsDir, "audio", "sfx-sprite.json");
 if (!fs.existsSync(srcSpriteM4a)) {
   failures.push("missing web/src/assets/audio/sfx-sprite.m4a");
 } else {
@@ -230,8 +231,12 @@ if (!fs.existsSync(srcSpriteM4a)) {
 
 if (fs.existsSync(distDir)) {
   const distVoPrefix = path.join(distAssetsDir, "vo") + path.sep;
+  const distBgmPrefix = path.join(distAssetsDir, "bgm") + path.sep;
   const distM4as = collectFiles(distAssetsDir).filter(
-    (f) => !f.startsWith(distVoPrefix) && /^sfx-sprite.*\.m4a$/i.test(path.basename(f)),
+    (f) =>
+      !f.startsWith(distVoPrefix) &&
+      !f.startsWith(distBgmPrefix) &&
+      /^sfx-sprite.*\.m4a$/i.test(path.basename(f)),
   );
   if (distM4as.length === 0) {
     failures.push("web/dist/assets/ contains no built sfx-sprite .m4a AudioSprite");
@@ -240,6 +245,7 @@ if (fs.existsSync(distDir)) {
   }
 }
 
+let srcSpriteDurationSec = null;
 for (const file of m4aFiles) {
   try {
     const bytes = fs.statSync(file).size;
@@ -247,11 +253,76 @@ for (const file of m4aFiles) {
       failures.push(`${path.relative(cwd, file)}: size ${bytes} bytes exceeds ${MAX_M4A_BYTES} bytes`);
     }
     const sec = readM4aDurationSeconds(file);
-    if (!(sec > 0 && sec < MAX_M4A_DURATION_SEC)) {
-      failures.push(`${path.relative(cwd, file)}: mvhd duration ${sec.toFixed(3)}s must be > 0 and < ${MAX_M4A_DURATION_SEC}s`);
+    if (!(sec > 0 && sec <= MAX_M4A_DURATION_SEC)) {
+      failures.push(`${path.relative(cwd, file)}: mvhd duration ${sec.toFixed(3)}s must be > 0 and <= ${MAX_M4A_DURATION_SEC}s`);
+    }
+    if (file === srcSpriteM4a) {
+      srcSpriteDurationSec = sec;
     }
   } catch (err) {
     failures.push(`${path.relative(cwd, file)}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+if (!fs.existsSync(srcSpriteJson)) {
+  failures.push("missing web/src/assets/audio/sfx-sprite.json");
+} else {
+  try {
+    const audioTypesSrc = fs.readFileSync(path.join(srcRoot, "lib", "audio", "audioTypes.ts"), "utf8");
+    const slotsMatch = audioTypesSrc.match(/export const ALL_SFX_SLOTS[\s\S]*?=\s*\[([\s\S]*?)\];/);
+    if (!slotsMatch) {
+      throw new Error("Could not locate ALL_SFX_SLOTS in web/src/lib/audio/audioTypes.ts");
+    }
+    const canonicalSfxSlots = [...slotsMatch[1].matchAll(/"([a-z0-9_]+)"/g)].map((m) => m[1]);
+    if (canonicalSfxSlots.length !== 15) {
+      throw new Error(`Expected 15 canonical SFX slots in audioTypes.ts, parsed ${canonicalSfxSlots.length}`);
+    }
+    const manifest = JSON.parse(fs.readFileSync(srcSpriteJson, "utf8"));
+    if (!(typeof manifest.duration === "number" && manifest.duration > 0 && manifest.duration <= MAX_M4A_DURATION_SEC)) {
+      failures.push(`web/src/assets/audio/sfx-sprite.json: invalid duration ${manifest.duration}`);
+    }
+    const ordered = [];
+    for (const slot of canonicalSfxSlots) {
+      const clips = manifest.slots?.[slot];
+      if (!Array.isArray(clips) || clips.length === 0) {
+        failures.push(`web/src/assets/audio/sfx-sprite.json: missing or empty slot "${slot}"`);
+        continue;
+      }
+      for (let i = 0; i < clips.length; i += 1) {
+        const tuple = clips[i];
+        if (
+          !Array.isArray(tuple) ||
+          tuple.length !== 2 ||
+          typeof tuple[0] !== "number" ||
+          typeof tuple[1] !== "number" ||
+          !Number.isFinite(tuple[0]) ||
+          !Number.isFinite(tuple[1]) ||
+          tuple[0] < 0 ||
+          tuple[1] <= 0
+        ) {
+          failures.push(`web/src/assets/audio/sfx-sprite.json: invalid slice tuple for ${slot}[${i}]`);
+          continue;
+        }
+        const end = tuple[0] + tuple[1];
+        if (typeof manifest.duration === "number" && end > manifest.duration + 0.001) {
+          failures.push(`web/src/assets/audio/sfx-sprite.json: ${slot}[${i}] end ${end.toFixed(4)}s > manifest.duration ${manifest.duration}s`);
+        }
+        if (srcSpriteDurationSec !== null && end > srcSpriteDurationSec + 0.05) {
+          failures.push(`web/src/assets/audio/sfx-sprite.json: ${slot}[${i}] end ${end.toFixed(4)}s > container duration ${srcSpriteDurationSec.toFixed(4)}s`);
+        }
+        ordered.push({ label: `${slot}[${i}]`, start: tuple[0], dur: tuple[1] });
+      }
+    }
+    ordered.sort((a, b) => a.start - b.start);
+    for (let i = 1; i < ordered.length; i += 1) {
+      const prev = ordered[i - 1];
+      const cur = ordered[i];
+      if (cur.start < prev.start + prev.dur - 1e-6) {
+        failures.push(`web/src/assets/audio/sfx-sprite.json: ${cur.label} overlaps ${prev.label}`);
+      }
+    }
+  } catch (err) {
+    failures.push(`web/src/assets/audio/sfx-sprite.json: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
 
@@ -430,6 +501,131 @@ function validateVoicePackRoot(voRoot) {
 validateVoicePackRoot(path.join(publicDir, "assets", "vo"));
 if (fs.existsSync(distDir)) {
   validateVoicePackRoot(path.join(distAssetsDir, "vo"));
+}
+
+// 5b. TableBgm gate (ADR-0018: web/public/assets/bgm & web/dist/assets/bgm parity, budget, container duration)
+function loadBgmTrackIds() {
+  const schemaPath = path.join(srcRoot, "lib", "audio", "bgmSchema.ts");
+  const src = fs.readFileSync(schemaPath, "utf8");
+  const match = src.match(/export const BGM_TRACK_IDS\s*=\s*\[([\s\S]*?)\]\s*as const;/);
+  if (!match) {
+    throw new Error(`Could not locate BGM_TRACK_IDS in ${path.relative(cwd, schemaPath)}`);
+  }
+  const ids = [...match[1].matchAll(/"([a-z0-9_]+)"/g)].map((m) => m[1]);
+  if (ids.length === 0) {
+    throw new Error(`Parsed 0 BGM_TRACK_IDS from ${path.relative(cwd, schemaPath)}`);
+  }
+  return ids;
+}
+
+const BGM_CANONICAL_IDS = loadBgmTrackIds();
+const MAX_BGM_TRACK_BYTES = Math.floor(2.5 * 1024 * 1024); // 2.5 MiB per ADR-0018
+const MAX_BGM_TOTAL_BYTES = 5 * 1024 * 1024; // 5.0 MiB total per ADR-0018
+
+function validateBgmRoot(bgmRoot) {
+  const relRoot = path.relative(cwd, bgmRoot);
+  if (!fs.existsSync(bgmRoot)) {
+    failures.push(`${relRoot}: missing TableBgm directory`);
+    return null;
+  }
+  const manifestPath = path.join(bgmRoot, "manifest.json");
+  if (!fs.existsSync(manifestPath)) {
+    failures.push(`${relRoot}: missing manifest.json`);
+    return null;
+  }
+
+  const rawManifestText = fs.readFileSync(manifestPath, "utf8");
+  const fileSizes = new Map();
+  let totalBytes = 0;
+
+  try {
+    const manifest = JSON.parse(rawManifestText);
+    if (!BGM_CANONICAL_IDS.includes(manifest.defaultTrackId)) {
+      failures.push(`${relRoot}/manifest.json: invalid defaultTrackId "${manifest.defaultTrackId}"`);
+    }
+    if (!Array.isArray(manifest.tracks)) {
+      failures.push(`${relRoot}/manifest.json: tracks must be an array`);
+      return null;
+    }
+    const trackById = new Map();
+    for (const track of manifest.tracks) {
+      if (track && typeof track.id === "string") {
+        trackById.set(track.id, track);
+      }
+    }
+    for (const id of BGM_CANONICAL_IDS) {
+      const track = trackById.get(id);
+      if (!track) {
+        failures.push(`${relRoot}/manifest.json: missing canonical track "${id}"`);
+        continue;
+      }
+      if (track.loop !== true) {
+        failures.push(`${relRoot}/manifest.json: track "${id}" must set loop: true`);
+      }
+      if (typeof track.file !== "string" || !track.file.endsWith(".m4a")) {
+        failures.push(`${relRoot}/manifest.json: track "${id}" invalid .m4a file "${track.file}"`);
+        continue;
+      }
+      const audioPath = path.join(bgmRoot, track.file);
+      if (!fs.existsSync(audioPath)) {
+        failures.push(`${relRoot}: missing audio file "${track.file}" for track "${id}"`);
+        continue;
+      }
+      const bytes = fs.statSync(audioPath).size;
+      fileSizes.set(track.file, bytes);
+      if (bytes <= 1024) {
+        failures.push(`${relRoot}/${track.file}: file too small (${bytes} bytes)`);
+      }
+      if (bytes > MAX_BGM_TRACK_BYTES) {
+        failures.push(`${relRoot}/${track.file}: size ${bytes} bytes exceeds ${MAX_BGM_TRACK_BYTES} bytes (2.5 MiB)`);
+      }
+      if (typeof track.sizeBytes === "number" && track.sizeBytes !== bytes) {
+        failures.push(`${relRoot}/${track.file}: size ${bytes} bytes != manifest sizeBytes ${track.sizeBytes}`);
+      }
+      totalBytes += bytes;
+
+      const mvhdSec = readM4aDurationSeconds(audioPath);
+      if (!(mvhdSec > 0)) {
+        failures.push(`${relRoot}/${track.file}: invalid mvhd duration ${mvhdSec}`);
+      }
+      if (typeof track.durationSec !== "number" || Math.abs(mvhdSec - track.durationSec) > 1.0) {
+        failures.push(
+          `${relRoot}/${track.file}: mvhd duration ${mvhdSec.toFixed(3)}s diverges from manifest durationSec ${track.durationSec}`,
+        );
+      }
+      if (hasAfinfo) {
+        const out = execFileSync("/usr/bin/afinfo", [audioPath], { encoding: "utf8" });
+        const m = out.match(/estimated duration:\s*([0-9.]+)\s*sec/);
+        if (!m || !(Number(m[1]) > 0)) {
+          failures.push(`${relRoot}/${track.file}: afinfo reported invalid duration`);
+        }
+      }
+    }
+    if (totalBytes > MAX_BGM_TOTAL_BYTES) {
+      failures.push(`${relRoot}: total TableBgm .m4a size ${totalBytes} bytes exceeds ${MAX_BGM_TOTAL_BYTES} bytes (5.0 MiB)`);
+    }
+  } catch (err) {
+    failures.push(`${relRoot}/manifest.json: ${err instanceof Error ? err.message : String(err)}`);
+    return null;
+  }
+
+  return { rawManifestText, fileSizes };
+}
+
+const publicBgmInfo = validateBgmRoot(path.join(publicDir, "assets", "bgm"));
+if (fs.existsSync(distDir)) {
+  const distBgmInfo = validateBgmRoot(path.join(distAssetsDir, "bgm"));
+  if (publicBgmInfo && distBgmInfo) {
+    if (publicBgmInfo.rawManifestText !== distBgmInfo.rawManifestText) {
+      failures.push("web/dist/assets/bgm/manifest.json differs from web/public/assets/bgm/manifest.json");
+    }
+    for (const [file, pubBytes] of publicBgmInfo.fileSizes.entries()) {
+      const distBytes = distBgmInfo.fileSizes.get(file);
+      if (distBytes !== pubBytes) {
+        failures.push(`web/dist/assets/bgm/${file} size (${distBytes}) differs from web/public/assets/bgm/${file} (${pubBytes})`);
+      }
+    }
+  }
 }
 
 // 6. PWA manifest integrity (web/public/manifest.webmanifest + icons + web/dist parity)

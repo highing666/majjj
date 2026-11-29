@@ -31,6 +31,9 @@ describe("devicePreferences", () => {
       master_volume: 0.85,
       sfx_volume: 1,
       voice_volume: 1,
+      bgm_enabled: true,
+      bgm_volume: 0.28,
+      bgm_track_id: "tea_lounge",
       muted: false,
       tile_call_voice_enabled: true,
       banter_voice_enabled: true,
@@ -45,6 +48,9 @@ describe("devicePreferences", () => {
       master_volume: 1.8,
       sfx_volume: -0.4,
       voice_volume: 1.4,
+      bgm_enabled: false,
+      bgm_volume: 1.5,
+      bgm_track_id: "night_banquet",
       muted: true,
       tile_call_voice_enabled: false,
       banter_voice_enabled: false,
@@ -58,6 +64,9 @@ describe("devicePreferences", () => {
       master_volume: 1,
       sfx_volume: 0,
       voice_volume: 1,
+      bgm_enabled: false,
+      bgm_volume: 1,
+      bgm_track_id: "night_banquet",
       muted: true,
       tile_call_voice_enabled: false,
       banter_voice_enabled: false,
@@ -69,9 +78,11 @@ describe("devicePreferences", () => {
 
     const clampedLow = store.update({
       voice_volume: -0.25,
+      bgm_volume: -0.5,
       human_voice_pack_id: "human_male",
     });
     expect(clampedLow.voice_volume).toBe(0);
+    expect(clampedLow.bgm_volume).toBe(0);
     expect(clampedLow.human_voice_pack_id).toBe("human_male");
 
     const reloaded = createDevicePreferencesStore(raw, {
@@ -92,6 +103,9 @@ describe("devicePreferences", () => {
       master_volume: 0.85,
       sfx_volume: 1,
       voice_volume: 1,
+      bgm_enabled: true,
+      bgm_volume: 0.28,
+      bgm_track_id: "tea_lounge",
       muted: false,
       tile_call_voice_enabled: true,
       banter_voice_enabled: true,
@@ -107,6 +121,9 @@ describe("devicePreferences", () => {
         master_volume: "loud",
         sfx_volume: Number.NaN,
         voice_volume: Number.POSITIVE_INFINITY,
+        bgm_enabled: "yes",
+        bgm_volume: Number.NaN,
+        bgm_track_id: "nonexistent_track",
         muted: "yes",
         tile_call_voice_enabled: 0,
         banter_voice_enabled: "false",
@@ -124,6 +141,9 @@ describe("devicePreferences", () => {
       master_volume: 0.85,
       sfx_volume: 1,
       voice_volume: 1,
+      bgm_enabled: true,
+      bgm_volume: 0.28,
+      bgm_track_id: "tea_lounge",
       muted: false,
       tile_call_voice_enabled: true,
       banter_voice_enabled: true,
@@ -208,6 +228,9 @@ describe("devicePreferences", () => {
         master_volume: 0.7,
         sfx_volume: 0.8,
         voice_volume: 0.9,
+        bgm_enabled: true,
+        bgm_volume: 0.28,
+        bgm_track_id: "tea_lounge",
         muted: false,
         tile_call_voice_enabled: true,
         banter_voice_enabled: true,
@@ -224,6 +247,28 @@ describe("devicePreferences", () => {
       ) as Record<string, unknown>;
       expect("hide_banter_bubble_with_voice" in persisted).toBe(false);
       expect(persisted.master_volume).toBe(0.75);
+      expect(persisted.bgm_enabled).toBe(true);
+      expect(persisted.bgm_volume).toBe(0.28);
+      expect(persisted.bgm_track_id).toBe("tea_lounge");
     }
+  });
+
+  it("keeps ios_audio_session strictly decoupled from bgm_enabled and normalizes invalid bgm_track_id on update", () => {
+    const raw = createMemoryStorage();
+    const store = createDevicePreferencesStore(raw, {
+      defaultConfirmDiscard: false,
+    });
+
+    expect(store.update({ ios_audio_session: "ambient" }).bgm_enabled).toBe(true);
+    expect(store.update({ ios_audio_session: "playback" }).bgm_enabled).toBe(true);
+
+    store.update({ bgm_enabled: false });
+    expect(store.update({ ios_audio_session: "ambient" }).bgm_enabled).toBe(false);
+    expect(store.update({ ios_audio_session: "playback" }).bgm_enabled).toBe(false);
+
+    const normalized = store.update({
+      bgm_track_id: "invalid_track" as never,
+    });
+    expect(normalized.bgm_track_id).toBe("tea_lounge");
   });
 });

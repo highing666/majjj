@@ -42,11 +42,17 @@ export interface VoManagerOptions {
    * `sfxGain` ducking remains held until both tracks finish.
    */
   readonly isExternalVoiceActive?: () => boolean;
+  /**
+   * Optional listener notified when non-discard high-priority `VoicePack` calls
+   * (Hu / RobKong / Kong / Pon / Chi / QuickEmote) transition between active and idle.
+   */
+  readonly onHighPriorityChange?: (active: boolean) => void;
 }
 
 export interface VoManager {
   getCachedPackIds(): string[];
   isDucking(): boolean;
+  isHighPriorityActive(): boolean;
   preloadPack(ctx: AudioContextLike, packId: string): Promise<boolean>;
   triggerVo(
     ctx: AudioContextLike,
@@ -132,6 +138,7 @@ export function rampSfxGain(
 export function createVoManager(options: VoManagerOptions = {}): VoManager {
   const fetchFn = options.fetchFn ?? defaultFetch();
   const isExternalVoiceActive = options.isExternalVoiceActive ?? (() => false);
+  const onHighPriorityChange = options.onHighPriorityChange;
 
   // Map preserves insertion order: oldest = first key, newest = last key.
   const packCache = new Map<string, CachedPack>();
@@ -142,10 +149,27 @@ export function createVoManager(options: VoManagerOptions = {}): VoManager {
   let nextToken = 1;
   let currentBaseSfxVolume = 1;
   const seatRequestSeq = new Map<string, number>();
+  let lastHighPriorityActive = false;
   let disposed = false;
 
   function hasAnyActiveVo(): boolean {
     return activeVo !== null || activeEmotes.size > 0;
+  }
+
+  function hasHighPriorityVo(): boolean {
+    return (
+      (activeVo !== null && activeVo.category !== "Discard") ||
+      activeEmotes.size > 0
+    );
+  }
+
+  function notifyHighPriorityIfChanged(): void {
+    const next = hasHighPriorityVo();
+    if (next === lastHighPriorityActive) {
+      return;
+    }
+    lastHighPriorityActive = next;
+    onHighPriorityChange?.(next);
   }
 
   function touchLru(packId: string, entry: CachedPack): void {
@@ -301,6 +325,9 @@ export function createVoManager(options: VoManagerOptions = {}): VoManager {
         }
         activeVo = null;
       }
+      if (!disposed) {
+        notifyHighPriorityIfChanged();
+      }
       if (!disposed && !hasAnyActiveVo() && !isExternalVoiceActive()) {
         rampSfxGain(ctx, sfxGain, currentBaseSfxVolume);
       }
@@ -308,6 +335,7 @@ export function createVoManager(options: VoManagerOptions = {}): VoManager {
 
     try {
       source.start(ctx.currentTime, startSec, durationSec);
+      notifyHighPriorityIfChanged();
       return true;
     } catch {
       if (isEmote) {
@@ -317,6 +345,7 @@ export function createVoManager(options: VoManagerOptions = {}): VoManager {
       } else if (activeVo?.token === token) {
         activeVo = null;
       }
+      notifyHighPriorityIfChanged();
       if (!wasDucking && !hasAnyActiveVo() && !isExternalVoiceActive()) {
         rampSfxGain(ctx, sfxGain, currentBaseSfxVolume);
       }
@@ -331,6 +360,10 @@ export function createVoManager(options: VoManagerOptions = {}): VoManager {
 
     isDucking(): boolean {
       return hasAnyActiveVo();
+    },
+
+    isHighPriorityActive(): boolean {
+      return hasHighPriorityVo();
     },
 
     async preloadPack(ctx: AudioContextLike, packId: string): Promise<boolean> {
@@ -407,6 +440,7 @@ export function createVoManager(options: VoManagerOptions = {}): VoManager {
         stopSourceQuietly(emote.source);
       }
       activeEmotes.clear();
+      notifyHighPriorityIfChanged();
       if (hadActive && ctx && sfxGain && !isExternalVoiceActive()) {
         rampSfxGain(ctx, sfxGain, baseSfxVolume);
       }
@@ -422,6 +456,7 @@ export function createVoManager(options: VoManagerOptions = {}): VoManager {
         stopSourceQuietly(emote.source);
       }
       activeEmotes.clear();
+      lastHighPriorityActive = false;
       packCache.clear();
       inflightPacks.clear();
       seatRequestSeq.clear();
