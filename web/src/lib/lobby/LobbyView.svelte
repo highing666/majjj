@@ -429,7 +429,10 @@
 {/snippet}
 
 {#if showPwaHint}
-  <aside class="banner pwa-hint-banner" aria-label="iPhone 全屏提示">
+  <aside
+    class="banner pwa-hint-banner lobby-surface"
+    aria-label="iPhone 全屏提示"
+  >
     <div class="pwa-hint-copy">
       <strong class="pwa-hint-title">iPhone 全屏打牌更畅快</strong>
       <span class="pwa-hint-desc">
@@ -459,7 +462,10 @@
   </aside>
 {/if}
 
-<section class="lobby-grid" class:lobby-grid-single={!tableModel.showLanPanel}>
+<section
+  class="lobby-grid lobby-surface"
+  class:lobby-grid-single={!tableModel.showLanPanel}
+>
   <div class="lobby-main">
     <div class="card">
       <div class="section-head">
@@ -806,8 +812,12 @@
   }
 
   .pwa-hint-banner {
-    background: linear-gradient(180deg, #f3faf7 0%, var(--jade-soft) 100%);
-    border-color: #9ed4be;
+    background: linear-gradient(
+      180deg,
+      rgba(16, 46, 42, 0.86) 0%,
+      rgba(12, 34, 34, 0.88) 100%
+    );
+    border-color: var(--jade-border, #9ed4be);
     color: var(--ink);
     padding: 10px 14px;
     gap: 10px 14px;
@@ -824,7 +834,7 @@
   .pwa-hint-title {
     font-size: 13px;
     line-height: 1.3;
-    color: var(--jade);
+    color: var(--jade-text, var(--jade));
   }
 
   .pwa-hint-desc {
@@ -905,16 +915,28 @@
   .text-input,
   .select-input {
     width: 100%;
-    border: 1px solid var(--border);
+    border: 1px solid var(--input-border, var(--border));
     border-radius: 10px;
     padding: 9px 12px;
-    background: #fff;
+    background: var(--input-bg, #fff);
+    color: var(--input-ink, var(--ink));
+    color-scheme: var(--control-color-scheme, light);
+  }
+
+  .text-input::placeholder {
+    color: var(--ink-muted);
+    opacity: 0.78;
+  }
+
+  .select-input option {
+    background-color: var(--option-bg, #fff);
+    color: var(--option-ink, #241b14);
   }
 
   .hint-ok {
     margin: 0;
     font-size: 12px;
-    color: var(--jade);
+    color: var(--jade-text, var(--jade));
   }
 
   .recent-nicknames-row {
@@ -940,9 +962,9 @@
   }
 
   .nickname-chip-active {
-    border-color: var(--accent);
-    background: #fff3e8;
-    color: var(--accent);
+    border-color: var(--border-strong, var(--accent));
+    background: var(--surface-chip-active, #fff3e8);
+    color: var(--accent-text, var(--accent));
     font-weight: 600;
   }
 
@@ -953,7 +975,7 @@
     padding: 12px;
     border-radius: 14px;
     border: 1px solid var(--border);
-    background: #f6efe4;
+    background: var(--surface-inset, #f6efe4);
   }
 
   .ring-row-single {
@@ -981,8 +1003,8 @@
     width: 60px;
     height: 60px;
     border-radius: 999px;
-    border: 1px dashed var(--border);
-    background: #fffaf2;
+    border: 1px dashed var(--border-strong, var(--border));
+    background: var(--surface-elevated, #fffaf2);
     color: var(--ink-muted);
     user-select: none;
   }
@@ -990,7 +1012,7 @@
   .ring-arrow {
     font-size: 18px;
     line-height: 1;
-    color: var(--accent);
+    color: var(--brass-ink, var(--accent));
   }
 
   .ring-direction {
@@ -1003,9 +1025,9 @@
     margin: 10px 0 0;
     padding: 8px 12px;
     border-radius: 10px;
-    border: 1px solid #ecc69e;
-    background: #fff4e5;
-    color: #8a4b08;
+    border: 1px solid var(--surface-warn-border, #ecc69e);
+    background: var(--surface-warn-box, #fff4e5);
+    color: var(--surface-warn-ink, #8a4b08);
     font-size: 13px;
     font-weight: 500;
   }
@@ -1013,7 +1035,7 @@
   .seat-card {
     border: 1px solid var(--border);
     border-radius: 12px;
-    background: #fff;
+    background: var(--surface-elevated, #fff);
     padding: 12px;
     display: flex;
     flex-direction: column;
@@ -1023,7 +1045,7 @@
 
   .seat-mine {
     border-color: var(--accent);
-    background: #fff8f4;
+    background: var(--surface-mine, #fff8f4);
   }
 
   .seat-top {
@@ -1091,9 +1113,9 @@
   }
 
   .tag-persona-style {
-    background: #fff3de;
-    border-color: #e4b668;
-    color: #82490c;
+    background: var(--surface-chip-active, #fff3de);
+    border-color: var(--surface-warn-border, #e4b668);
+    color: var(--surface-warn-ink, #82490c);
   }
 
   .persona-preview {
@@ -1108,8 +1130,8 @@
     height: 42px;
     flex: 0 0 auto;
     border-radius: 10px;
-    border: 1.5px dashed var(--border);
-    background: #f5ede0;
+    border: 1.5px dashed var(--border-strong, var(--border));
+    background: var(--bg-muted, #f5ede0);
     color: var(--ink-muted);
     font-size: 18px;
     font-weight: 800;
@@ -1227,9 +1249,9 @@
   }
 
   .target-seat-chip-active {
-    border-color: var(--accent);
-    background: #fff3e8;
-    color: var(--accent);
+    border-color: var(--border-strong, var(--accent));
+    background: var(--surface-chip-active, #fff3e8);
+    color: var(--accent-text, var(--accent));
   }
 
   .target-seat-reset {
@@ -1250,12 +1272,12 @@
     border-radius: 12px;
     border: 1.5px solid var(--border);
     border-left: 4px solid var(--persona-accent, var(--accent));
-    background: #fffdf9;
+    background: var(--surface-elevated, #fffdf9);
     min-width: 0;
   }
 
   .roster-card-assigned {
-    background: #fff8ef;
+    background: var(--surface-mine, #fff8ef);
     border-color: var(--persona-accent, var(--accent));
   }
 
@@ -1380,8 +1402,9 @@
     align-items: center;
     padding: 12px;
     border-radius: 12px;
-    border: 1px dashed var(--border);
+    border: 1px solid var(--border-strong, var(--border));
     background: #fffaf2;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.24);
   }
 
   .qr-image {
@@ -1421,8 +1444,9 @@
     font-size: 12px;
     padding: 8px 10px;
     border-radius: 8px;
-    background: var(--bg-muted);
-    border: 1px solid var(--border);
+    background: var(--input-bg, var(--bg-muted));
+    border: 1px solid var(--input-border, var(--border));
+    color: var(--input-ink, var(--ink));
   }
 
   .copy-btn {

@@ -1,11 +1,34 @@
 import { Container, Graphics, Sprite, Text, TilingSprite } from "pixi.js";
+import {
+  computeCoverPlacement,
+  DEFAULT_TABLE_FELT_THEME_ID,
+  resolveTableFeltTheme,
+  TABLE_FELT_THEMES,
+  type CoverPlacement,
+  type TableFeltThemeId,
+  type TableFeltThemeSpec,
+} from "./feltTheme";
 import type { TableLayout } from "./layout";
 import type { TileAtlas } from "./tileAtlas";
+
+export {
+  computeCoverPlacement,
+  DEFAULT_TABLE_FELT_THEME_ID,
+  resolveTableFeltTheme,
+  TABLE_FELT_THEMES,
+  type CoverPlacement,
+  type TableFeltThemeId,
+  type TableFeltThemeSpec,
+};
 
 export const FELT_BG = 0x14282e;
 export const SPOTLIGHT_AMBER = 0xffce80;
 export const VIGNETTE_INDIGO = 0x080c1a;
 export const BRASS = 0xd4a857;
+
+export interface FeltBackdropOptions {
+  readonly themeId?: TableFeltThemeId;
+}
 
 /**
  * Safely destroys all display-object children of a Pixi container while preserving shared atlas textures.
@@ -26,114 +49,68 @@ export function disposeContainerChildren(container: Container): void {
   }
 }
 
-function drawArtDecoCorner(
-  g: Graphics,
-  x: number,
-  y: number,
-  sx: number,
-  sy: number,
-  arm: number,
-): void {
-  g.moveTo(x, y + sy * arm)
-    .lineTo(x, y)
-    .lineTo(x + sx * arm, y)
-    .stroke({ width: 2, color: BRASS, alpha: 0.56 });
-
-  const inset = 6;
-  const innerArm = Math.round(arm * 0.52);
-  g.moveTo(x + sx * inset, y + sy * (inset + innerArm))
-    .lineTo(x + sx * inset, y + sy * inset)
-    .lineTo(x + sx * (inset + innerArm), y + sy * inset)
-    .stroke({ width: 1.2, color: BRASS, alpha: 0.36 });
-
-  const px = x + sx * (inset + 4);
-  const py = y + sy * (inset + 4);
-  g.poly([px, py - 3, px + 3, py, px, py + 3, px - 3, py]).fill({
-    color: BRASS,
-    alpha: 0.5,
-  });
-}
-
 /**
- * Renders the Piltover Stage impasto felt, warm amber spotlight, indigo edge vignette,
- * and brass Art Deco corner inlays into `feltLayer`.
+ * Renders the 2K pre-baked stage felt texture using centered `cover` scaling plus a lightweight
+ * edge safety vignette into `feltLayer`. Falls back smoothly to solid deep-teal `FELT_BG`
+ * whenever the stage texture is unavailable or unready.
  */
 export function renderFeltBackdrop(
   feltLayer: Container,
   layout: TableLayout,
   atlas: TileAtlas,
+  options?: FeltBackdropOptions,
 ): void {
   disposeContainerChildren(feltLayer);
 
+  const requestedThemeId = options?.themeId ?? atlas.feltThemeId;
+  const theme = resolveTableFeltTheme(requestedThemeId);
+
   const baseBg = new Graphics();
-  baseBg.rect(0, 0, layout.width, layout.height).fill({ color: FELT_BG });
+  baseBg.label = "table-felt-fallback";
+  baseBg.rect(0, 0, layout.width, layout.height).fill({
+    color: theme.fallbackColor,
+  });
   feltLayer.addChild(baseBg);
 
-  const impastoTile = new TilingSprite({
-    texture: atlas.feltImpastoTexture,
-    width: layout.width,
-    height: layout.height,
-    tileScale: { x: 0.75, y: 0.75 },
-  });
-  feltLayer.addChild(impastoTile);
-
-  const brushOverlay = new TilingSprite({
-    texture: atlas.feltBrushTexture,
-    width: layout.width,
-    height: layout.height,
-    tileScale: { x: 0.85, y: 0.85 },
-    alpha: 0.52,
-  });
-  feltLayer.addChild(brushOverlay);
-
-  const overlay = new Graphics();
-  const rx = Math.max(140, layout.width * 0.42);
-  const ry = Math.max(110, layout.height * 0.4);
-  for (const scale of [1.0, 0.72, 0.46]) {
-    overlay
-      .ellipse(layout.cx, layout.cy, rx * scale, ry * scale)
-      .fill({ color: SPOTLIGHT_AMBER, alpha: 0.042 });
+  const stageTexture = atlas.getFeltTexture(requestedThemeId);
+  if (stageTexture && !stageTexture.destroyed) {
+    const placement = computeCoverPlacement(
+      layout.width,
+      layout.height,
+      stageTexture.width,
+      stageTexture.height,
+    );
+    if (placement !== null) {
+      const stageSprite = new Sprite(stageTexture);
+      stageSprite.label = "table-felt-stage";
+      stageSprite.anchor.set(0.5);
+      stageSprite.position.set(placement.centerX, placement.centerY);
+      stageSprite.width = placement.width;
+      stageSprite.height = placement.height;
+      feltLayer.addChild(stageSprite);
+    }
   }
 
+  const vignette = new Graphics();
+  vignette.label = "table-felt-vignette";
   const vigSteps = [
-    { inset: 0, width: 22, alpha: 0.36 },
-    { inset: 12, width: 28, alpha: 0.22 },
-    { inset: 28, width: 34, alpha: 0.1 },
+    { inset: 0, width: 20, alpha: 0.3 * theme.vignetteAlpha },
+    { inset: 10, width: 26, alpha: 0.18 * theme.vignetteAlpha },
+    { inset: 24, width: 32, alpha: 0.08 * theme.vignetteAlpha },
   ];
-  for (const v of vigSteps) {
-    overlay
+  for (const step of vigSteps) {
+    vignette
       .rect(
-        v.inset,
-        v.inset,
-        Math.max(1, layout.width - v.inset * 2),
-        Math.max(1, layout.height - v.inset * 2),
+        step.inset,
+        step.inset,
+        Math.max(1, layout.width - step.inset * 2),
+        Math.max(1, layout.height - step.inset * 2),
       )
-      .stroke({ width: v.width, color: VIGNETTE_INDIGO, alpha: v.alpha });
+      .stroke({
+        width: step.width,
+        color: theme.vignetteColor,
+        alpha: step.alpha,
+      });
   }
-
-  const pad = layout.isWide ? 10 : 6;
-  const arm = layout.isWide ? 36 : 22;
-  overlay
-    .roundRect(
-      pad - 2,
-      pad - 2,
-      layout.width - (pad - 2) * 2,
-      layout.height - (pad - 2) * 2,
-      12,
-    )
-    .stroke({ width: 1, color: BRASS, alpha: 0.16 });
-
-  drawArtDecoCorner(overlay, pad, pad, 1, 1, arm);
-  drawArtDecoCorner(overlay, layout.width - pad, pad, -1, 1, arm);
-  drawArtDecoCorner(overlay, pad, layout.height - pad, 1, -1, arm);
-  drawArtDecoCorner(
-    overlay,
-    layout.width - pad,
-    layout.height - pad,
-    -1,
-    -1,
-    arm,
-  );
-
-  feltLayer.addChild(overlay);
+  feltLayer.addChild(vignette);
 }

@@ -140,10 +140,17 @@
 
   .select-input {
     width: 100%;
-    border: 1px solid var(--border);
+    border: 1px solid var(--input-border, var(--border));
     border-radius: 10px;
     padding: 9px 12px;
-    background: #fff;
+    background: var(--input-bg, #fff);
+    color: var(--input-ink, var(--ink));
+    color-scheme: var(--control-color-scheme, light);
+  }
+
+  .select-input option {
+    background-color: var(--option-bg, #fff);
+    color: var(--option-ink, #241b14);
   }
 
   .config-compact .select-input {
