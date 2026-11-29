@@ -1,6 +1,8 @@
 import {
   NARROW_PORTRAIT_MAX_WIDTH,
+  normalizeSafeAreaInsets,
   SHORT_LANDSCAPE_MAX_HEIGHT,
+  type SafeAreaInsets,
 } from "../platform/viewportDisplay";
 import type { RelativeSlot } from "./viewModel";
 
@@ -81,6 +83,7 @@ export interface SeatBadgeLayout {
 
 export const MELD_TILE_GAP = 1;
 export const MELD_GROUP_GAP = 8;
+export const BOTTOM_SAFE_TOUCH_BUFFER_PX = 10;
 const OPP_HAND_GAP = 1;
 const TILE_ASPECT = 1.35;
 
@@ -157,6 +160,7 @@ export interface TableLayoutOptions {
   bottomMeldGroupCount?: number;
   viewerClosedCount?: number;
   viewerHasDrawn?: boolean;
+  safeArea?: Partial<SafeAreaInsets>;
 }
 
 export interface TableLayout {
@@ -166,6 +170,9 @@ export interface TableLayout {
   cy: number;
   margin: number;
   topMargin: number;
+  bottomPad: number;
+  safeArea: SafeAreaInsets;
+  safeContentRect: Rect;
   isWide: boolean;
   isShortLandscape: boolean;
   leftWing: Rect;
@@ -439,16 +446,46 @@ function buildRiverLayoutBoxes(params: RiverLayoutBoxesParams): {
   };
 }
 
+interface ResolvedSafeAreaMetrics {
+  safeArea: SafeAreaInsets;
+  safeSide: number;
+  bottomSafeInset: number;
+  safeContentRect: Rect;
+}
+
+function resolveSafeAreaMetrics(
+  width: number,
+  height: number,
+  rawSafeArea?: Partial<SafeAreaInsets>,
+): ResolvedSafeAreaMetrics {
+  const safeArea = normalizeSafeAreaInsets(rawSafeArea);
+  const safeSide = Math.max(safeArea.left, safeArea.right);
+  const bottomSafeInset =
+    safeArea.bottom > 0 ? safeArea.bottom + BOTTOM_SAFE_TOUCH_BUFFER_PX : 0;
+  return {
+    safeArea,
+    safeSide,
+    bottomSafeInset,
+    safeContentRect: {
+      x: safeSide,
+      y: safeArea.top,
+      width: Math.max(0, width - safeSide * 2),
+      height: Math.max(0, height - safeArea.top - bottomSafeInset),
+    },
+  };
+}
+
 function computeTopSafeZones(
   width: number,
   margin: number,
   isShortLandscape: boolean,
+  safeTop = 0,
 ): {
   topLeftSafeRect: Rect;
   topRightSafeRect: Rect;
   safeBottom: number;
 } {
-  const safeY = isShortLandscape ? 5 : 7;
+  const safeY = safeTop + (isShortLandscape ? 5 : 7);
   const safeH = isShortLandscape ? 20 : 26;
   const leftW = clamp(Math.round(width * 0.16), 96, 176);
   const rightW = clamp(Math.round(width * 0.26), 144, 256);
@@ -471,20 +508,28 @@ function computeLandscapeTheaterLayout(
 ): TableLayout {
   const profile = LANDSCAPE_LAYOUT_PROFILE;
   const isShortLandscape = height <= SHORT_LANDSCAPE_MAX_HEIGHT;
-  const margin = isShortLandscape ? 6 : width >= 1024 ? 12 : 8;
+  const { safeArea, safeSide, bottomSafeInset, safeContentRect } =
+    resolveSafeAreaMetrics(width, height, options.safeArea);
+  const baseMargin = isShortLandscape ? 6 : width >= 1024 ? 12 : 8;
+  const margin = Math.max(baseMargin, safeSide);
   const colGap = isShortLandscape ? 5 : 8;
-  const bottomPad = isShortLandscape ? 4 : 10;
+  const baseBottomPad = isShortLandscape ? 4 : 10;
+  const bottomPad = bottomSafeInset > 0 ? bottomSafeInset : baseBottomPad;
 
   const { topLeftSafeRect, topRightSafeRect, safeBottom } = computeTopSafeZones(
     width,
     margin,
     isShortLandscape,
+    safeArea.top,
   );
   const wingTop = safeBottom + (isShortLandscape ? 3 : 6);
   const theaterH = height - wingTop - bottomPad;
+  const isTightVertical = isShortLandscape && theaterH < 280;
 
-  const wingW =
-    width >= 1024
+  const hasSafeHorizontalCompact = isShortLandscape && safeSide > 0;
+  const wingW = hasSafeHorizontalCompact
+    ? clamp(Math.round((width - margin * 2) * 0.125), 92, 96)
+    : width >= 1024
       ? clamp(
           Math.round(width * profile.wingRatioDesktop),
           profile.wingMinDesktop,
@@ -514,9 +559,11 @@ function computeLandscapeTheaterLayout(
 
   // Compact bottom-left 自家 badge & reclaimed bottom corridor extending up to rightWing
   const viewerCardH = isShortLandscape ? 22 : 32;
-  const bottomBadgeW = isShortLandscape
-    ? clamp(Math.round(wingW * 0.94), 90, 112)
-    : clamp(Math.round(wingW * 0.78), 126, 156);
+  const bottomBadgeW = hasSafeHorizontalCompact
+    ? clamp(Math.round(wingW * 0.88), 82, 86)
+    : isShortLandscape
+      ? clamp(Math.round(wingW * 0.94), 90, 112)
+      : clamp(Math.round(wingW * 0.78), 126, 156);
   const bottomBadge: Rect = {
     x: leftWing.x,
     y: height - bottomPad - viewerCardH,
@@ -723,7 +770,7 @@ function computeLandscapeTheaterLayout(
   // Wing badges & persona pockets (strictly preserved at top of wings, never occluded)
   const wingBadgeH = isShortLandscape ? 19 : 26;
   const wingPocketH = isShortLandscape ? 20 : 36;
-  const wingInnerGap = isShortLandscape ? 3 : 5;
+  const wingInnerGap = isTightVertical ? 2 : isShortLandscape ? 3 : 5;
 
   const leftBadge: Rect = {
     x: leftWing.x,
@@ -758,18 +805,20 @@ function computeLandscapeTheaterLayout(
       isShortLandscape,
       rightWingWidth: wingW,
     }) + QUICK_EMOTE_DOCK_METRICS.reservePadY;
-  const wingMidTop = leftPocket.y + leftPocket.height + wingInnerGap + 2;
-  const leftMidBottom = bottomBadge.y - wingInnerGap - 2;
+  const wingMidPad = isTightVertical ? 1 : 2;
+  const wingMidTop = leftPocket.y + leftPocket.height + wingInnerGap + wingMidPad;
+  const leftMidBottom = bottomBadge.y - wingInnerGap - wingMidPad;
   const rightMidBottom = height - bottomPad - quickEmoteReserveH - wingInnerGap;
   const wingMidH = Math.max(
-    96,
+    80,
     Math.min(leftMidBottom, rightMidBottom) - wingMidTop,
   );
 
   const maxSideTileByH = Math.floor((wingMidH - 13 * oppGap) / 14);
+  const minOppSideTileW = Math.min(10, Math.max(7, maxSideTileByH));
   const oppSideTileW = clamp(
     Math.min(Math.round(oppHandTileW * 0.8), maxSideTileByH),
-    10,
+    minOppSideTileW,
     17,
   );
   const oppSideTileH = Math.round(oppSideTileW * TILE_ASPECT);
@@ -789,12 +838,15 @@ function computeLandscapeTheaterLayout(
   };
 
   // Dedicated top meld strip strictly taller than meldTileH so top melds never touch riverTroughs.top
-  const topMeldY = wingTop + topBandH + (isShortLandscape ? 3 : 7);
-  const topMeldBandH = meldTileH + (isShortLandscape ? 3 : 6);
+  const topMeldY =
+    wingTop + topBandH + (isTightVertical ? 2 : isShortLandscape ? 3 : 7);
+  const topMeldBandH =
+    meldTileH + (isTightVertical ? 2 : isShortLandscape ? 3 : 6);
 
   // River sizing across centerStage (10/row) and wings (6/col desktop, 5/col compact, 2 cols)
   const playTop = topMeldY + topMeldBandH;
-  const playBottom = turnBarRect.y - (isShortLandscape ? 3 : 7);
+  const playBottom =
+    turnBarRect.y - (isTightVertical ? 2 : isShortLandscape ? 3 : 7);
   const playH = Math.max(60, playBottom - playTop);
   const cy = Math.round(playTop + playH / 2);
 
@@ -808,10 +860,10 @@ function computeLandscapeTheaterLayout(
   };
 
   const riverGap = isShortLandscape ? 1 : 2;
-  const sealGap = isShortLandscape ? 3 : 6;
+  const sealGap = isTightVertical ? 2 : isShortLandscape ? 3 : 6;
   const troughPadX = isShortLandscape ? 3 : 5;
   const troughPadY = isShortLandscape ? 2 : 4;
-  const sideMeldGap = isShortLandscape ? 4 : 6;
+  const sideMeldGap = isTightVertical ? 3 : isShortLandscape ? 4 : 6;
 
   const perLineV = isShortLandscape
     ? profile.perLineVCompact
@@ -838,10 +890,9 @@ function computeLandscapeTheaterLayout(
   const availWingRiverW = wingW - oppSideTileH - wingRiverGap;
   // Reserve vertical space in wings so side melds below side river troughs stay above QuickEmoteBar
   const sampleSideMeldH = computeMeldSpan(3, 1, meldTileW);
-  const availSideRiverH = Math.max(
-    perLineH * 14,
-    wingMidH - troughPadY * 2 - sideMeldGap - sampleSideMeldH,
-  );
+  const sideRiverBudgetH =
+    wingMidH - troughPadY * 2 - sideMeldGap - sampleSideMeldH;
+  const availSideRiverH = Math.max(perLineH * 8, sideRiverBudgetH);
   const maxRiverW_WingV = Math.floor(
     (availSideRiverH - (perLineH - 1) * riverGap) / perLineH,
   );
@@ -857,7 +908,7 @@ function computeLandscapeTheaterLayout(
   );
   const riverTileW = clamp(
     rawMaxRiverW,
-    Math.min(15, Math.max(12, rawMaxRiverW)),
+    Math.min(15, Math.max(8, rawMaxRiverW)),
     profile.riverTileCap,
   );
   const { riverTileH, rivers, riverTroughs, riverGrid } = buildRiverLayoutBoxes({
@@ -885,6 +936,9 @@ function computeLandscapeTheaterLayout(
     cy,
     margin,
     topMargin: wingTop,
+    bottomPad,
+    safeArea,
+    safeContentRect,
     isWide: true,
     isShortLandscape,
     leftWing,
@@ -952,12 +1006,15 @@ function computePortraitFallbackLayout(
   height: number,
   options: TableLayoutOptions = {},
 ): TableLayout {
-  const margin = 8;
-  const bottomPad = 10;
+  const { safeArea, safeSide, bottomSafeInset, safeContentRect } =
+    resolveSafeAreaMetrics(width, height, options.safeArea);
+  const margin = Math.max(8, safeSide);
+  const bottomPad = bottomSafeInset > 0 ? bottomSafeInset : 10;
   const { topLeftSafeRect, topRightSafeRect, safeBottom } = computeTopSafeZones(
     width,
     margin,
     false,
+    safeArea.top,
   );
   const topBandY = safeBottom + 6;
   const topBadgeH = 24;
@@ -1182,6 +1239,9 @@ function computePortraitFallbackLayout(
     cy,
     margin,
     topMargin: topBandY,
+    bottomPad,
+    safeArea,
+    safeContentRect,
     isWide: false,
     isShortLandscape: false,
     leftWing,

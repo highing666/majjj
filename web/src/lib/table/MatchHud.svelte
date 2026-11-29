@@ -96,6 +96,45 @@
     const bottomPct = (bottomPx / height) * 100;
     return `left: ${leftPct.toFixed(3)}%; bottom: ${bottomPct.toFixed(3)}%; max-width: min(calc(100% - 16px), ${turnBarRect.width}px);`;
   });
+
+  const topLeftStyle = $derived.by(() => {
+    if (!tableLayout) {
+      return "";
+    }
+    return `left: ${tableLayout.topLeftSafeRect.x}px; top: ${tableLayout.topLeftSafeRect.y}px;`;
+  });
+
+  const topRightStyle = $derived.by(() => {
+    if (!tableLayout) {
+      return "";
+    }
+    const rightOffset = Math.max(
+      0,
+      tableLayout.width -
+        (tableLayout.topRightSafeRect.x + tableLayout.topRightSafeRect.width),
+    );
+    return `right: ${rightOffset}px; top: ${tableLayout.topRightSafeRect.y}px;`;
+  });
+
+  const floatingTopStyle = $derived.by(() => {
+    if (!tableLayout) {
+      return "";
+    }
+    const { topLeftSafeRect, topRightSafeRect, safeContentRect, cx } =
+      tableLayout;
+    const leftClear = topLeftSafeRect.x + topLeftSafeRect.width + 8;
+    const rightClear = topRightSafeRect.x - 8;
+    const centeredAvailW = Math.floor(
+      Math.min(cx - leftClear, rightClear - cx) * 2,
+    );
+    if (tableLayout.isWide && centeredAvailW >= 180) {
+      const maxWidth = Math.min(520, centeredAvailW, safeContentRect.width);
+      return `top: ${topLeftSafeRect.y}px; max-width: ${maxWidth}px;`;
+    }
+    const belowCapsulesTop = topLeftSafeRect.y + topLeftSafeRect.height + 6;
+    const maxWidth = Math.max(180, Math.min(520, safeContentRect.width - 16));
+    return `top: ${belowCapsulesTop}px; max-width: ${maxWidth}px;`;
+  });
 </script>
 
 <TablePersonaPockets
@@ -116,7 +155,7 @@
   {reducedEffects}
 />
 
-<div class="glass-top-left">
+<div class="glass-top-left" style={topLeftStyle}>
   <span class="glass-pill">
     {matchModeLabel(presentedSnapshot.config.mode)}
     {#if !viewportState.isShortLandscape}
@@ -125,7 +164,7 @@
   </span>
 </div>
 
-<div class="glass-top-right">
+<div class="glass-top-right" style={topRightStyle}>
   {#if showRemoteAccess && onOpenRemoteAccess}
     <button
       class="glass-btn"
@@ -177,7 +216,7 @@
   </button>
 </div>
 
-<div class="match-floating-top">
+<div class="match-floating-top" style={floatingTopStyle}>
   {@render floatingBanners?.()}
   <SeatControlBar
     snapshot={seatSnapshot}
@@ -229,8 +268,8 @@
 <style>
   .glass-top-left {
     position: absolute;
-    left: max(12px, env(safe-area-inset-left));
-    top: max(8px, env(safe-area-inset-top));
+    left: max(12px, env(safe-area-inset-left), env(safe-area-inset-right));
+    top: max(8px, calc(env(safe-area-inset-top) + 7px));
     z-index: 18;
     pointer-events: none;
   }
@@ -253,8 +292,8 @@
 
   .glass-top-right {
     position: absolute;
-    right: max(12px, env(safe-area-inset-right));
-    top: max(8px, env(safe-area-inset-top));
+    right: max(12px, env(safe-area-inset-left), env(safe-area-inset-right));
+    top: max(8px, calc(env(safe-area-inset-top) + 7px));
     z-index: 18;
     display: flex;
     align-items: center;
@@ -305,7 +344,7 @@
 
   .match-floating-top {
     position: absolute;
-    top: max(8px, env(safe-area-inset-top));
+    top: max(8px, calc(env(safe-area-inset-top) + 7px));
     left: 50%;
     transform: translateX(-50%);
     z-index: 24;
@@ -313,7 +352,13 @@
     flex-direction: column;
     align-items: center;
     gap: 6px;
-    max-width: min(520px, calc(100% - 420px));
+    max-width: min(
+      520px,
+      calc(
+        100% - max(12px, env(safe-area-inset-left), env(safe-area-inset-right)) *
+          2 - 400px
+      )
+    );
     pointer-events: none;
   }
 
@@ -423,14 +468,22 @@
   @media (max-width: 720px) {
     .match-floating-top {
       top: max(36px, calc(env(safe-area-inset-top) + 30px));
-      max-width: calc(100% - 24px);
+      max-width: calc(
+        100% - max(12px, env(safe-area-inset-left), env(safe-area-inset-right)) *
+          2
+      );
     }
   }
 
   @media (max-height: 460px) {
-    .glass-top-left,
+    .glass-top-left {
+      left: max(6px, env(safe-area-inset-left), env(safe-area-inset-right));
+      top: max(5px, calc(env(safe-area-inset-top) + 5px));
+    }
+
     .glass-top-right {
-      top: max(6px, env(safe-area-inset-top));
+      right: max(6px, env(safe-area-inset-left), env(safe-area-inset-right));
+      top: max(5px, calc(env(safe-area-inset-top) + 5px));
     }
 
     .glass-pill,

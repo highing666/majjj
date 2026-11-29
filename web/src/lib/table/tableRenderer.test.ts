@@ -1,7 +1,11 @@
-import { Container, Graphics, Text, Texture } from "pixi.js";
+import { Container, Graphics, Sprite, Text, Texture, TilingSprite } from "pixi.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TableSnapshot } from "../protocol/generated/TableSnapshot";
-import { computeBottomRiverSlotPoint, computeTableLayout } from "./layout";
+import {
+  computeBottomRiverSlotPoint,
+  computeTableLayout,
+  computeViewerHandSlots,
+} from "./layout";
 import { TableSceneRenderer } from "./tableRenderer";
 import {
   createSpyTileAtlas,
@@ -576,6 +580,116 @@ describe("TableSceneRenderer standing vs laid bodies & Scheme B integration", ()
     const ghostSprite = renderer.ghostLayer.children[renderer.ghostLayer.children.length - 1];
     expect(ghostSprite.x).toBeCloseTo(expectedGhost.x, 1);
     expect(ghostSprite.y).toBeCloseTo(expectedGhost.y, 1);
+
+    renderer.destroy();
+    spy.atlas.destroy();
+  });
+
+  it("propagates safeArea on resize, keeps felt full-bleed, re-emits on safeArea-only change, and keeps touch two-tap + swipe-up hit targets aligned with lifted hand", () => {
+    const spy = createSpyTileAtlas();
+    const stage = new Container();
+    const onDiscard = vi.fn();
+    const onLayoutChange = vi.fn();
+    const renderer = new TableSceneRenderer(stage, spy.atlas, {
+      onDiscard,
+      onLayoutChange,
+    });
+
+    // Initial zero-safe-area resize at iPhone 17 dimensions
+    renderer.resize(874, 402);
+    const snap = makeSnapshot();
+    snap.player_view!.seats[0].melds = [];
+    snap.player_view!.hand.closed_tiles = [0, 1, 2, 3, 4, 9, 10, 11, 18, 19, 20, 27, 28];
+    snap.player_view!.hand.drawn_tile = 5;
+    renderer.render({
+      snapshot: snap,
+      pendingAddedKong: null,
+      inputLocked: false,
+      confirmDiscard: true,
+    });
+    const zeroSafeLayout = renderer.getLayout()!;
+    onLayoutChange.mockClear();
+
+    // Safe-area-only update at IDENTICAL 874x402 (asymmetric left-only 59px + bottom 21px)
+    renderer.resize(874, 402, { top: 0, right: 0, bottom: 21, left: 59 });
+    expect(onLayoutChange).toHaveBeenCalledTimes(1);
+    const safeLayout = renderer.getLayout()!;
+    expect(safeLayout.width).toBe(874);
+    expect(safeLayout.height).toBe(402);
+    expect(safeLayout.cx).toBe(437);
+    expect(safeLayout.safeContentRect).toEqual({
+      x: 59,
+      y: 0,
+      width: 756,
+      height: 371,
+    });
+    expect(safeLayout.bottomHandY + safeLayout.handTileH).toBeLessThanOrEqual(
+      402 - 31,
+    );
+    expect(safeLayout.bottomHandY).toBeLessThan(zeroSafeLayout.bottomHandY);
+
+    // Repeating identical safe area does NOT re-emit onLayoutChange
+    renderer.resize(874, 402, { top: 0, right: 0, bottom: 21, left: 59 });
+    expect(onLayoutChange).toHaveBeenCalledTimes(1);
+
+    // Felt backdrop tiling sprites still span the FULL physical canvas (874x402)
+    const feltLayer = stage.children[0] as Container;
+    const feltTilings = feltLayer.children.filter(
+      (child): child is TilingSprite => child instanceof TilingSprite,
+    );
+    expect(feltTilings.length).toBeGreaterThanOrEqual(2);
+    for (const tiling of feltTilings) {
+      expect(tiling.width).toBe(874);
+      expect(tiling.height).toBe(402);
+    }
+
+    // Viewer hand sprites sit at the lifted safe-area coordinates
+    const expectedSlots = computeViewerHandSlots(safeLayout, 13, true);
+    const viewerHandLayer = stage.children[7] as Container;
+    const drawnSprite = viewerHandLayer.children.find(
+      (c): c is Sprite =>
+        c instanceof Sprite && c.texture === spy.standingTextures.get(5),
+    );
+    expect(drawnSprite).toBeDefined();
+    expect(drawnSprite!.x).toBeCloseTo(expectedSlots.drawn!.restX, 1);
+    expect(drawnSprite!.y).toBeCloseTo(expectedSlots.drawn!.restY - 3, 1);
+
+    // Touch two-tap discard at lifted coordinates commits on second tap
+    drawnSprite!.emit(
+      "pointerdown",
+      makePointerEvent(drawnSprite!.x, drawnSprite!.y),
+    );
+    stage.emit("pointerup", makePointerEvent(drawnSprite!.x, drawnSprite!.y));
+    expect(onDiscard).toHaveBeenCalledTimes(0);
+
+    drawnSprite!.emit(
+      "pointerdown",
+      makePointerEvent(drawnSprite!.x, drawnSprite!.y),
+    );
+    stage.emit("pointerup", makePointerEvent(drawnSprite!.x, drawnSprite!.y));
+    expect(onDiscard).toHaveBeenCalledTimes(1);
+    expect(onDiscard).toHaveBeenLastCalledWith(5, true);
+
+    // Next turn render: touch upward-swipe discard on closed tile 0 at lifted coordinates commits
+    renderer.render({
+      snapshot: snap,
+      pendingAddedKong: null,
+      inputLocked: false,
+      confirmDiscard: true,
+    });
+    const closedZeroSprite = viewerHandLayer.children.find(
+      (c): c is Sprite =>
+        c instanceof Sprite && c.texture === spy.standingTextures.get(0),
+    );
+    expect(closedZeroSprite).toBeDefined();
+    expect(closedZeroSprite!.y).toBeCloseTo(expectedSlots.closed[0].restY, 1);
+    const startX = closedZeroSprite!.x;
+    const startY = closedZeroSprite!.y;
+    closedZeroSprite!.emit("pointerdown", makePointerEvent(startX, startY));
+    stage.emit("globalpointermove", makePointerEvent(startX, startY - 60));
+    stage.emit("pointerup", makePointerEvent(startX, startY - 60));
+    expect(onDiscard).toHaveBeenCalledTimes(2);
+    expect(onDiscard).toHaveBeenLastCalledWith(0, false);
 
     renderer.destroy();
     spy.atlas.destroy();

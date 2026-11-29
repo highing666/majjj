@@ -22,8 +22,35 @@ export interface BanterBubbleAnchor {
   tail: BanterTailPosition;
 }
 
-const EDGE_PAD = 6;
+const MIN_EDGE_PAD = 6;
 const GAP = 5;
+
+interface SafeOverlayBounds {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+  width: number;
+}
+
+function resolveSafeOverlayBounds(layout: TableLayout): SafeOverlayBounds {
+  const safeRight = layout.safeContentRect.x + layout.safeContentRect.width;
+  const safeBottom = layout.safeContentRect.y + layout.safeContentRect.height;
+  const left = Math.max(MIN_EDGE_PAD, layout.safeContentRect.x);
+  const right = Math.min(layout.width - MIN_EDGE_PAD, safeRight);
+  const top = Math.max(MIN_EDGE_PAD, layout.safeContentRect.y);
+  const bottom = Math.min(
+    layout.height - Math.max(MIN_EDGE_PAD, layout.bottomPad),
+    safeBottom,
+  );
+  return {
+    left,
+    right,
+    top,
+    bottom,
+    width: Math.max(0, right - left),
+  };
+}
 
 function toQuickEmoteInput(layout: TableLayout) {
   return {
@@ -84,10 +111,11 @@ export function computeBanterBubbleAnchor(
   slot: RelativeSlot,
 ): BanterBubbleAnchor {
   const anchor = resolveAnchorBox(layout, slot);
+  const bounds = resolveSafeOverlayBounds(layout);
   const compact = layout.isShortLandscape || layout.width < 680;
-  const maxAllowedBottom = Math.max(
-    EDGE_PAD + 36,
-    layout.viewerHandRect.y - GAP,
+  const maxAllowedBottom = Math.min(
+    bounds.bottom,
+    Math.max(bounds.top + 36, layout.viewerHandRect.y - GAP),
   );
   const defaultMaxH = compact ? 52 : 76;
 
@@ -95,13 +123,17 @@ export function computeBanterBubbleAnchor(
     const wingW = Math.max(anchor.width, layout.leftWing.width);
     const maxWidthPx = clamp(
       Math.round(wingW + (compact ? 18 : 34)),
-      116,
-      Math.min(230, Math.max(116, layout.centerStage.x + 28)),
+      Math.min(116, bounds.width),
+      Math.min(
+        230,
+        bounds.width,
+        Math.max(116, layout.centerStage.x - bounds.left + 28),
+      ),
     );
-    const leftPx = clamp(anchor.x, EDGE_PAD, layout.width - maxWidthPx - EDGE_PAD);
+    const leftPx = clamp(anchor.x, bounds.left, bounds.right - maxWidthPx);
     const rawTop = anchor.y + anchor.height + GAP;
     const maxHeightPx = clamp(maxAllowedBottom - rawTop, 36, defaultMaxH);
-    const topPx = clamp(rawTop, EDGE_PAD, maxAllowedBottom - maxHeightPx);
+    const topPx = clamp(rawTop, bounds.top, maxAllowedBottom - maxHeightPx);
     return {
       slot,
       leftPx,
@@ -118,18 +150,22 @@ export function computeBanterBubbleAnchor(
     const wingW = Math.max(anchor.width, layout.rightWing.width);
     const maxWidthPx = clamp(
       Math.round(wingW + (compact ? 18 : 34)),
-      116,
-      Math.min(230, Math.max(116, layout.width - layout.rightWing.x + 28)),
+      Math.min(116, bounds.width),
+      Math.min(
+        230,
+        bounds.width,
+        Math.max(116, bounds.right - layout.rightWing.x + 28),
+      ),
     );
     const rightEdge = clamp(
       anchor.x + anchor.width,
-      maxWidthPx + EDGE_PAD,
-      layout.width - EDGE_PAD,
+      bounds.left + maxWidthPx,
+      bounds.right,
     );
     const leftPx = rightEdge - maxWidthPx;
     const rawTop = anchor.y + anchor.height + GAP;
     const maxHeightPx = clamp(maxAllowedBottom - rawTop, 36, defaultMaxH);
-    const topPx = clamp(rawTop, EDGE_PAD, maxAllowedBottom - maxHeightPx);
+    const topPx = clamp(rawTop, bounds.top, maxAllowedBottom - maxHeightPx);
     return {
       slot,
       leftPx,
@@ -145,14 +181,14 @@ export function computeBanterBubbleAnchor(
   if (slot === "top") {
     const maxWidthPx = clamp(
       Math.round(Math.max(anchor.width + 72, layout.centerStage.width * 0.42)),
-      132,
-      Math.min(250, layout.width - EDGE_PAD * 2),
+      Math.min(132, bounds.width),
+      Math.min(250, bounds.width),
     );
     const preferredLeft = anchor.x + anchor.width - maxWidthPx;
-    const leftPx = clamp(preferredLeft, EDGE_PAD, layout.width - maxWidthPx - EDGE_PAD);
+    const leftPx = clamp(preferredLeft, bounds.left, bounds.right - maxWidthPx);
     const rawTop = anchor.y + anchor.height + GAP;
     const maxHeightPx = clamp(maxAllowedBottom - rawTop, 36, defaultMaxH);
-    const topPx = clamp(rawTop, EDGE_PAD, maxAllowedBottom - maxHeightPx);
+    const topPx = clamp(rawTop, bounds.top, maxAllowedBottom - maxHeightPx);
     return {
       slot,
       leftPx,
@@ -168,13 +204,13 @@ export function computeBanterBubbleAnchor(
   // `bottom` slot: anchored above bottom-left badge, clear of viewer hand.
   const maxWidthPx = clamp(
     Math.round(Math.max(anchor.width, layout.leftWing.width)),
-    116,
-    Math.min(220, layout.width - EDGE_PAD * 2),
+    Math.min(116, bounds.width),
+    Math.min(220, bounds.width),
   );
-  const leftPx = clamp(anchor.x, EDGE_PAD, layout.width - maxWidthPx - EDGE_PAD);
-  const bottomEdge = clamp(anchor.y - GAP, EDGE_PAD + 36, maxAllowedBottom);
-  const maxHeightPx = clamp(bottomEdge - EDGE_PAD, 36, defaultMaxH);
-  const topPx = Math.max(EDGE_PAD, bottomEdge - maxHeightPx);
+  const leftPx = clamp(anchor.x, bounds.left, bounds.right - maxWidthPx);
+  const bottomEdge = clamp(anchor.y - GAP, bounds.top + 36, maxAllowedBottom);
+  const maxHeightPx = clamp(bottomEdge - bounds.top, 36, defaultMaxH);
+  const topPx = Math.max(bounds.top, bottomEdge - maxHeightPx);
   return {
     slot,
     leftPx,
@@ -193,17 +229,18 @@ export function computeBanterBubbleAnchor(
  */
 export function computeQuickEmoteDockRect(layout: TableLayout): Rect {
   const dockH = computeQuickEmoteDockHeight(toQuickEmoteInput(layout));
+  const bounds = resolveSafeOverlayBounds(layout);
 
   if (layout.height > layout.width) {
-    const width = Math.max(180, layout.width - EDGE_PAD * 2);
+    const width = Math.max(180, bounds.width);
     const maxBottom = Math.min(
       layout.badges.bottom.y,
       layout.turnBarRect.y,
       layout.viewerHandRect.y,
     ) - GAP;
-    const top = clamp(maxBottom - dockH, EDGE_PAD, layout.height - dockH - EDGE_PAD);
+    const top = clamp(maxBottom - dockH, bounds.top, bounds.bottom - dockH);
     return {
-      x: EDGE_PAD,
+      x: bounds.left,
       y: top,
       width,
       height: dockH,
@@ -213,14 +250,10 @@ export function computeQuickEmoteDockRect(layout: TableLayout): Rect {
   const width = clamp(
     layout.rightWing.width,
     92,
-    Math.max(92, layout.width - layout.rightWing.x - EDGE_PAD),
+    Math.max(92, bounds.right - layout.rightWing.x),
   );
-  const x = clamp(layout.rightWing.x, EDGE_PAD, layout.width - width - EDGE_PAD);
-  const y = clamp(
-    layout.height - EDGE_PAD - dockH,
-    EDGE_PAD,
-    layout.height - dockH - EDGE_PAD,
-  );
+  const x = clamp(layout.rightWing.x, bounds.left, bounds.right - width);
+  const y = clamp(bounds.bottom - dockH, bounds.top, bounds.bottom - dockH);
   return {
     x,
     y,

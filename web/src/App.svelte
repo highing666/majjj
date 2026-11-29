@@ -643,6 +643,7 @@
             snapshot={presentedSnapshot}
             pendingAddedKong={presentationState.pendingAddedKong}
             {inputLocked}
+            safeArea={viewportState.safeArea}
             confirmDiscard={devicePrefs.confirm_discard}
             paperGrainEnabled={renderQualityState.paperGrainEnabled}
             reducedEffects={renderQualityState.reducedEffects}

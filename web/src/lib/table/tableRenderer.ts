@@ -6,6 +6,12 @@ import {
   Sprite,
   Text,
 } from "pixi.js";
+import {
+  normalizeSafeAreaInsets,
+  safeAreasEqual,
+  ZERO_SAFE_AREA_INSETS,
+  type SafeAreaInsets,
+} from "../platform/viewportDisplay";
 import type { PublicSeatView } from "../protocol/generated/PublicSeatView";
 import type { Seat } from "../protocol/generated/Seat";
 import type { SeatInfo } from "../protocol/generated/SeatInfo";
@@ -201,6 +207,7 @@ export class TableSceneRenderer {
 
   private width = 800;
   private height = 600;
+  private safeArea: SafeAreaInsets = { ...ZERO_SAFE_AREA_INSETS };
   private lastParams: TableRenderParams | null = null;
   private lastLayout: TableLayout | null = null;
   private lastNotifiedLayoutKey: string | null = null;
@@ -292,16 +299,42 @@ export class TableSceneRenderer {
     }
   }
 
-  resize(width: number, height: number): void {
+  resize(
+    width: number,
+    height: number,
+    safeArea?: Partial<SafeAreaInsets>,
+  ): void {
     this.width = Math.max(320, Math.round(width));
     this.height = Math.max(280, Math.round(height));
+    if (safeArea !== undefined) {
+      this.safeArea = normalizeSafeAreaInsets(safeArea);
+    }
     const bounds = new Rectangle(0, 0, this.width, this.height);
     this.root.hitArea = bounds;
     this.root.filterArea = bounds;
     if (this.lastParams !== null) {
       this.render(this.lastParams);
     } else {
-      const layout = computeTableLayout(this.width, this.height);
+      const layout = computeTableLayout(this.width, this.height, {
+        safeArea: this.safeArea,
+      });
+      this.lastLayout = layout;
+      this.notifyLayoutChange(layout);
+    }
+  }
+
+  setSafeArea(safeArea?: Partial<SafeAreaInsets>): void {
+    const next = normalizeSafeAreaInsets(safeArea);
+    if (safeAreasEqual(this.safeArea, next)) {
+      return;
+    }
+    this.safeArea = next;
+    if (this.lastParams !== null) {
+      this.render(this.lastParams);
+    } else {
+      const layout = computeTableLayout(this.width, this.height, {
+        safeArea: this.safeArea,
+      });
       this.lastLayout = layout;
       this.notifyLayoutChange(layout);
     }
@@ -310,6 +343,8 @@ export class TableSceneRenderer {
   private notifyLayoutChange(layout: TableLayout): void {
     const key = [
       `${layout.width}x${layout.height}`,
+      `${layout.safeContentRect.x},${layout.safeContentRect.y},${layout.safeContentRect.width},${layout.safeContentRect.height}`,
+      `${layout.margin},${layout.bottomPad},${layout.leftWing.x},${layout.rightWing.x}`,
       `${layout.handTileW}x${layout.riverTileW}x${layout.meldTileW}`,
       `${layout.viewerHandRect.x},${layout.viewerHandRect.y},${layout.viewerHandRect.width}`,
       `${layout.turnBarRect.x},${layout.turnBarRect.y},${layout.turnBarRect.width},${layout.turnBarRect.height}`,
@@ -356,6 +391,7 @@ export class TableSceneRenderer {
       bottomMeldGroupCount: bottomMeldItems.length,
       viewerClosedCount: view.hand.closed_tiles.length,
       viewerHasDrawn: view.hand.drawn_tile !== null,
+      safeArea: this.safeArea,
     });
     this.lastLayout = layout;
     this.notifyLayoutChange(layout);

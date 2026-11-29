@@ -4,6 +4,53 @@ export const SHORT_LANDSCAPE_MAX_HEIGHT = 460;
 export const NARROW_PORTRAIT_MAX_WIDTH = 600;
 const FULLSCREEN_ESCAPE_GRACE_MS = 400;
 
+export interface SafeAreaInsets {
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+  readonly left: number;
+}
+
+export const ZERO_SAFE_AREA_INSETS: SafeAreaInsets = Object.freeze({
+  top: 0,
+  right: 0,
+  bottom: 0,
+  left: 0,
+});
+
+function normalizeInset(value: number | undefined): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    return 0;
+  }
+  return Math.round(value);
+}
+
+/**
+ * Normalizes partial or raw CSS safe-area insets into non-negative rounded pixel values.
+ */
+export function normalizeSafeAreaInsets(
+  insets?: Partial<SafeAreaInsets> | null,
+): SafeAreaInsets {
+  if (!insets) {
+    return { ...ZERO_SAFE_AREA_INSETS };
+  }
+  return {
+    top: normalizeInset(insets.top),
+    right: normalizeInset(insets.right),
+    bottom: normalizeInset(insets.bottom),
+    left: normalizeInset(insets.left),
+  };
+}
+
+export function safeAreasEqual(a: SafeAreaInsets, b: SafeAreaInsets): boolean {
+  return (
+    a.top === b.top &&
+    a.right === b.right &&
+    a.bottom === b.bottom &&
+    a.left === b.left
+  );
+}
+
 export interface KeyEventTargetLike {
   readonly tagName?: string;
   readonly isContentEditable?: boolean;
@@ -25,9 +72,15 @@ export interface FullscreenDocumentLike {
   removeEventListener(type: string, listener: (event?: unknown) => void): void;
 }
 
+export interface VisualViewportLike {
+  addEventListener(type: string, listener: (event?: unknown) => void): void;
+  removeEventListener(type: string, listener: (event?: unknown) => void): void;
+}
+
 export interface ViewportWindowLike {
   readonly innerWidth: number;
   readonly innerHeight: number;
+  readonly visualViewport?: VisualViewportLike | null;
   addEventListener(type: string, listener: (event?: unknown) => void): void;
   removeEventListener(type: string, listener: (event?: unknown) => void): void;
 }
@@ -46,6 +99,7 @@ export interface ViewportKeyEventLike {
 export interface ViewportDisplayState {
   width: number;
   height: number;
+  safeArea: SafeAreaInsets;
   isShortLandscape: boolean;
   isNarrowPortrait: boolean;
   phase: TablePhase | null;
@@ -62,6 +116,7 @@ export interface ViewportDisplayState {
 export interface ViewportDisplayControllerOptions {
   readonly documentTarget?: FullscreenDocumentLike | null;
   readonly windowTarget?: ViewportWindowLike | null;
+  readonly readSafeAreaInsets?: () => Partial<SafeAreaInsets> | null;
   readonly now?: () => number;
 }
 
@@ -93,6 +148,78 @@ function defaultWindowTarget(): ViewportWindowLike | null {
 
 function defaultNow(): number {
   return typeof performance !== "undefined" ? performance.now() : Date.now();
+}
+
+interface SafeAreaProbeHandle {
+  read(): SafeAreaInsets;
+  dispose(): void;
+}
+
+function createBrowserSafeAreaProbe(): SafeAreaProbeHandle {
+  if (
+    typeof document === "undefined" ||
+    typeof document.createElement !== "function" ||
+    typeof window === "undefined" ||
+    typeof window.getComputedStyle !== "function"
+  ) {
+    return {
+      read: () => ({ ...ZERO_SAFE_AREA_INSETS }),
+      dispose: () => {},
+    };
+  }
+
+  let probeEl: HTMLDivElement | null = null;
+
+  function ensureProbe(): HTMLDivElement | null {
+    if (probeEl && probeEl.isConnected) {
+      return probeEl;
+    }
+    const mount = document.body ?? document.documentElement;
+    if (!mount || typeof mount.appendChild !== "function") {
+      return null;
+    }
+    if (!probeEl) {
+      probeEl = document.createElement("div");
+      probeEl.setAttribute("aria-hidden", "true");
+      probeEl.style.cssText = [
+        "position:fixed",
+        "top:0",
+        "left:0",
+        "width:0",
+        "height:0",
+        "visibility:hidden",
+        "pointer-events:none",
+        "padding-top:env(safe-area-inset-top, 0px)",
+        "padding-right:env(safe-area-inset-right, 0px)",
+        "padding-bottom:env(safe-area-inset-bottom, 0px)",
+        "padding-left:env(safe-area-inset-left, 0px)",
+      ].join(";");
+    }
+    mount.appendChild(probeEl);
+    return probeEl;
+  }
+
+  return {
+    read(): SafeAreaInsets {
+      const el = ensureProbe();
+      if (!el) {
+        return { ...ZERO_SAFE_AREA_INSETS };
+      }
+      const computed = window.getComputedStyle(el);
+      return normalizeSafeAreaInsets({
+        top: Number.parseFloat(computed.paddingTop),
+        right: Number.parseFloat(computed.paddingRight),
+        bottom: Number.parseFloat(computed.paddingBottom),
+        left: Number.parseFloat(computed.paddingLeft),
+      });
+    },
+    dispose(): void {
+      if (probeEl?.parentNode) {
+        probeEl.parentNode.removeChild(probeEl);
+      }
+      probeEl = null;
+    },
+  };
 }
 
 function isEditableElement(target: KeyEventTargetLike | null | undefined): boolean {
@@ -152,10 +279,26 @@ export function createViewportDisplayController(
     options.windowTarget === undefined
       ? defaultWindowTarget()
       : options.windowTarget;
+  const visualViewportTarget = windowTarget?.visualViewport ?? null;
   const nowFn = options.now ?? defaultNow;
+  const useBrowserProbe =
+    options.readSafeAreaInsets === undefined &&
+    options.documentTarget === undefined &&
+    options.windowTarget === undefined;
+  const browserProbe = useBrowserProbe ? createBrowserSafeAreaProbe() : null;
+  const sampleSafeArea = (): SafeAreaInsets => {
+    if (options.readSafeAreaInsets) {
+      return normalizeSafeAreaInsets(options.readSafeAreaInsets());
+    }
+    if (browserProbe) {
+      return browserProbe.read();
+    }
+    return { ...ZERO_SAFE_AREA_INSETS };
+  };
 
   let width = normalizeDim(windowTarget?.innerWidth, 1280);
   let height = normalizeDim(windowTarget?.innerHeight, 720);
+  let safeArea = sampleSafeArea();
   let phase: TablePhase | null = null;
   let isSeated = false;
   let hasModalOpen = false;
@@ -177,6 +320,7 @@ export function createViewportDisplayController(
     return {
       width,
       height,
+      safeArea: { ...safeArea },
       isShortLandscape,
       isNarrowPortrait,
       phase,
@@ -193,10 +337,18 @@ export function createViewportDisplayController(
 
   let current = buildState();
 
+  function cloneState(state: ViewportDisplayState): ViewportDisplayState {
+    return {
+      ...state,
+      safeArea: { ...state.safeArea },
+    };
+  }
+
   function statesEqual(a: ViewportDisplayState, b: ViewportDisplayState): boolean {
     return (
       a.width === b.width &&
       a.height === b.height &&
+      safeAreasEqual(a.safeArea, b.safeArea) &&
       a.isShortLandscape === b.isShortLandscape &&
       a.isNarrowPortrait === b.isNarrowPortrait &&
       a.phase === b.phase &&
@@ -218,13 +370,14 @@ export function createViewportDisplayController(
     }
     current = next;
     for (const listener of listeners) {
-      listener({ ...current });
+      listener(cloneState(current));
     }
   }
 
   function applyViewportSize(nextWidth: number, nextHeight: number): void {
     width = normalizeDim(nextWidth, width);
     height = normalizeDim(nextHeight, height);
+    safeArea = sampleSafeArea();
     const isNarrowPortrait = width < height && width < NARROW_PORTRAIT_MAX_WIDTH;
     if (!isNarrowPortrait && portraitBypassed) {
       portraitBypassed = false;
@@ -356,6 +509,7 @@ export function createViewportDisplayController(
     const wasNative = nativeFullscreen;
     const hasNative = Boolean(readNativeFullscreenElement(documentTarget));
     nativeFullscreen = hasNative;
+    safeArea = sampleSafeArea();
     if (wasNative && !hasNative && !programmaticNativeExit) {
       lastEscapeExitAtMs = nowFn();
     }
@@ -377,6 +531,18 @@ export function createViewportDisplayController(
     applyViewportSize(windowTarget.innerWidth, windowTarget.innerHeight);
   };
 
+  const onVisualViewportChange = () => {
+    if (disposed) {
+      return;
+    }
+    if (windowTarget) {
+      applyViewportSize(windowTarget.innerWidth, windowTarget.innerHeight);
+    } else {
+      safeArea = sampleSafeArea();
+      syncAndNotify();
+    }
+  };
+
   const onWindowKeyDown = (rawEvent?: unknown) => {
     if (!rawEvent || typeof rawEvent !== "object") {
       return;
@@ -389,10 +555,12 @@ export function createViewportDisplayController(
   windowTarget?.addEventListener("resize", onWindowResize);
   windowTarget?.addEventListener("orientationchange", onWindowResize);
   windowTarget?.addEventListener("keydown", onWindowKeyDown);
+  visualViewportTarget?.addEventListener("resize", onVisualViewportChange);
+  visualViewportTarget?.addEventListener("scroll", onVisualViewportChange);
 
   return {
     getState(): ViewportDisplayState {
-      return { ...current };
+      return cloneState(current);
     },
 
     subscribe(listener: (state: ViewportDisplayState) => void): () => void {
@@ -468,6 +636,15 @@ export function createViewportDisplayController(
       windowTarget?.removeEventListener("resize", onWindowResize);
       windowTarget?.removeEventListener("orientationchange", onWindowResize);
       windowTarget?.removeEventListener("keydown", onWindowKeyDown);
+      visualViewportTarget?.removeEventListener(
+        "resize",
+        onVisualViewportChange,
+      );
+      visualViewportTarget?.removeEventListener(
+        "scroll",
+        onVisualViewportChange,
+      );
+      browserProbe?.dispose();
       listeners.clear();
     },
   };

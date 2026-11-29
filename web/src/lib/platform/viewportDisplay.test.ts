@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   createViewportDisplayController,
+  ZERO_SAFE_AREA_INSETS,
   type FullscreenDocumentLike,
+  type SafeAreaInsets,
   type ViewportKeyEventLike,
   type ViewportWindowLike,
 } from "./viewportDisplay";
@@ -10,15 +12,21 @@ interface FakeHostOptions {
   width?: number;
   height?: number;
   supportMode?: "standard" | "webkit" | "unsupported" | "rejecting" | "throwing";
+  safeArea?: Partial<SafeAreaInsets>;
+  withVisualViewport?: boolean;
 }
 
 function createFakeHost(options: FakeHostOptions = {}) {
   let width = options.width ?? 1280;
   let height = options.height ?? 720;
   const supportMode = options.supportMode ?? "standard";
+  let safeArea: Partial<SafeAreaInsets> = options.safeArea ?? {
+    ...ZERO_SAFE_AREA_INSETS,
+  };
 
   const docListeners = new Map<string, Set<(event?: unknown) => void>>();
   const winListeners = new Map<string, Set<(event?: unknown) => void>>();
+  const vvListeners = new Map<string, Set<(event?: unknown) => void>>();
 
   let nativeEl: unknown = null;
   let nowMs = 1000;
@@ -73,6 +81,32 @@ function createFakeHost(options: FakeHostOptions = {}) {
     }
   }
 
+  function emitVisualViewport(type: string, event?: unknown) {
+    for (const fn of vvListeners.get(type) ?? []) {
+      fn(event);
+    }
+  }
+
+  const visualViewport =
+    options.withVisualViewport === false
+      ? null
+      : {
+          addEventListener(type: string, listener: (event?: unknown) => void) {
+            let set = vvListeners.get(type);
+            if (!set) {
+              set = new Set();
+              vvListeners.set(type, set);
+            }
+            set.add(listener);
+          },
+          removeEventListener(
+            type: string,
+            listener: (event?: unknown) => void,
+          ) {
+            vvListeners.get(type)?.delete(listener);
+          },
+        };
+
   const documentTarget: FullscreenDocumentLike = {
     get fullscreenElement() {
       return supportMode === "webkit" ? undefined : nativeEl;
@@ -107,6 +141,7 @@ function createFakeHost(options: FakeHostOptions = {}) {
     get innerHeight() {
       return height;
     },
+    visualViewport,
     addEventListener(type: string, listener: (event?: unknown) => void) {
       let set = winListeners.get(type);
       if (!set) {
@@ -128,6 +163,10 @@ function createFakeHost(options: FakeHostOptions = {}) {
     exitCalls,
     webkitExitCalls,
     now: () => nowMs,
+    readSafeAreaInsets: () => safeArea,
+    setSafeArea(next: Partial<SafeAreaInsets>) {
+      safeArea = next;
+    },
     advanceMs(delta: number) {
       nowMs += delta;
     },
@@ -135,6 +174,19 @@ function createFakeHost(options: FakeHostOptions = {}) {
       width = nextW;
       height = nextH;
       emitWin("resize");
+    },
+    emitOrientationChange(nextW?: number, nextH?: number) {
+      if (nextW !== undefined) width = nextW;
+      if (nextH !== undefined) height = nextH;
+      emitWin("orientationchange");
+    },
+    emitVisualViewportResize(nextW?: number, nextH?: number) {
+      if (nextW !== undefined) width = nextW;
+      if (nextH !== undefined) height = nextH;
+      emitVisualViewport("resize");
+    },
+    emitVisualViewportScroll() {
+      emitVisualViewport("scroll");
     },
     pressKey(event: ViewportKeyEventLike) {
       emitWin("keydown", event);
@@ -148,7 +200,9 @@ function createFakeHost(options: FakeHostOptions = {}) {
       for (const set of docListeners.values()) docCount += set.size;
       let winCount = 0;
       for (const set of winListeners.values()) winCount += set.size;
-      return { docCount, winCount };
+      let visualViewportCount = 0;
+      for (const set of vvListeners.values()) visualViewportCount += set.size;
+      return { docCount, winCount, visualViewportCount };
     },
   };
 }
@@ -198,7 +252,11 @@ describe("ViewportDisplayController", () => {
     expect(controller.getState().isFullscreen).toBe(false);
 
     controller.dispose();
-    expect(host.listenerCounts()).toEqual({ docCount: 0, winCount: 0 });
+    expect(host.listenerCounts()).toEqual({
+      docCount: 0,
+      winCount: 0,
+      visualViewportCount: 0,
+    });
   });
 
   it("supports webkitRequestFullscreen and falls back to 100dvh viewport immersive when unsupported or throwing", async () => {
@@ -442,5 +500,100 @@ describe("ViewportDisplayController", () => {
     expect(controller.getState().showRotateOverlay).toBe(false);
 
     controller.dispose();
+  });
+
+  it("samples and broadcasts real-time safeArea across resize, orientationchange, and visualViewport events and cleans up listeners on dispose", () => {
+    const host = createFakeHost({
+      width: 390,
+      height: 844,
+      supportMode: "unsupported",
+      safeArea: { top: 59.4, right: -4, bottom: 34.2, left: Number.NaN },
+    });
+    const controller = createViewportDisplayController({
+      documentTarget: host.documentTarget,
+      windowTarget: host.windowTarget,
+      readSafeAreaInsets: host.readSafeAreaInsets,
+    });
+
+    // Initial sampling normalizes fractional / negative / NaN values into non-negative rounded px
+    expect(controller.getState().safeArea).toEqual({
+      top: 59,
+      right: 0,
+      bottom: 34,
+      left: 0,
+    });
+
+    const updates: SafeAreaInsets[] = [];
+    const unsubscribe = controller.subscribe((next) => {
+      updates.push(next.safeArea);
+    });
+
+    // Rotate to iPhone 17 landscape (Dynamic Island on left) via orientationchange
+    host.setSafeArea({ top: 0, right: 0, bottom: 21, left: 59 });
+    host.emitOrientationChange(874, 402);
+    expect(controller.getState().safeArea).toEqual({
+      top: 0,
+      right: 0,
+      bottom: 21,
+      left: 59,
+    });
+    expect(updates).toHaveLength(1);
+
+    // 180-degree landscape flip (same width x height, Dynamic Island swaps to right)
+    host.setSafeArea({ top: 0, right: 59, bottom: 21, left: 0 });
+    host.emitOrientationChange(874, 402);
+    expect(controller.getState().safeArea).toEqual({
+      top: 0,
+      right: 59,
+      bottom: 21,
+      left: 0,
+    });
+    expect(updates).toHaveLength(2);
+
+    // Identical safe area + size emits no duplicate notification
+    host.emitVisualViewportResize(874, 402);
+    expect(updates).toHaveLength(2);
+
+    // visualViewport resize / scroll (e.g. Safari toolbar collapse) updates safe area & dimensions
+    host.setSafeArea({ top: 0, right: 59, bottom: 21, left: 59 });
+    host.emitVisualViewportResize(874, 335);
+    expect(controller.getState().height).toBe(335);
+    expect(controller.getState().safeArea).toEqual({
+      top: 0,
+      right: 59,
+      bottom: 21,
+      left: 59,
+    });
+    expect(updates).toHaveLength(3);
+
+    host.setSafeArea({ top: 0, right: 47, bottom: 21, left: 47 });
+    host.emitVisualViewportScroll();
+    expect(controller.getState().safeArea).toEqual({
+      top: 0,
+      right: 47,
+      bottom: 21,
+      left: 47,
+    });
+    expect(updates).toHaveLength(4);
+
+    // Window resize re-samples safe area as well
+    host.setSafeArea({ top: 0, right: 0, bottom: 0, left: 0 });
+    host.resize(1440, 900);
+    expect(controller.getState().safeArea).toEqual(ZERO_SAFE_AREA_INSETS);
+    expect(updates).toHaveLength(5);
+
+    unsubscribe();
+    controller.dispose();
+    expect(host.listenerCounts()).toEqual({
+      docCount: 0,
+      winCount: 0,
+      visualViewportCount: 0,
+    });
+
+    // Post-dispose events must not mutate state or throw
+    host.setSafeArea({ top: 10, right: 10, bottom: 10, left: 10 });
+    host.emitOrientationChange(844, 390);
+    host.emitVisualViewportScroll();
+    expect(controller.getState().safeArea).toEqual(ZERO_SAFE_AREA_INSETS);
   });
 });

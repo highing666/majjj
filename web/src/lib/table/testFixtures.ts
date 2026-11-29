@@ -1,4 +1,8 @@
 import { type FederatedPointerEvent, Texture } from "pixi.js";
+import {
+  ZERO_SAFE_AREA_INSETS,
+  type SafeAreaInsets,
+} from "../platform/viewportDisplay";
 import type { LobbyConfig } from "../protocol/generated/LobbyConfig";
 import type { PlayerView } from "../protocol/generated/PlayerView";
 import type { PublicSeatView } from "../protocol/generated/PublicSeatView";
@@ -293,9 +297,100 @@ export const ADR_0013_VIEWPORT_MATRIX: readonly Adr0013ViewportSpec[] = [
   { name: "SE portrait fallback 320x568", width: 320, height: 568, wide: false, minHandW: 19, minRiverW: 14, minMeldW: 12 },
 ];
 
+export interface Adr0017SafeAreaViewportSpec {
+  readonly name: string;
+  readonly width: number;
+  readonly height: number;
+  readonly wide: boolean;
+  readonly safeArea: SafeAreaInsets;
+  readonly minHandW?: number;
+}
+
+export const ADR_0017_SAFE_AREA_VIEWPORT_MATRIX: readonly Adr0017SafeAreaViewportSpec[] = [
+  {
+    name: "iPhone 13 Pro PWA 844x390",
+    width: 844,
+    height: 390,
+    wide: true,
+    safeArea: { top: 0, right: 47, bottom: 21, left: 47 },
+    minHandW: 37,
+  },
+  {
+    name: "iPhone 13 Pro Safari 844x325",
+    width: 844,
+    height: 325,
+    wide: true,
+    safeArea: { top: 0, right: 47, bottom: 21, left: 47 },
+    minHandW: 37,
+  },
+  {
+    name: "iPhone 17 PWA 874x402",
+    width: 874,
+    height: 402,
+    wide: true,
+    safeArea: { top: 0, right: 59, bottom: 21, left: 59 },
+    minHandW: 37,
+  },
+  {
+    name: "iPhone 17 Safari 874x335",
+    width: 874,
+    height: 335,
+    wide: true,
+    safeArea: { top: 0, right: 59, bottom: 21, left: 59 },
+    minHandW: 37,
+  },
+  {
+    name: "iPhone 17 asymmetric left-only 874x402",
+    width: 874,
+    height: 402,
+    wide: true,
+    safeArea: { top: 0, right: 0, bottom: 21, left: 59 },
+    minHandW: 37,
+  },
+  {
+    name: "iPhone 17 asymmetric right-only 874x402",
+    width: 874,
+    height: 402,
+    wide: true,
+    safeArea: { top: 0, right: 59, bottom: 21, left: 0 },
+    minHandW: 37,
+  },
+  {
+    name: "iPhone portrait safe-area 390x844",
+    width: 390,
+    height: 844,
+    wide: false,
+    safeArea: { top: 59, right: 0, bottom: 34, left: 0 },
+  },
+  {
+    name: '14" MBP zero safe-area 1512x982',
+    width: 1512,
+    height: 982,
+    wide: true,
+    safeArea: ZERO_SAFE_AREA_INSETS,
+    minHandW: 74,
+  },
+  {
+    name: '13" MBA M2 zero safe-area 1470x956',
+    width: 1470,
+    height: 956,
+    wide: true,
+    safeArea: ZERO_SAFE_AREA_INSETS,
+    minHandW: 71,
+  },
+  {
+    name: "Android landscape zero safe-area 844x390",
+    width: 844,
+    height: 390,
+    wide: true,
+    safeArea: ZERO_SAFE_AREA_INSETS,
+    minHandW: 41,
+  },
+];
+
 export interface ViewerMeldScenario {
   readonly label: string;
-  readonly options: Required<TableLayoutOptions>;
+  readonly options: Required<Omit<TableLayoutOptions, "safeArea">>;
 }
 
 export const VIEWER_MELD_SCENARIOS: readonly ViewerMeldScenario[] = [
