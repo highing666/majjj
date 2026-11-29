@@ -43,7 +43,25 @@ node scripts/gemini-assets/build-gallery.mjs \
 
 直接在浏览器打开 `.gemini-assets-staging/gallery.html`（或用本地静态服务预览以启用 WebAudio 无缝循环），一屏完成多尺寸圆角图标、桌布叠牌面、大厅磨砂卡片、5×6 牌友表情网格、深青底色去背书法纹章、无缝循环配乐与 15 槽位动作音效试听与定稿标记。
 
-## 4. 自动化测试（零真实 API 网络调用）
+## 4. 书法纹章去背与视觉定稿打包入库
+
+```bash
+# 对绿幕书法纹章做去背与溢色抑制（保留原图到 candidates-raw）
+uv run --offline --with pillow --with numpy python3 scripts/gemini-assets/image_ops.py \
+  key-calligraphy \
+  --in-dir .gemini-assets-staging/candidates-raw/calligraphy \
+  --out-dir .gemini-assets-staging/candidates/calligraphy
+
+# 离线校验定稿清单（零磁盘写入）
+node scripts/gemini-assets/finalize-visuals.mjs \
+  --picks .gemini-assets-staging/picks-visuals-final.json --dry-run
+
+# 将画廊签收的定稿视觉素材压缩并打包入库（App Icon PNG、2K WebP 背景、5×6 分角色 WebP 表情图集、去背 WebP 书法纹章）
+node scripts/gemini-assets/finalize-visuals.mjs \
+  --picks .gemini-assets-staging/picks-visuals-final.json
+```
+
+## 5. 自动化测试（零真实 API 网络调用）
 
 ```bash
 node --test scripts/gemini-assets/*.test.mjs

@@ -1,0 +1,78 @@
+{
+  "version": 1,
+  "format": "webp",
+  "emblems": {
+    "pon": {
+      "id": "pon",
+      "label": "碰",
+      "file": "pon.webp",
+      "width": 884,
+      "height": 864,
+      "bytes": 227244
+    },
+    "exposed_kong": {
+      "id": "exposed_kong",
+      "label": "明杠",
+      "file": "exposed_kong.webp",
+      "width": 921,
+      "height": 662,
+      "bytes": 213134
+    },
+    "added_kong": {
+      "id": "added_kong",
+      "label": "补杠",
+      "file": "added_kong.webp",
+      "width": 1205,
+      "height": 680,
+      "bytes": 328204
+    },
+    "concealed_kong": {
+      "id": "concealed_kong",
+      "label": "暗杠",
+      "file": "concealed_kong.webp",
+      "width": 1040,
+      "height": 557,
+      "bytes": 162520
+    },
+    "hu_zimo": {
+      "id": "hu_zimo",
+      "label": "自摸",
+      "file": "hu_zimo.webp",
+      "width": 1536,
+      "height": 998,
+      "bytes": 665224
+    },
+    "hu_ron": {
+      "id": "hu_ron",
+      "label": "胡",
+      "file": "hu_ron.webp",
+      "width": 1536,
+      "height": 1452,
+      "bytes": 795014
+    },
+    "rob_kong": {
+      "id": "rob_kong",
+      "label": "抢杠胡",
+      "file": "rob_kong.webp",
+      "width": 1536,
+      "height": 677,
+      "bytes": 344404
+    },
+    "multi_ron": {
+      "id": "multi_ron",
+      "label": "一炮多响",
+      "file": "multi_ron.webp",
+      "width": 1536,
+      "height": 1109,
+      "bytes": 769902
+    },
+    "draw_game": {
+      "id": "draw_game",
+      "label": "荒庄",
+      "file": "draw_game.webp",
+      "width": 1342,
+      "height": 738,
+      "bytes": 146394
+    }
+  }
+}
