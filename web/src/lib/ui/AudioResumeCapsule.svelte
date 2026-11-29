@@ -22,7 +22,11 @@
   .audio-resume-capsule {
     position: fixed;
     left: max(12px, env(safe-area-inset-left));
-    bottom: max(12px, env(safe-area-inset-bottom));
+    bottom: max(12px, calc(env(safe-area-inset-bottom) + 10px));
+    max-width: calc(
+      100vw - max(12px, env(safe-area-inset-left)) -
+        max(12px, env(safe-area-inset-right))
+    );
     z-index: 45;
     display: inline-flex;
     align-items: center;

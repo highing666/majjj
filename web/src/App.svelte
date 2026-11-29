@@ -1183,7 +1183,16 @@
     left: 50%;
     transform: translateX(-50%);
     z-index: 46;
-    max-width: min(460px, calc(100% - 24px));
+    max-width: min(
+      460px,
+      calc(
+        100% -
+          max(
+            24px,
+            env(safe-area-inset-left) + env(safe-area-inset-right) + 16px
+          )
+      )
+    );
     pointer-events: none;
   }
 

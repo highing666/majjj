@@ -133,12 +133,14 @@
       max(12px, env(safe-area-inset-right))
       max(12px, env(safe-area-inset-bottom))
       max(12px, env(safe-area-inset-left));
+    overflow-y: auto;
   }
 
   .guide-modal {
     width: min(560px, 100%);
     max-height: calc(
-      100dvh - max(24px, env(safe-area-inset-top) + env(safe-area-inset-bottom) + 16px)
+      100dvh - max(12px, env(safe-area-inset-top)) -
+        max(12px, env(safe-area-inset-bottom))
     );
     overflow-y: auto;
     display: flex;

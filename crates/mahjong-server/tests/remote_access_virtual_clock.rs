@@ -125,6 +125,15 @@ async fn remote_gate_cookie_auth_api_isolation_and_revocation_semantics() {
             "gate HTML must auto-post to /api/remote-auth and replace URL"
         );
         assert!(
+            html.contains("viewport-fit=cover")
+                && html.contains("100dvh")
+                && html.contains("env(safe-area-inset-top)")
+                && html.contains("env(safe-area-inset-right)")
+                && html.contains("env(safe-area-inset-bottom)")
+                && html.contains("env(safe-area-inset-left)"),
+            "gate HTML must include viewport-fit=cover, 100dvh, and four-way safe-area insets"
+        );
+        assert!(
             !html.contains("/assets/")
                 && !html.contains("<link")
                 && !html.contains("<script src")

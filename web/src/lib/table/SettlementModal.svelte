@@ -288,13 +288,22 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 16px;
+    padding: max(16px, env(safe-area-inset-top))
+      max(16px, env(safe-area-inset-right))
+      max(16px, env(safe-area-inset-bottom))
+      max(16px, env(safe-area-inset-left));
     overflow-y: auto;
   }
 
   .settlement-modal {
     width: min(760px, 100%);
-    max-height: 92dvh;
+    max-height: min(
+      92dvh,
+      calc(
+        100dvh - max(16px, env(safe-area-inset-top)) -
+          max(16px, env(safe-area-inset-bottom))
+      )
+    );
     overflow-y: auto;
     display: flex;
     flex-direction: column;

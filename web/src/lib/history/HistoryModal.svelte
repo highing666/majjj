@@ -691,12 +691,22 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 16px;
+    padding: max(16px, env(safe-area-inset-top))
+      max(16px, env(safe-area-inset-right))
+      max(16px, env(safe-area-inset-bottom))
+      max(16px, env(safe-area-inset-left));
+    overflow-y: auto;
   }
 
   .history-modal {
     width: min(820px, 100%);
-    max-height: 90dvh;
+    max-height: min(
+      90dvh,
+      calc(
+        100dvh - max(16px, env(safe-area-inset-top)) -
+          max(16px, env(safe-area-inset-bottom))
+      )
+    );
     overflow-y: auto;
     display: flex;
     flex-direction: column;
