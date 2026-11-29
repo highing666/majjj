@@ -59,6 +59,52 @@ function readPngIhdrDimensions(filePath) {
   };
 }
 
+function readWebpDimensions(filePath) {
+  const buf = fs.readFileSync(filePath);
+  if (
+    buf.length < 30 ||
+    buf.subarray(0, 4).toString("ascii") !== "RIFF" ||
+    buf.subarray(8, 12).toString("ascii") !== "WEBP"
+  ) {
+    throw new Error("invalid WebP container header");
+  }
+  let offset = 12;
+  while (offset + 8 <= buf.length) {
+    const fourcc = buf.subarray(offset, offset + 4).toString("ascii");
+    const chunkSize = buf.readUInt32LE(offset + 4);
+    const payload = offset + 8;
+    if (payload + chunkSize > buf.length) {
+      break;
+    }
+    if (fourcc === "VP8X" && chunkSize >= 10) {
+      const width = 1 + (buf[payload + 4] | (buf[payload + 5] << 8) | (buf[payload + 6] << 16));
+      const height = 1 + (buf[payload + 7] | (buf[payload + 8] << 8) | (buf[payload + 9] << 16));
+      return { width, height };
+    }
+    if (
+      fourcc === "VP8 " &&
+      chunkSize >= 10 &&
+      buf[payload + 3] === 0x9d &&
+      buf[payload + 4] === 0x01 &&
+      buf[payload + 5] === 0x2a
+    ) {
+      return {
+        width: buf.readUInt16LE(payload + 6) & 0x3fff,
+        height: buf.readUInt16LE(payload + 8) & 0x3fff,
+      };
+    }
+    if (fourcc === "VP8L" && chunkSize >= 5 && buf[payload] === 0x2f) {
+      const bits = buf.readUInt32LE(payload + 1);
+      return {
+        width: (bits & 0x3fff) + 1,
+        height: ((bits >>> 14) & 0x3fff) + 1,
+      };
+    }
+    offset = payload + chunkSize + (chunkSize & 1);
+  }
+  throw new Error("invalid WebP bitstream / missing VP8/VP8L/VP8X dimensions");
+}
+
 function findMp4Box(buf, start, end, targetType) {
   let pos = start;
   while (pos + 8 <= end) {
@@ -180,7 +226,7 @@ for (const dir of pngDirs) {
 
 // Check every @2x spritesheet JSON under web/src/assets/atlas/ matches its paired PNG and <= 2048x2048
 const atlasDir = path.join(srcAssetsDir, "atlas");
-const requiredAtlases = ["tiles@2x", "personas@2x"];
+const requiredAtlases = ["tiles@2x"];
 for (const atlasBase of requiredAtlases) {
   if (
     !fs.existsSync(path.join(atlasDir, `${atlasBase}.png`)) ||
@@ -213,6 +259,154 @@ for (const atlasJsonPath of collectFiles(atlasDir).filter((f) => /@2x\.json$/i.t
     }
   } catch (err) {
     failures.push(`${relJson}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+// Check 5 per-persona high-res WebP expression atlases (30 frames >= 512x512, each sheet <= 2048x2048, no legacy personas@2x)
+const MIN_PERSONA_FRAME_DIM = 512;
+const personaAtlasDir = path.join(atlasDir, "personas");
+const requiredPersonaIds = [
+  "QuickHothead",
+  "TeaSarcasm",
+  "StubbornBlamer",
+  "ChaosInstigator",
+  "TiltedMaster",
+];
+const requiredPersonaMoods = [
+  "Smug",
+  "Mocking",
+  "Tilted",
+  "Nervous",
+  "Plotting",
+  "Deadpan",
+];
+for (const legacyPath of [
+  path.join(atlasDir, "personas@2x.png"),
+  path.join(atlasDir, "personas@2x.json"),
+  path.join(webRoot, "assets-src", "personas"),
+]) {
+  if (fs.existsSync(legacyPath)) {
+    failures.push(`${path.relative(cwd, legacyPath)}: deprecated legacy persona asset must not exist`);
+  }
+}
+let verifiedPersonaFrames = 0;
+for (const personaId of requiredPersonaIds) {
+  const webpPath = path.join(personaAtlasDir, `${personaId}.webp`);
+  const jsonPath = path.join(personaAtlasDir, `${personaId}.json`);
+  const relWebp = path.relative(cwd, webpPath);
+  const relJson = path.relative(cwd, jsonPath);
+  if (!fs.existsSync(webpPath) || !fs.existsSync(jsonPath)) {
+    failures.push(`missing web/src/assets/atlas/personas/${personaId}.{webp,json}`);
+    continue;
+  }
+  try {
+    const webpDims = readWebpDimensions(webpPath);
+    if (
+      webpDims.width <= 0 ||
+      webpDims.height <= 0 ||
+      webpDims.width > MAX_TEX_DIM ||
+      webpDims.height > MAX_TEX_DIM
+    ) {
+      failures.push(
+        `${relWebp}: WebP dimensions ${webpDims.width}x${webpDims.height} exceed ${MAX_TEX_DIM}x${MAX_TEX_DIM}`,
+      );
+    }
+    const sheet = JSON.parse(fs.readFileSync(jsonPath, "utf8"));
+    const meta = sheet && sheet.meta;
+    const frames = sheet && sheet.frames;
+    if (!meta || !meta.size || typeof meta.size.w !== "number" || typeof meta.size.h !== "number") {
+      failures.push(`${relJson}: missing meta.size.{w,h}`);
+    } else if (
+      meta.image !== `${personaId}.webp` ||
+      meta.size.w !== webpDims.width ||
+      meta.size.h !== webpDims.height ||
+      meta.size.w > MAX_TEX_DIM ||
+      meta.size.h > MAX_TEX_DIM
+    ) {
+      failures.push(
+        `${relJson}: meta (${meta.image}, ${meta.size.w}x${meta.size.h}) invalid or mismatches WebP (${webpDims.width}x${webpDims.height})`,
+      );
+    }
+    if (!frames || typeof frames !== "object") {
+      failures.push(`${relJson}: missing frames map`);
+      continue;
+    }
+    const rects = [];
+    for (const mood of requiredPersonaMoods) {
+      const key = `persona_${personaId}_${mood}`;
+      const entry = frames[key];
+      const rect = entry && entry.frame;
+      if (
+        !rect ||
+        typeof rect.x !== "number" ||
+        typeof rect.y !== "number" ||
+        typeof rect.w !== "number" ||
+        typeof rect.h !== "number"
+      ) {
+        failures.push(`${relJson}: missing or invalid frame ${key}`);
+        continue;
+      }
+      if (rect.w < MIN_PERSONA_FRAME_DIM || rect.h < MIN_PERSONA_FRAME_DIM) {
+        failures.push(
+          `${relJson}: frame ${key} (${rect.w}x${rect.h}) is smaller than ${MIN_PERSONA_FRAME_DIM}x${MIN_PERSONA_FRAME_DIM}`,
+        );
+      }
+      if (
+        rect.x < 0 ||
+        rect.y < 0 ||
+        rect.x + rect.w > webpDims.width ||
+        rect.y + rect.h > webpDims.height
+      ) {
+        failures.push(
+          `${relJson}: frame ${key} (${rect.x},${rect.y},${rect.w}x${rect.h}) out of bounds (${webpDims.width}x${webpDims.height})`,
+        );
+      }
+      rects.push({ key, rect });
+      verifiedPersonaFrames += 1;
+    }
+    for (let i = 0; i < rects.length; i += 1) {
+      for (let j = i + 1; j < rects.length; j += 1) {
+        const a = rects[i].rect;
+        const b = rects[j].rect;
+        if (a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y) {
+          failures.push(`${relJson}: overlapping frames ${rects[i].key} and ${rects[j].key}`);
+        }
+      }
+    }
+  } catch (err) {
+    failures.push(`${relJson}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+if (verifiedPersonaFrames !== requiredPersonaIds.length * requiredPersonaMoods.length) {
+  failures.push(
+    `per-persona WebP atlases verified ${verifiedPersonaFrames}/30 frames under web/src/assets/atlas/personas/`,
+  );
+}
+if (fs.existsSync(distAssetsDir)) {
+  const distFiles = collectFiles(distAssetsDir);
+  for (const file of distFiles) {
+    if (/personas@2x/i.test(path.basename(file))) {
+      failures.push(`${path.relative(cwd, file)}: legacy personas@2x artifact found in web/dist/assets/`);
+    }
+  }
+  for (const personaId of requiredPersonaIds) {
+    const builtWebp = distFiles.find((f) =>
+      new RegExp(`^${personaId}(?:-[A-Za-z0-9_-]+)?\\.webp$`).test(path.basename(f)),
+    );
+    if (!builtWebp) {
+      failures.push(`web/dist/assets/: missing built per-persona WebP atlas for ${personaId}`);
+    } else {
+      try {
+        const dims = readWebpDimensions(builtWebp);
+        if (dims.width <= 0 || dims.height <= 0 || dims.width > MAX_TEX_DIM || dims.height > MAX_TEX_DIM) {
+          failures.push(
+            `${path.relative(cwd, builtWebp)}: built WebP dimensions ${dims.width}x${dims.height} exceed ${MAX_TEX_DIM}x${MAX_TEX_DIM}`,
+          );
+        }
+      } catch (err) {
+        failures.push(`${path.relative(cwd, builtWebp)}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
   }
 }
 
