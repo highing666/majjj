@@ -1,5 +1,6 @@
 import {
   defaultDevicePreferences,
+  normalizeDevicePreferences,
   type DevicePreferences,
 } from "../preferences/devicePreferences";
 import type {
@@ -7,6 +8,7 @@ import type {
   SemanticGameEvent,
   SemanticGameEventType,
 } from "../presentation/semanticEvents";
+import { resolveWinTier, type WinTier } from "../presentation/winTier";
 import type { MeldKind } from "../protocol/melds";
 import type {
   ActiveBanterVoiceState,
@@ -30,11 +32,6 @@ import {
   type BanterVoicePlayer,
 } from "./banterVoicePlayer";
 import { createBgmPlayer, type BgmPlayer } from "./bgmPlayer";
-import {
-  DEFAULT_BGM_TRACK_ID,
-  DEFAULT_BGM_VOLUME,
-  normalizeBgmTrackId,
-} from "./bgmSchema";
 import { createSfxBackend, type SfxBackend } from "./sfxBackend";
 import {
   meldKindToVoiceSlot,
@@ -169,19 +166,14 @@ const BGM_STINGER_DUCK_MS: Partial<Record<SfxSlotId, number>> = {
   win_tier_3: 1950,
 };
 
+const WIN_TIER_SFX_SLOT: Record<WinTier, SfxSlotId> = {
+  1: "win_tier_1",
+  2: "win_tier_2",
+  3: "win_tier_3",
+};
+
 function resolvePan(role: RelativeRole | null): number {
   return role !== null ? (ROLE_PAN[role] ?? 0) : 0;
-}
-
-function resolveWinTierSlot(totalFan: number | null): SfxSlotId {
-  const fan = totalFan ?? 0;
-  if (fan <= 1) {
-    return "win_tier_1";
-  }
-  if (fan <= 3) {
-    return "win_tier_2";
-  }
-  return "win_tier_3";
 }
 
 function resolveSfxMapping(
@@ -214,7 +206,13 @@ function resolveSfxMapping(
       return event.isDrawGame
         ? { slot: "draw_game", pan: 0 }
         : {
-            slot: resolveWinTierSlot(event.totalFan),
+            slot: WIN_TIER_SFX_SLOT[
+              resolveWinTier({
+                isMultiRon: event.isMultiRon,
+                winKind: event.winKind,
+                totalFan: event.totalFan,
+              })
+            ],
             pan: event.isMultiRon ? 0 : pan,
           };
     default:
@@ -403,33 +401,9 @@ export function createAudioEventRouter(
     syncBgmDucking();
   });
 
-  function clampUnitVolume(value: number, fallback: number): number {
-    if (typeof value !== "number" || !Number.isFinite(value)) {
-      return fallback;
-    }
-    return Math.min(1, Math.max(0, value));
-  }
-
-  function normalizePreferences(
-    input: DevicePreferences,
-    fallbackVoiceVolume = 1,
-    fallbackBgmVolume = DEFAULT_BGM_VOLUME,
-    fallbackBgmTrackId = DEFAULT_BGM_TRACK_ID,
-  ): DevicePreferences {
-    return {
-      ...input,
-      voice_volume: clampUnitVolume(input.voice_volume, fallbackVoiceVolume),
-      bgm_enabled:
-        typeof input.bgm_enabled === "boolean" ? input.bgm_enabled : true,
-      bgm_volume: clampUnitVolume(input.bgm_volume, fallbackBgmVolume),
-      bgm_track_id: normalizeBgmTrackId(input.bgm_track_id, fallbackBgmTrackId),
-      tile_call_voice_enabled: Boolean(input.tile_call_voice_enabled),
-      banter_voice_enabled: Boolean(input.banter_voice_enabled),
-    };
-  }
-
-  let prefs: DevicePreferences = normalizePreferences(
-    options.initialPreferences ?? defaultDevicePreferences(),
+  let prefs: DevicePreferences = normalizeDevicePreferences(
+    options.initialPreferences,
+    defaultDevicePreferences(),
   );
 
   function syncBgm(): void {
@@ -494,6 +468,7 @@ export function createAudioEventRouter(
   const handleStateChange = (): void => {
     if (!disposed && ctx !== null && ctx.state !== "running") {
       banterVoicePlayer.flush();
+      voManager.stopActive(ctx, sfxGain ?? undefined, prefs.sfx_volume);
       clearStingerDuckTimer();
     }
     syncBgm();
@@ -656,12 +631,7 @@ export function createAudioEventRouter(
         return;
       }
       const prev = prefs;
-      const normalized = normalizePreferences(
-        nextPreferences,
-        prev.voice_volume,
-        prev.bgm_volume,
-        prev.bgm_track_id,
-      );
+      const normalized = normalizeDevicePreferences(nextPreferences, prev);
       const sessionChanged =
         prev.ios_audio_session !== normalized.ios_audio_session;
       const masterChanged =

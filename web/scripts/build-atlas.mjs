@@ -7,7 +7,6 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const webRoot = path.resolve(__dirname, "..");
 const assetsSrcDir = path.join(webRoot, "assets-src");
 const atlasOutDir = path.join(webRoot, "src/assets/atlas");
-const texturesOutDir = path.join(webRoot, "src/assets/textures");
 const specPath = path.join(webRoot, "src/lib/table/styleASpec.json");
 const STYLE_A_SPEC = JSON.parse(fs.readFileSync(specPath, "utf8"));
 
@@ -459,7 +458,6 @@ function writeSpritesheetJson() {
 
 function rasterizePngAssets() {
   fs.mkdirSync(atlasOutDir, { recursive: true });
-  fs.mkdirSync(texturesOutDir, { recursive: true });
 
   const swiftScript = path.join(__dirname, "rasterize-assets.swift");
   const swiftBin = fs.existsSync("/Library/Developer/CommandLineTools/usr/bin/swift")
@@ -487,8 +485,6 @@ function rasterizePngAssets() {
         cacheDir,
         swiftScript,
         path.join(atlasOutDir, "tiles@2x.png"),
-        path.join(texturesOutDir, "felt-impasto@2x.png"),
-        path.join(texturesOutDir, "felt-brush@2x.png"),
         specPath,
       ],
       { env, stdio: "inherit" },
@@ -501,4 +497,4 @@ function rasterizePngAssets() {
 writeVectorSources();
 writeSpritesheetJson();
 rasterizePngAssets();
-console.log("Built @2x physical carved thick-jade tile atlas (1920x2048) and impasto felt textures.");
+console.log("Built @2x physical carved thick-jade tile atlas (1920x2048).");

@@ -36,17 +36,21 @@ export type SemanticGameEventType =
   | "UiPassClicked"
   | "UiConfirmNextHand";
 
+export interface SemanticActorIdentity {
+  readonly displayName: string;
+  readonly seatKind: SeatKind | null;
+  readonly aiAssisted: boolean;
+  readonly personaId: PersonaId | null;
+  readonly mood: PersonaMood | null;
+}
+
 export interface SemanticWinnerInfo {
   seat: Seat;
   relativeRole: RelativeRole | null;
-  displayName: string;
+  actor: SemanticActorIdentity;
   winKind: WinKind;
   totalFan: number;
   voicePackId: string | null;
-  seatKind: SeatKind | null;
-  aiAssisted: boolean;
-  personaId: PersonaId | null;
-  mood: PersonaMood | null;
 }
 
 export interface SemanticGameEvent {
@@ -54,11 +58,7 @@ export interface SemanticGameEvent {
   seq: number | null;
   seat: Seat | null;
   relativeRole: RelativeRole | null;
-  actorLabel: string | null;
-  actorSeatKind: SeatKind | null;
-  actorAiAssisted: boolean;
-  actorPersonaId: PersonaId | null;
-  actorMood: PersonaMood | null;
+  actor: SemanticActorIdentity | null;
   voicePackId: string | null;
   wallRemaining: number;
   isTsumogiri: boolean;
@@ -117,26 +117,35 @@ function resolveVoicePackId(
   return resolveSeatInfo(seats, seat)?.voice_pack_id ?? null;
 }
 
+function resolveActorIdentity(
+  context: SemanticMappingContext,
+  seat: Seat | null,
+): SemanticActorIdentity | null {
+  if (seat === null) {
+    return null;
+  }
+  const seatInfo = resolveSeatInfo(context.seats, seat);
+  return {
+    displayName: formatRelativeSeatDisplay(seat, context.viewer, context.seats),
+    seatKind: seatInfo?.kind ?? null,
+    aiAssisted: seatInfo?.ai_assisted ?? false,
+    personaId: seatInfo?.persona_id ?? null,
+    mood: seatInfo?.mood ?? null,
+  };
+}
+
 function makeBaseEvent(
   type: SemanticGameEventType,
   context: SemanticMappingContext,
   seat: Seat | null,
   overrides: Partial<SemanticGameEvent> = {},
 ): SemanticGameEvent {
-  const seatInfo = resolveSeatInfo(context.seats, seat);
   return {
     type,
     seq: null,
     seat,
     relativeRole: resolveRole(context.viewer, seat),
-    actorLabel:
-      seat !== null
-        ? formatRelativeSeatDisplay(seat, context.viewer, context.seats)
-        : null,
-    actorSeatKind: seatInfo?.kind ?? null,
-    actorAiAssisted: seatInfo?.ai_assisted ?? false,
-    actorPersonaId: seatInfo?.persona_id ?? null,
-    actorMood: seatInfo?.mood ?? null,
+    actor: resolveActorIdentity(context, seat),
     voicePackId: resolveVoicePackId(context.seats, seat),
     wallRemaining: context.wallRemaining,
     isTsumogiri: false,
@@ -243,18 +252,10 @@ export function mapPlayerEventToSemanticEvent(
       return {
         seat: winner.seat,
         relativeRole: resolveRole(context.viewer, winner.seat),
-        displayName: formatRelativeSeatDisplay(
-          winner.seat,
-          context.viewer,
-          context.seats,
-        ),
+        actor: resolveActorIdentity(context, winner.seat)!,
         winKind: winner.win_kind,
         totalFan: winner.total_fan,
         voicePackId: winnerSeatInfo?.voice_pack_id ?? null,
-        seatKind: winnerSeatInfo?.kind ?? null,
-        aiAssisted: winnerSeatInfo?.ai_assisted ?? false,
-        personaId: winnerSeatInfo?.persona_id ?? null,
-        mood: winnerSeatInfo?.mood ?? null,
       };
     });
     const primary = semanticWinners[0] ?? null;

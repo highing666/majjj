@@ -12,6 +12,7 @@ import type { SeatInfo } from "../protocol/generated/SeatInfo";
 import { QUICK_EMOTE_IDS } from "../protocol/personas";
 import { ALL_SEATS } from "../protocol/seats";
 import { createAudioEventRouter } from "./audioRouter";
+import { BGM_FADE_IN_SEC, BGM_FADE_OUT_SEC } from "./bgmPlayer";
 import type {
   ActiveBanterVoiceState,
   AudioBufferLike,
@@ -126,6 +127,7 @@ function createFakeAudioEnv(initialState: AudioContextStateLike = "suspended") {
           connectedTo.push(dest);
           return dest;
         }),
+        disconnect: vi.fn(),
       };
       gainNodes.push({ node, connectedTo });
       return node;
@@ -246,6 +248,22 @@ function createFakeAudioEnv(initialState: AudioContextStateLike = "suspended") {
     },
     getVisibilityState: () => visibilityState,
   };
+}
+
+function findBgmPlaybacks(
+  env: ReturnType<typeof createFakeAudioEnv>,
+  bgmGainNode: GainNodeLike,
+) {
+  return env.bufferSources
+    .map((source) => {
+      const fadeRecord = env.gainNodes.find(
+        (g) =>
+          source.connectedTo.includes(g.node) &&
+          g.connectedTo.includes(bgmGainNode),
+      );
+      return fadeRecord ? { source, fadeGain: fadeRecord.node } : null;
+    })
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
 }
 
 function makeSeats(voicePackSeatEast: string | null = null): [SeatInfo, SeatInfo, SeatInfo, SeatInfo] {
@@ -1852,41 +1870,47 @@ describe("AudioEventRouter", () => {
     });
     expect(fetchedUrls).toEqual(["/assets/bgm/tea_lounge.m4a"]);
 
-    const bgmSources = env.bufferSources.filter((s) =>
-      s.connectedTo.includes(bgmGainNode),
+    const bgmPlaybacks = findBgmPlaybacks(env, bgmGainNode);
+    expect(bgmPlaybacks).toHaveLength(1);
+    expect(bgmPlaybacks[0]!.source.node.loop).toBe(true);
+    expect(bgmPlaybacks[0]!.fadeGain.gain.setValueAtTime).toHaveBeenCalledWith(
+      0,
+      5.0,
     );
-    expect(bgmSources).toHaveLength(1);
-    expect(bgmSources[0]!.node.loop).toBe(true);
-    expect(bgmGainNode.gain.setValueAtTime).toHaveBeenCalledWith(0, 5.0);
-    expect(bgmGainNode.gain.linearRampToValueAtTime).toHaveBeenCalledWith(
-      0.28,
-      expect.any(Number),
-    );
+    expect(
+      bgmPlaybacks[0]!.fadeGain.gain.linearRampToValueAtTime,
+    ).toHaveBeenCalledWith(1, 5.0 + BGM_FADE_IN_SEC);
     expect(bgmGainNode.gain.value).toBeCloseTo(0.28, 5);
 
-    // 3. Switching track loads night_banquet, stops old node, and loops new track
+    // 3. Switching track loads night_banquet, fades out old node, and loops new track
     router.applyPreferences({ ...prefs, bgm_track_id: "night_banquet" });
     await vi.waitFor(() => {
-      expect(
-        env.bufferSources.filter((s) => s.connectedTo.includes(bgmGainNode)),
-      ).toHaveLength(2);
+      expect(findBgmPlaybacks(env, bgmGainNode)).toHaveLength(2);
     });
     expect(fetchedUrls).toEqual([
       "/assets/bgm/tea_lounge.m4a",
       "/assets/bgm/night_banquet.m4a",
     ]);
-    expect(bgmSources[0]!.node.stop).toHaveBeenCalled();
-    const secondBgm = env.bufferSources
-      .filter((s) => s.connectedTo.includes(bgmGainNode))
-      .at(-1)!;
-    expect(secondBgm.node.loop).toBe(true);
+    expect(bgmPlaybacks[0]!.source.node.stop).toHaveBeenCalledWith(
+      5.0 + BGM_FADE_OUT_SEC,
+    );
+    bgmPlaybacks[0]!.source.node.onended?.();
+    const secondBgm = findBgmPlaybacks(env, bgmGainNode).at(-1)!;
+    expect(secondBgm.source.node.loop).toBe(true);
     expect(router.getStatus().bgmTrackId).toBe("night_banquet");
 
-    // 4. Leaving table to lobby smoothly fades out to 0 and stops active BGM node
+    // 4. Leaving table to lobby smoothly fades out per-source gain and zeroes bgmGain once faded out
     router.setTableActive(false);
     expect(router.getStatus().bgmPlaying).toBe(false);
+    expect(secondBgm.fadeGain.gain.linearRampToValueAtTime).toHaveBeenCalledWith(
+      0,
+      5.0 + BGM_FADE_OUT_SEC,
+    );
+    expect(secondBgm.source.node.stop).toHaveBeenCalledWith(
+      5.0 + BGM_FADE_OUT_SEC,
+    );
+    secondBgm.source.node.onended?.();
     expect(bgmGainNode.gain.value).toBe(0);
-    expect(secondBgm.node.stop).toHaveBeenCalled();
 
     // 5. Re-entering table reuses decoded cache without refetching night_banquet
     router.setTableActive(true);
@@ -1966,9 +1990,8 @@ describe("AudioEventRouter", () => {
     await vi.waitFor(() => expect(router.getStatus().bgmPlaying).toBe(true));
 
     const bgmGainNode = env.gainNodes[3]!.node;
-    const activeBeforeSessionToggle = env.bufferSources
-      .filter((s) => s.connectedTo.includes(bgmGainNode))
-      .at(-1)!;
+    const activeBeforeSessionToggle = findBgmPlaybacks(env, bgmGainNode).at(-1)!
+      .source;
 
     // 3. Switching ios_audio_session between ambient and playback NEVER modifies bgm_enabled or stops BGM
     router.applyPreferences({ ...prefs, ios_audio_session: "ambient" });
@@ -2237,8 +2260,13 @@ describe("AudioEventRouter", () => {
     expect(bgmGainNode.gain.value).toBeCloseTo(0.5, 5);
 
     // 4. Disabling bgm_enabled fades out & stops; re-enabling resumes from cache without refetch
+    const activeBeforeDisable = findBgmPlaybacks(env, bgmGainNode).at(-1)!;
     router.applyPreferences({ ...prefs, bgm_volume: 0.5, bgm_enabled: false });
     expect(router.getStatus().bgmPlaying).toBe(false);
+    expect(
+      activeBeforeDisable.fadeGain.gain.linearRampToValueAtTime,
+    ).toHaveBeenCalledWith(0, 5.0 + BGM_FADE_OUT_SEC);
+    activeBeforeDisable.source.node.onended?.();
     expect(bgmGainNode.gain.value).toBe(0);
 
     router.applyPreferences({ ...prefs, bgm_volume: 0.5, bgm_enabled: true });
@@ -2259,6 +2287,302 @@ describe("AudioEventRouter", () => {
     await vi.waitFor(() => expect(fetchCount).toBe(2));
     await Promise.resolve();
     expect(router.getStatus().bgmPlaying).toBe(false);
+
+    router.dispose();
+  });
+
+  it("stops active VoicePack VO/emotes on AudioContext suspend/interrupt so TableBgm and sfxGain are never stuck ducked after resume", async () => {
+    for (const nonRunningState of ["suspended", "interrupted"] as const) {
+      const env = createFakeAudioEnv("running");
+      const sprites: Partial<Record<VoiceSlotId, VoiceSpriteSlice>> = {};
+      ALL_VOICE_SLOTS.forEach((slot, idx) => {
+        sprites[slot] = [idx * 0.75, 0.45];
+      });
+
+      const fetchFn: FetchLike = vi.fn(async (url: string) => {
+        if (url.endsWith("/manifest.json")) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              pack_id: "human_male",
+              version: 1,
+              audio: "sprite.m4a",
+              sample_rate: 24000,
+              duration: ALL_VOICE_SLOTS.length * 0.75,
+              sprites,
+            }),
+            arrayBuffer: async () => new ArrayBuffer(0),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({}),
+          arrayBuffer: async () => new ArrayBuffer(64),
+        };
+      });
+
+      const fakeSfxBackend = {
+        getMode: () => "sprite" as const,
+        ensureLoaded: vi.fn(async () => "sprite" as const),
+        play: vi.fn((_ctx, _dest, slot: SfxSlotId) => ({
+          backend: "sprite" as const,
+          slot,
+          variantIndex: 0,
+          playbackRate: 1,
+          pan: 0,
+        })),
+        dispose: vi.fn(),
+      };
+
+      const prefs = {
+        ...defaultDevicePreferences(false),
+        sfx_volume: 0.8,
+        bgm_enabled: true,
+        bgm_volume: 0.4,
+      };
+      const router = createAudioEventRouter({
+        initialPreferences: prefs,
+        createAudioContext: () => env.ctx,
+        getAudioSession: () => env.audioSession,
+        sfxBackend: fakeSfxBackend,
+        fetchFn,
+        documentTarget: env.docTarget,
+        getVisibilityState: env.getVisibilityState,
+      });
+
+      router.preloadVoicePacks(["human_male"]);
+      router.unlockFromGesture();
+      router.setTableActive(true);
+      await vi.waitFor(() => {
+        expect(router.getStatus().bgmPlaying).toBe(true);
+        expect(env.ctx.decodeAudioData).toHaveBeenCalledTimes(2);
+      });
+
+      const sfxGainNode = env.gainNodes[1]!.node;
+      const bgmGainNode = env.gainNodes[3]!.node;
+      expect(bgmGainNode.gain.value).toBeCloseTo(0.4, 5);
+
+      // Trigger high-priority Pon VO and QuickEmote VO simultaneously (both duck BGM to 0.35x and SFX to 0.45x)
+      const gameCtx = makeContext(30, "human_male");
+      router.handleSemanticEvent(
+        mapPlayerEventToSemanticEvent(
+          {
+            seq: 1,
+            kind: {
+              MeldDeclared: {
+                seat: "East",
+                meld: { Pon: { tile: 0, from_seat: "South", seq: 1 } },
+                kong_score_deltas: null,
+              },
+            },
+          },
+          gameCtx,
+        ),
+      );
+      await Promise.resolve();
+      const ponVoSource = env.bufferSources.at(-1)!;
+
+      router.handleSemanticEvent(
+        mapQuickEmoteBroadcastToSemanticEvent(
+          { seat: "East", emote: QUICK_EMOTE_IDS[0]!, text: "就这？" },
+          gameCtx,
+        ),
+      );
+      await Promise.resolve();
+      const emoteVoSource = env.bufferSources.at(-1)!;
+
+      expect(bgmGainNode.gain.value).toBeCloseTo(0.4 * 0.35, 5);
+      expect(sfxGainNode.gain.value).toBeCloseTo(0.8 * 0.45, 5);
+
+      // Simulate iOS Safari suspend/interrupt mid-VO (source.onended does NOT fire!)
+      env.setState(nonRunningState);
+      expect(ponVoSource.node.stop).toHaveBeenCalled();
+      expect(emoteVoSource.node.stop).toHaveBeenCalled();
+      expect(sfxGainNode.gain.value).toBeCloseTo(0.8, 5);
+
+      // Resume AudioContext -> TableBgm restarts at full bgm_volume (0.4), NOT stuck ducked at 0.14!
+      env.setState("running");
+      await vi.waitFor(() => expect(router.getStatus().bgmPlaying).toBe(true));
+      expect(bgmGainNode.gain.value).toBeCloseTo(0.4, 5);
+
+      router.dispose();
+    }
+  });
+
+  it("promotes 1-fan RobKongHu and 1-fan MultiRon to win_tier_3 SFX matching ImpactCutIn Tier 3", () => {
+    const env = createFakeAudioEnv("running");
+    const played: SfxPlaybackReceipt[] = [];
+    const fakeBackend = {
+      getMode: () => "sprite" as const,
+      ensureLoaded: vi.fn(async () => "sprite" as const),
+      play: vi.fn(
+        (
+          _ctx: AudioContextLike,
+          _dest: AudioNodeLike,
+          slot: SfxSlotId,
+          opts?: { pan?: number },
+        ): SfxPlaybackReceipt => {
+          const receipt: SfxPlaybackReceipt = {
+            backend: "sprite",
+            slot,
+            variantIndex: 0,
+            playbackRate: 1,
+            pan: opts?.pan ?? 0,
+          };
+          played.push(receipt);
+          return receipt;
+        },
+      ),
+      dispose: vi.fn(),
+    };
+
+    const router = createAudioEventRouter({
+      initialPreferences: defaultDevicePreferences(false),
+      createAudioContext: () => env.ctx,
+      sfxBackend: fakeBackend,
+      documentTarget: env.docTarget,
+      getVisibilityState: env.getVisibilityState,
+    });
+    router.unlockFromGesture();
+
+    // 1-fan RobKongHu -> win_tier_3 (panned to winner North = -0.35)
+    router.handleSemanticEvent(
+      mapPlayerEventToSemanticEvent(
+        makeHandSettledEvent(1, {
+          Win: {
+            winners: [{ seat: "North", win_kind: "RobKongHu", total_fan: 1 }],
+            discarder: "South",
+            winning_tile: 12,
+          },
+        }),
+        makeContext(20),
+      ),
+    );
+    expect(played.at(-1)).toMatchObject({ slot: "win_tier_3", pan: -0.35 });
+
+    // 1-fan MultiRon -> win_tier_3 (centered pan = 0)
+    router.handleSemanticEvent(
+      mapPlayerEventToSemanticEvent(
+        makeHandSettledEvent(2, {
+          Win: {
+            winners: [
+              { seat: "South", win_kind: "Ron", total_fan: 1 },
+              { seat: "West", win_kind: "Ron", total_fan: 1 },
+            ],
+            discarder: "East",
+            winning_tile: 5,
+          },
+        }),
+        makeContext(20),
+      ),
+    );
+    expect(played.at(-1)).toMatchObject({ slot: "win_tier_3", pan: 0 });
+
+    router.dispose();
+  });
+
+  it("crossfades cached TableBgm track switches via per-source fade GainNodes without hard-stopping the outgoing source or snapping bgmGain to 0", async () => {
+    const env = createFakeAudioEnv("running");
+    const fetchFn: FetchLike = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({}),
+      arrayBuffer: async () => new ArrayBuffer(64),
+    }));
+    const fakeSfxBackend = {
+      getMode: () => "sprite" as const,
+      ensureLoaded: vi.fn(async () => "sprite" as const),
+      play: vi.fn((_ctx, _dest, slot: SfxSlotId) => ({
+        backend: "sprite" as const,
+        slot,
+        variantIndex: 0,
+        playbackRate: 1,
+        pan: 0,
+      })),
+      dispose: vi.fn(),
+    };
+
+    const prefs = defaultDevicePreferences(false);
+    const router = createAudioEventRouter({
+      initialPreferences: prefs,
+      createAudioContext: () => env.ctx,
+      getAudioSession: () => env.audioSession,
+      sfxBackend: fakeSfxBackend,
+      fetchFn,
+      documentTarget: env.docTarget,
+      getVisibilityState: env.getVisibilityState,
+    });
+    router.unlockFromGesture();
+
+    // Before BGM playback starts, constructor gainNodes[0..3] indices stay untouched
+    expect(env.gainNodes).toHaveLength(4);
+    const bgmGainNode = env.gainNodes[3]!.node;
+
+    // 1. Load and cache both tracks (tea_lounge -> night_banquet)
+    router.setTableActive(true);
+    await vi.waitFor(() =>
+      expect(findBgmPlaybacks(env, bgmGainNode)).toHaveLength(1),
+    );
+
+    router.applyPreferences({ ...prefs, bgm_track_id: "night_banquet" });
+    await vi.waitFor(() =>
+      expect(findBgmPlaybacks(env, bgmGainNode)).toHaveLength(2),
+    );
+    // Finish the first track's fade-out cleanly
+    findBgmPlaybacks(env, bgmGainNode)[0]!.source.node.onended?.();
+
+    const outgoing = findBgmPlaybacks(env, bgmGainNode)[1]!;
+    (bgmGainNode.gain.setValueAtTime as ReturnType<typeof vi.fn>).mockClear();
+    (outgoing.source.node.stop as ReturnType<typeof vi.fn>).mockClear();
+
+    // 2. Switch back to cached tea_lounge -> outgoing ramps smoothly to 0 and schedules stop(now + BGM_FADE_OUT_SEC), never synchronous stop()
+    router.applyPreferences({ ...prefs, bgm_track_id: "tea_lounge" });
+    const playbacks = findBgmPlaybacks(env, bgmGainNode);
+    expect(playbacks).toHaveLength(3);
+    const incoming = playbacks[2]!;
+
+    expect(incoming.fadeGain).not.toBe(outgoing.fadeGain);
+    expect(outgoing.fadeGain.gain.linearRampToValueAtTime).toHaveBeenCalledWith(
+      0,
+      5.0 + BGM_FADE_OUT_SEC,
+    );
+    expect(outgoing.source.node.stop).toHaveBeenCalledTimes(1);
+    expect(outgoing.source.node.stop).toHaveBeenCalledWith(
+      5.0 + BGM_FADE_OUT_SEC,
+    );
+
+    expect(incoming.fadeGain.gain.setValueAtTime).toHaveBeenCalledWith(0, 5.0);
+    expect(incoming.fadeGain.gain.linearRampToValueAtTime).toHaveBeenCalledWith(
+      1,
+      5.0 + BGM_FADE_IN_SEC,
+    );
+
+    // Shared bgmGain stays dedicated to bus volume + ducking (never snapped to 0!)
+    expect(bgmGainNode.gain.setValueAtTime).not.toHaveBeenCalledWith(
+      0,
+      expect.any(Number),
+    );
+    expect(bgmGainNode.gain.value).toBeCloseTo(0.28, 5);
+
+    // Completing outgoing fade-out disconnects its source & fadeGain without zeroing bgmGain
+    outgoing.source.node.onended?.();
+    expect(outgoing.source.node.disconnect).toHaveBeenCalled();
+    expect(outgoing.fadeGain.disconnect).toHaveBeenCalled();
+    expect(bgmGainNode.gain.value).toBeCloseTo(0.28, 5);
+
+    // 3. Switching again and immediately suspending hard-stops BOTH fading-out and active sources
+    router.applyPreferences({ ...prefs, bgm_track_id: "night_banquet" });
+    const fadingDuringSuspend = findBgmPlaybacks(env, bgmGainNode)[2]!;
+    const activeDuringSuspend = findBgmPlaybacks(env, bgmGainNode)[3]!;
+    (fadingDuringSuspend.source.node.stop as ReturnType<typeof vi.fn>).mockClear();
+    (activeDuringSuspend.source.node.stop as ReturnType<typeof vi.fn>).mockClear();
+
+    env.setState("suspended");
+    expect(fadingDuringSuspend.source.node.stop).toHaveBeenCalledWith();
+    expect(activeDuringSuspend.source.node.stop).toHaveBeenCalledWith();
+    expect(bgmGainNode.gain.value).toBe(0);
 
     router.dispose();
   });

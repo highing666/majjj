@@ -744,7 +744,10 @@ describe("PresentationEffectsBus", () => {
     const assistedHumanFrame = buildPiltoverImpactFrame(
       {
         ...assistedHumanEvent,
-        actorPersonaId: "TiltedMaster",
+        actor: {
+          ...assistedHumanEvent.actor!,
+          personaId: "TiltedMaster",
+        },
       },
       { id: 4, reducedEffects: false },
     );

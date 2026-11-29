@@ -66,10 +66,6 @@ export function bgmTrackAudioUrl(trackId: BgmTrackId): string {
   return `/assets/bgm/${BGM_TRACK_CATALOG[trackId].file}`;
 }
 
-export function bgmManifestUrl(): string {
-  return "/assets/bgm/manifest.json";
-}
-
 export function parseBgmManifest(raw: unknown): BgmManifest | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return null;

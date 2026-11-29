@@ -2,6 +2,7 @@ import type {
   AudioBufferLike,
   AudioBufferSourceNodeLike,
   AudioContextLike,
+  AudioNodeLike,
   FetchLike,
   GainNodeLike,
 } from "./audioTypes";
@@ -44,12 +45,27 @@ export interface BgmPlayer {
 interface ActiveBgmPlayback {
   readonly trackId: BgmTrackId;
   readonly source: AudioBufferSourceNodeLike;
+  readonly fadeGain: GainNodeLike;
+}
+
+interface FadingOutBgmPlayback {
+  readonly source: AudioBufferSourceNodeLike;
+  readonly fadeGain: GainNodeLike;
+}
+
+function disconnectQuietly(node: AudioNodeLike): void {
+  try {
+    node.disconnect?.();
+  } catch {
+    // Ignore disconnect errors on already-released nodes.
+  }
 }
 
 /**
- * Manages lazy-loaded, seamless-loop `牌桌配乐` (`TableBgm`) playback on the
- * dedicated `bgmGain` bus with smooth fade-in/fade-out, track switching,
- * independent ~0.35x ducking, and silent failure degradation.
+ * Manages lazy-loaded, seamless-loop `牌桌配乐` (`TableBgm`) playback routed
+ * through per-source fade `GainNode`s into the dedicated `bgmGain` bus (volume
+ * + ~0.35x ducking), supporting smooth crossfade track switches and silent
+ * failure degradation.
  */
 export function createBgmPlayer(options: BgmPlayerOptions = {}): BgmPlayer {
   const fetchFn = options.fetchFn ?? defaultFetch();
@@ -57,7 +73,7 @@ export function createBgmPlayer(options: BgmPlayerOptions = {}): BgmPlayer {
 
   const bufferCache = new Map<BgmTrackId, AudioBufferLike>();
   const inflightLoads = new Map<BgmTrackId, Promise<AudioBufferLike | null>>();
-  const fadingOutSources = new Set<AudioBufferSourceNodeLike>();
+  const fadingOutEntries = new Set<FadingOutBgmPlayback>();
 
   let cacheForCtx: AudioContextLike | null = null;
   let active: ActiveBgmPlayback | null = null;
@@ -70,18 +86,45 @@ export function createBgmPlayer(options: BgmPlayerOptions = {}): BgmPlayer {
   let syncGeneration = 0;
   let disposed = false;
 
-  function computeTargetGain(): number {
-    if (!desiredShouldPlay) {
-      return 0;
+  function ensureCacheForContext(ctx: AudioContextLike): void {
+    if (cacheForCtx !== ctx) {
+      bufferCache.clear();
+      inflightLoads.clear();
+      cacheForCtx = ctx;
     }
+  }
+
+  function computeTargetGain(): number {
     return ducked ? currentBaseVolume * BGM_DUCK_FACTOR : currentBaseVolume;
   }
 
-  function flushFadingOutSources(): void {
-    for (const source of fadingOutSources) {
-      stopSourceQuietly(source);
+  function resetBgmGainIfIdle(
+    ctx: AudioContextLike | null,
+    bgmGain: GainNodeLike | null,
+  ): void {
+    if (
+      active !== null ||
+      fadingOutEntries.size > 0 ||
+      desiredShouldPlay ||
+      !bgmGain
+    ) {
+      return;
     }
-    fadingOutSources.clear();
+    if (ctx && ctx.state === "running") {
+      const now = ctx.currentTime;
+      bgmGain.gain.cancelScheduledValues?.(now);
+      bgmGain.gain.setValueAtTime(0, now);
+    } else {
+      bgmGain.gain.value = 0;
+    }
+  }
+
+  function flushFadingOutSources(): void {
+    for (const entry of fadingOutEntries) {
+      stopSourceQuietly(entry.source);
+      disconnectQuietly(entry.fadeGain);
+    }
+    fadingOutEntries.clear();
   }
 
   function stopActivePlayback(
@@ -92,43 +135,39 @@ export function createBgmPlayer(options: BgmPlayerOptions = {}): BgmPlayer {
     const prev = active;
     active = null;
     if (prev === null) {
-      if (bgmGain && !desiredShouldPlay) {
-        if (ctx && ctx.state === "running") {
-          const now = ctx.currentTime;
-          bgmGain.gain.cancelScheduledValues?.(now);
-          bgmGain.gain.setValueAtTime(0, now);
-        } else {
-          bgmGain.gain.value = 0;
-        }
-      }
+      resetBgmGainIfIdle(ctx, bgmGain);
       return;
     }
 
     if (fadeOut && ctx && ctx.state === "running" && bgmGain) {
       const now = ctx.currentTime;
-      bgmGain.gain.cancelScheduledValues?.(now);
-      bgmGain.gain.setValueAtTime(bgmGain.gain.value, now);
-      bgmGain.gain.linearRampToValueAtTime(0, now + BGM_FADE_OUT_SEC);
+      const entry: FadingOutBgmPlayback = {
+        source: prev.source,
+        fadeGain: prev.fadeGain,
+      };
+      prev.fadeGain.gain.cancelScheduledValues?.(now);
+      prev.fadeGain.gain.setValueAtTime(prev.fadeGain.gain.value, now);
+      prev.fadeGain.gain.linearRampToValueAtTime(0, now + BGM_FADE_OUT_SEC);
 
-      const source = prev.source;
-      fadingOutSources.add(source);
-      source.onended = () => {
-        fadingOutSources.delete(source);
-        try {
-          source.disconnect?.();
-        } catch {
-          // Ignore disconnect errors on already-released nodes.
-        }
+      fadingOutEntries.add(entry);
+      prev.source.onended = () => {
+        fadingOutEntries.delete(entry);
+        disconnectQuietly(entry.source);
+        disconnectQuietly(entry.fadeGain);
+        resetBgmGainIfIdle(currentCtx, currentBgmGain);
       };
       try {
-        source.stop(now + BGM_FADE_OUT_SEC);
+        prev.source.stop(now + BGM_FADE_OUT_SEC);
       } catch {
-        fadingOutSources.delete(source);
-        stopSourceQuietly(source);
+        fadingOutEntries.delete(entry);
+        stopSourceQuietly(entry.source);
+        disconnectQuietly(entry.fadeGain);
+        resetBgmGainIfIdle(ctx, bgmGain);
       }
     } else {
       stopSourceQuietly(prev.source);
-      if (bgmGain) {
+      disconnectQuietly(prev.fadeGain);
+      if (bgmGain && fadingOutEntries.size === 0) {
         bgmGain.gain.value = 0;
       }
     }
@@ -142,27 +181,37 @@ export function createBgmPlayer(options: BgmPlayerOptions = {}): BgmPlayer {
     trackId: BgmTrackId,
     buffer: AudioBufferLike,
   ): void {
-    flushFadingOutSources();
+    const fadeGain = ctx.createGain();
     const source = ctx.createBufferSource();
     source.buffer = buffer;
     source.loop = true;
-    source.connect(bgmGain);
+    source.connect(fadeGain);
+    fadeGain.connect(bgmGain);
 
     const now = ctx.currentTime;
+    fadeGain.gain.cancelScheduledValues?.(now);
+    fadeGain.gain.setValueAtTime(0, now);
+    fadeGain.gain.linearRampToValueAtTime(1, now + BGM_FADE_IN_SEC);
+
     const target = computeTargetGain();
-    bgmGain.gain.cancelScheduledValues?.(now);
-    bgmGain.gain.setValueAtTime(0, now);
-    bgmGain.gain.linearRampToValueAtTime(target, now + BGM_FADE_IN_SEC);
+    if (fadingOutEntries.size === 0) {
+      bgmGain.gain.cancelScheduledValues?.(now);
+      bgmGain.gain.setValueAtTime(target, now);
+    } else if (bgmGain.gain.value !== target) {
+      bgmGain.gain.cancelScheduledValues?.(now);
+      bgmGain.gain.setTargetAtTime(target, now, BGM_VOLUME_TIME_CONSTANT_SEC);
+    }
 
     try {
       source.start(now);
     } catch {
       stopSourceQuietly(source);
-      bgmGain.gain.value = 0;
+      disconnectQuietly(fadeGain);
+      resetBgmGainIfIdle(ctx, bgmGain);
       return;
     }
 
-    active = { trackId, source };
+    active = { trackId, source, fadeGain };
     onStateChange?.();
   }
 
@@ -170,11 +219,7 @@ export function createBgmPlayer(options: BgmPlayerOptions = {}): BgmPlayer {
     ctx: AudioContextLike,
     trackId: BgmTrackId,
   ): Promise<AudioBufferLike | null> {
-    if (cacheForCtx !== ctx) {
-      bufferCache.clear();
-      inflightLoads.clear();
-      cacheForCtx = ctx;
-    }
+    ensureCacheForContext(ctx);
 
     const cached = bufferCache.get(trackId);
     if (cached) {
@@ -249,6 +294,9 @@ export function createBgmPlayer(options: BgmPlayerOptions = {}): BgmPlayer {
         stopActivePlayback(params.ctx, params.bgmGain, shouldFadeOut);
         if (!shouldFadeOut) {
           flushFadingOutSources();
+          if (params.bgmGain) {
+            params.bgmGain.gain.value = 0;
+          }
         }
         return;
       }
@@ -273,11 +321,7 @@ export function createBgmPlayer(options: BgmPlayerOptions = {}): BgmPlayer {
         stopActivePlayback(ctx, bgmGain, true);
       }
 
-      if (cacheForCtx !== ctx) {
-        bufferCache.clear();
-        inflightLoads.clear();
-        cacheForCtx = ctx;
-      }
+      ensureCacheForContext(ctx);
 
       const cached = bufferCache.get(params.trackId);
       if (cached) {
@@ -313,7 +357,12 @@ export function createBgmPlayer(options: BgmPlayerOptions = {}): BgmPlayer {
         return;
       }
       ducked = nextDucked;
-      if (active === null || !ctx || ctx.state !== "running" || !bgmGain) {
+      if (
+        (active === null && fadingOutEntries.size === 0) ||
+        !ctx ||
+        ctx.state !== "running" ||
+        !bgmGain
+      ) {
         return;
       }
       const now = ctx.currentTime;
@@ -332,8 +381,11 @@ export function createBgmPlayer(options: BgmPlayerOptions = {}): BgmPlayer {
       disposed = true;
       syncGeneration += 1;
       desiredShouldPlay = false;
-      stopActivePlayback(null, currentBgmGain, false);
       flushFadingOutSources();
+      stopActivePlayback(null, currentBgmGain, false);
+      if (currentBgmGain) {
+        currentBgmGain.gain.value = 0;
+      }
       bufferCache.clear();
       inflightLoads.clear();
       cacheForCtx = null;

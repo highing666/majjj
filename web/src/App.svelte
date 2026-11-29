@@ -766,7 +766,6 @@
           <ComicImpactOverlay
             impact={presentationState.activeImpact}
             viewerSeat={presentedSnapshot.your_seat}
-            seats={presentedSnapshot.seats}
             onSkip={() => presentationQueue.skipActiveImpact()}
           />
 

@@ -2,7 +2,6 @@
   import PersonaAvatar from "../personas/PersonaAvatar.svelte";
   import { projectPersonaAvatar } from "../personas/personaAtlas";
   import type { Seat } from "../protocol/generated/Seat";
-  import type { SeatInfo } from "../protocol/generated/SeatInfo";
   import { getPersonaMoodMeta } from "../protocol/personas";
   import { seatRelativeSlot, type RelativeSlot } from "../protocol/seats";
   import { getCalligraphyEmblem } from "./calligraphyEmblems";
@@ -15,16 +14,10 @@
   interface Props {
     impact: PiltoverImpactFrame | null;
     viewerSeat?: Seat | null;
-    seats?: readonly [SeatInfo, SeatInfo, SeatInfo, SeatInfo] | null;
     onSkip?: () => void;
   }
 
-  let {
-    impact,
-    viewerSeat = null,
-    seats: _seats = null,
-    onSkip,
-  }: Props = $props();
+  let { impact, viewerSeat = null, onSkip }: Props = $props();
 
   interface SpeedlineRay {
     x2: string;
@@ -247,6 +240,16 @@
 
     {#if !active.reducedEffects && active.kind !== "draw_game"}
       <div class="impact-aura-halo" aria-hidden="true"></div>
+      {#if active.tier >= 2}
+        <div
+          class="impact-halo-ring impact-halo-ring-inner"
+          aria-hidden="true"
+        ></div>
+        <div
+          class="impact-halo-ring impact-halo-ring-outer"
+          aria-hidden="true"
+        ></div>
+      {/if}
     {/if}
 
     {#if activeParticles.length > 0}
@@ -581,6 +584,55 @@
       transparent 78%
     );
     box-shadow: 0 0 56px rgba(243, 169, 59, 0.45);
+  }
+
+  /* Distinct concentric double-ring halo for Tier 2 (2-3 番) and Tier 3 Hu */
+  .impact-halo-ring {
+    position: absolute;
+    border-radius: 999px;
+    pointer-events: none;
+  }
+
+  .impact-halo-ring-inner {
+    width: clamp(188px, 46vh, 300px);
+    height: clamp(134px, 34vh, 224px);
+    border: 2px solid rgba(255, 228, 158, 0.8);
+    box-shadow:
+      0 0 18px rgba(243, 169, 59, 0.48),
+      inset 0 0 14px rgba(255, 232, 166, 0.28);
+    animation: impactHaloRingInner 460ms cubic-bezier(0.18, 0.88, 0.32, 1)
+      forwards;
+  }
+
+  .impact-halo-ring-outer {
+    width: clamp(232px, 56vh, 368px);
+    height: clamp(168px, 42vh, 276px);
+    border: 1.5px solid rgba(243, 169, 59, 0.58);
+    box-shadow:
+      0 0 26px rgba(243, 169, 59, 0.32),
+      inset 0 0 10px rgba(88, 209, 201, 0.22);
+    animation: impactHaloRingOuter 540ms cubic-bezier(0.16, 0.84, 0.3, 1) 40ms
+      forwards;
+  }
+
+  .impact-tier-3 .impact-halo-ring-inner {
+    width: clamp(216px, 52vh, 346px);
+    height: clamp(154px, 38vh, 256px);
+    border-width: 2.5px;
+    border-color: rgba(255, 240, 190, 0.9);
+    box-shadow:
+      0 0 26px rgba(255, 196, 82, 0.65),
+      inset 0 0 18px rgba(255, 238, 182, 0.36);
+  }
+
+  .impact-tier-3 .impact-halo-ring-outer {
+    width: clamp(268px, 64vh, 420px);
+    height: clamp(194px, 48vh, 314px);
+    border-width: 2px;
+    border-color: rgba(243, 169, 59, 0.72);
+    box-shadow:
+      0 0 36px rgba(243, 169, 59, 0.48),
+      inset 0 0 14px rgba(255, 214, 128, 0.26);
   }
 
   /* Pure CSS/DOM lightweight burst particles */
@@ -960,6 +1012,36 @@
     100% {
       transform: scale(1);
       opacity: 0.88;
+    }
+  }
+
+  @keyframes impactHaloRingInner {
+    0% {
+      transform: scale(0.58);
+      opacity: 0;
+    }
+    50% {
+      transform: scale(1.06);
+      opacity: 0.95;
+    }
+    100% {
+      transform: scale(1);
+      opacity: 0.82;
+    }
+  }
+
+  @keyframes impactHaloRingOuter {
+    0% {
+      transform: scale(0.48);
+      opacity: 0;
+    }
+    55% {
+      transform: scale(1.08);
+      opacity: 0.85;
+    }
+    100% {
+      transform: scale(1.02);
+      opacity: 0.68;
     }
   }
 

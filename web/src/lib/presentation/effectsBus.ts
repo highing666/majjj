@@ -8,7 +8,12 @@ import { getPersonaMeta } from "../protocol/personas";
 import { seatIndex, seatNumberLabel } from "../protocol/seats";
 import { getTileLabel } from "../table/tiles";
 import type { CalligraphyEmblemKey } from "./calligraphyEmblems";
-import type { SemanticGameEvent, SemanticWinnerInfo } from "./semanticEvents";
+import type {
+  SemanticActorIdentity,
+  SemanticGameEvent,
+  SemanticWinnerInfo,
+} from "./semanticEvents";
+import { resolveWinTier, type WinTier } from "./winTier";
 
 export type PiltoverImpactKind =
   | "pon"
@@ -18,7 +23,7 @@ export type PiltoverImpactKind =
   | "multi_ron"
   | "draw_game";
 
-export type ImpactTier = 1 | 2 | 3;
+export type ImpactTier = WinTier;
 
 export interface ImpactMultiRonWinner {
   readonly seat: Seat;
@@ -194,46 +199,35 @@ function joinSublabel(
 }
 
 function resolveActorText(
-  label: string | null | undefined,
+  actor: SemanticActorIdentity | null,
   role: SemanticGameEvent["relativeRole"],
   seat: Seat | null,
 ): string | null {
-  return label || role || (seat !== null ? seatNumberLabel(seat) : null);
+  return (
+    actor?.displayName || role || (seat !== null ? seatNumberLabel(seat) : null)
+  );
 }
 
-function resolveSingleActorCutIn(params: {
-  seat: Seat | null;
-  seatKind: SeatKind | null;
-  aiAssisted: boolean;
-  personaId: PersonaId | null;
-  mood: PersonaMood | null;
-  relativeRole: SemanticGameEvent["relativeRole"];
-  displayName: string | null;
-}): ImpactActorCutIn {
-  const {
-    seat,
-    seatKind,
-    aiAssisted,
-    personaId,
-    mood,
-    relativeRole,
-    displayName,
-  } = params;
+function resolveSingleActorCutIn(
+  seat: Seat | null,
+  relativeRole: SemanticGameEvent["relativeRole"],
+  actor: SemanticActorIdentity | null,
+): ImpactActorCutIn {
   if (seat === null) {
     return { mode: "none" };
   }
   const resolvedName =
-    resolveActorText(displayName, relativeRole, seat) ?? seatNumberLabel(seat);
+    resolveActorText(actor, relativeRole, seat) ?? seatNumberLabel(seat);
 
   // Strictly only AI Persona seats render a portrait Cut-in. Human seats
   // (including when AI 托管 is active) ALWAYS render the human nameplate banner.
-  if (seatKind === "Ai" && personaId !== null) {
-    const meta = getPersonaMeta(personaId);
+  if (actor?.seatKind === "Ai" && actor.personaId !== null) {
+    const meta = getPersonaMeta(actor.personaId);
     return {
       mode: "ai_portrait",
       seat,
-      personaId,
-      mood: mood ?? meta.initialMood,
+      personaId: actor.personaId,
+      mood: actor.mood ?? meta.initialMood,
       displayName: resolvedName,
       accentColor: meta.accentHex,
     };
@@ -244,51 +238,38 @@ function resolveSingleActorCutIn(params: {
     seat,
     displayName: resolvedName,
     isSelf: relativeRole === "自家",
-    aiAssisted: seatKind === "Human" && aiAssisted,
+    aiAssisted: actor?.seatKind === "Human" && actor.aiAssisted,
   };
 }
 
 function resolveMultiRonWinner(
   winner: SemanticWinnerInfo,
 ): ImpactMultiRonWinner {
+  const { actor } = winner;
   const displayName =
-    resolveActorText(winner.displayName, winner.relativeRole, winner.seat) ??
+    resolveActorText(actor, winner.relativeRole, winner.seat) ??
     seatNumberLabel(winner.seat);
-  if (winner.seatKind === "Ai" && winner.personaId !== null) {
-    const meta = getPersonaMeta(winner.personaId);
+  if (actor.seatKind === "Ai" && actor.personaId !== null) {
+    const meta = getPersonaMeta(actor.personaId);
     return {
       seat: winner.seat,
       displayName,
       seatKind: "Ai",
       aiAssisted: false,
-      personaId: winner.personaId,
-      mood: winner.mood ?? meta.initialMood,
+      personaId: actor.personaId,
+      mood: actor.mood ?? meta.initialMood,
       accentColor: meta.accentHex,
     };
   }
   return {
     seat: winner.seat,
     displayName,
-    seatKind: winner.seatKind,
-    aiAssisted: winner.seatKind === "Human" && winner.aiAssisted,
+    seatKind: actor.seatKind,
+    aiAssisted: actor.seatKind === "Human" && actor.aiAssisted,
     personaId: null,
     mood: null,
     accentColor: null,
   };
-}
-
-function resolveWinTier(
-  isMultiRon: boolean,
-  winKind: WinKind | null,
-  totalFan: number,
-): ImpactTier {
-  if (isMultiRon || winKind === "RobKongHu" || totalFan >= 4) {
-    return 3;
-  }
-  if (totalFan >= 2) {
-    return 2;
-  }
-  return 1;
 }
 
 /**
@@ -320,15 +301,11 @@ export function buildPiltoverImpactFrame(
     const visibleTileLabel =
       !hideTile && event.tile !== null ? getTileLabel(event.tile) : false;
 
-    const actorCutIn = resolveSingleActorCutIn({
-      seat: event.seat,
-      seatKind: event.actorSeatKind,
-      aiAssisted: event.actorAiAssisted,
-      personaId: event.actorPersonaId,
-      mood: event.actorMood,
-      relativeRole: event.relativeRole,
-      displayName: event.actorLabel,
-    });
+    const actorCutIn = resolveSingleActorCutIn(
+      event.seat,
+      event.relativeRole,
+      event.actor,
+    );
 
     return {
       id,
@@ -338,7 +315,7 @@ export function buildPiltoverImpactFrame(
       actorCutIn,
       label: spec.label,
       sublabel: joinSublabel([
-        resolveActorText(event.actorLabel, event.relativeRole, event.seat),
+        resolveActorText(event.actor, event.relativeRole, event.seat),
         visibleTileLabel,
         kongExtra,
       ]),
@@ -385,7 +362,11 @@ export function buildPiltoverImpactFrame(
     const winnerSeats = event.winners.map((w) => w.seat);
 
     if (event.isMultiRon) {
-      const tier = resolveWinTier(true, event.winKind, event.totalFan ?? 0);
+      const tier = resolveWinTier({
+        isMultiRon: true,
+        winKind: event.winKind,
+        totalFan: event.totalFan,
+      });
       const sublabel = joinSublabel([
         `${event.winners.length} 家胡牌`,
         event.totalFan !== null && `最高 ${event.totalFan} 番`,
@@ -421,28 +402,25 @@ export function buildPiltoverImpactFrame(
       ? WIN_KIND_SPEC[primary.winKind]
       : WIN_KIND_SPEC.Ron;
     const totalFan = primary?.totalFan ?? event.totalFan ?? 0;
-    const tier = resolveWinTier(false, primary?.winKind ?? null, totalFan);
+    const tier = resolveWinTier({
+      isMultiRon: false,
+      winKind: primary?.winKind ?? event.winKind,
+      totalFan,
+    });
+    const primaryActor = primary?.actor ?? event.actor;
     const sublabel = joinSublabel([
       primary &&
-        resolveActorText(
-          primary.displayName || event.actorLabel,
-          primary.relativeRole,
-          primary.seat,
-        ),
+        resolveActorText(primaryActor, primary.relativeRole, primary.seat),
       primary && `${primary.totalFan} 番`,
       event.tile !== null && getTileLabel(event.tile),
     ]);
 
     const actorCutIn = primary
-      ? resolveSingleActorCutIn({
-          seat: primary.seat,
-          seatKind: primary.seatKind,
-          aiAssisted: primary.aiAssisted,
-          personaId: primary.personaId,
-          mood: primary.mood,
-          relativeRole: primary.relativeRole,
-          displayName: primary.displayName || event.actorLabel,
-        })
+      ? resolveSingleActorCutIn(
+          primary.seat,
+          primary.relativeRole,
+          primaryActor,
+        )
       : { mode: "none" as const };
 
     return {

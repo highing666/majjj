@@ -440,9 +440,15 @@ export function createVoManager(options: VoManagerOptions = {}): VoManager {
         stopSourceQuietly(emote.source);
       }
       activeEmotes.clear();
+      seatRequestSeq.clear();
       notifyHighPriorityIfChanged();
       if (hadActive && ctx && sfxGain && !isExternalVoiceActive()) {
-        rampSfxGain(ctx, sfxGain, baseSfxVolume);
+        if (ctx.state === "running") {
+          rampSfxGain(ctx, sfxGain, baseSfxVolume);
+        } else {
+          sfxGain.gain.cancelScheduledValues?.(ctx.currentTime);
+          sfxGain.gain.value = baseSfxVolume;
+        }
       }
     },
 
