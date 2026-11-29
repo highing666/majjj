@@ -2320,4 +2320,71 @@ describe("PresentationQueue", () => {
 
     queue.dispose();
   });
+
+  it("downgrades an active Tier 3 ImpactCutIn immediately when reducedEffects is enabled mid-flight", () => {
+    const effectsBus = createPresentationEffectsBus(false);
+    const queue = createPresentationQueue({ effectsBus });
+    queue.enqueueServerMessage({ TableSnapshot: makeSnapshot(1, "Standard") });
+
+    queue.enqueueServerMessage({
+      EventBatch: {
+        from_seq: 2,
+        to_seq: 2,
+        events: [
+          {
+            seq: 2,
+            kind: {
+              HandSettled: {
+                settlement: makeSettlement(
+                  {
+                    Win: {
+                      discarder: null,
+                      winning_tile: 31,
+                      winners: [
+                        {
+                          seat: "South",
+                          win_kind: "Tsumo",
+                          total_fan: 4,
+                          base_points: 16,
+                          items: [{ code: "QingYiSe", label: "清一色", fan: 4 }],
+                        },
+                      ],
+                    },
+                  },
+                  [-8, 24, -8, -8],
+                ),
+              },
+            },
+          },
+        ],
+        updated_legal_actions: ["ConfirmNextHand"],
+      },
+    });
+
+    expect(queue.getState().activeImpact).toMatchObject({
+      tier: 3,
+      emblemKey: "hu_zimo",
+      dampedShake: true,
+      warmFlash: true,
+      particles: true,
+      speedlines: true,
+      darkBackdrop: true,
+      reducedEffects: false,
+    });
+
+    effectsBus.setReducedEffects(true);
+
+    expect(queue.getState().activeImpact).toMatchObject({
+      tier: 3,
+      emblemKey: "hu_zimo",
+      dampedShake: false,
+      warmFlash: false,
+      particles: false,
+      speedlines: false,
+      darkBackdrop: false,
+      reducedEffects: true,
+    });
+
+    queue.dispose();
+  });
 });
