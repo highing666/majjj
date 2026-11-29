@@ -443,8 +443,8 @@
   }
 
   .btn-danger {
-    background: var(--danger);
-    border-color: var(--danger);
+    background: var(--danger-btn, var(--danger));
+    border-color: var(--danger-btn, var(--danger));
     color: #fff;
   }
 
@@ -469,14 +469,14 @@
 
   .remote-feedback-err {
     background: var(--danger-soft);
-    border: 1px solid #eab5b5;
+    border: 1px solid var(--danger-border, #eab5b5);
     color: var(--danger);
   }
 
   .remote-feedback-ok {
     background: var(--jade-soft);
-    border: 1px solid #9ed4be;
-    color: var(--jade);
+    border: 1px solid var(--jade-border, #9ed4be);
+    color: var(--jade-text, var(--jade));
   }
 
   .passcode-card {
@@ -485,8 +485,8 @@
     gap: 8px;
     padding: 12px;
     border-radius: 12px;
-    border: 1px solid #d4b88c;
-    background: #fbf2e3;
+    border: 1px solid var(--surface-passcode-border, #d4b88c);
+    background: var(--surface-passcode, #fbf2e3);
   }
 
   .passcode-head,
@@ -506,9 +506,9 @@
     text-align: center;
     padding: 6px 8px;
     border-radius: 8px;
-    background: #fffaf2;
-    border: 1px dashed var(--border);
-    color: var(--ink);
+    background: var(--surface-passcode-code, #fffaf2);
+    border: 1px dashed var(--surface-passcode-border, var(--border));
+    color: var(--passcode-ink, var(--ink));
     user-select: all;
   }
 
@@ -528,8 +528,9 @@
     align-items: center;
     padding: 10px;
     border-radius: 12px;
-    border: 1px dashed var(--border);
+    border: 1px solid var(--border-strong, var(--border));
     background: #fffaf2;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.24);
   }
 
   .qr-image {
@@ -564,8 +565,9 @@
     font-size: 12px;
     padding: 8px 10px;
     border-radius: 8px;
-    background: var(--bg-muted);
-    border: 1px solid var(--border);
+    background: var(--input-bg, var(--bg-muted));
+    border: 1px solid var(--input-border, var(--border));
+    color: var(--input-ink, var(--ink));
   }
 
   .copy-btn {
@@ -613,7 +615,7 @@
     padding: 8px 10px;
     border-radius: 8px;
     background: var(--warn-soft);
-    border: 1px solid #efd0a5;
+    border: 1px solid var(--surface-warn-border, #efd0a5);
     color: var(--warn);
     font-size: 12px;
     line-height: 1.45;
@@ -631,10 +633,17 @@
   .select-input {
     width: 100%;
     padding: 8px 10px;
-    border: 1px solid var(--border);
+    border: 1px solid var(--input-border, var(--border));
     border-radius: 9px;
-    background: #fff;
+    background: var(--input-bg, #fff);
+    color: var(--input-ink, var(--ink));
+    color-scheme: var(--control-color-scheme, light);
     font-size: 13px;
+  }
+
+  .select-input option {
+    background-color: var(--option-bg, #fff);
+    color: var(--option-ink, #241b14);
   }
 
   .public-url-actions {

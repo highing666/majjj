@@ -19,6 +19,36 @@ function readPngDimensions(filePath: string): { width: number; height: number } 
   };
 }
 
+function readWebpDimensions(filePath: string): { width: number; height: number } {
+  const buf = fs.readFileSync(filePath);
+  expect(buf.length).toBeGreaterThanOrEqual(30);
+  expect(buf.subarray(0, 4).toString("ascii")).toBe("RIFF");
+  expect(buf.subarray(8, 12).toString("ascii")).toBe("WEBP");
+  const chunk = buf.subarray(12, 16).toString("ascii");
+  if (chunk === "VP8X") {
+    return {
+      width: 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16)),
+      height: 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16)),
+    };
+  }
+  if (chunk === "VP8L") {
+    expect(buf[20]).toBe(0x2f);
+    const bits = buf.readUInt32LE(21);
+    return {
+      width: (bits & 0x3fff) + 1,
+      height: ((bits >> 14) & 0x3fff) + 1,
+    };
+  }
+  expect(chunk).toBe("VP8 ");
+  expect(buf[23]).toBe(0x9d);
+  expect(buf[24]).toBe(0x01);
+  expect(buf[25]).toBe(0x2a);
+  return {
+    width: buf.readUInt16LE(26) & 0x3fff,
+    height: buf.readUInt16LE(28) & 0x3fff,
+  };
+}
+
 function collectFiles(dir: string): string[] {
   if (!fs.existsSync(dir)) {
     return [];
@@ -191,25 +221,44 @@ describe("@2x vector-export tile atlas and felt textures", () => {
     }
   });
 
-  it("produces seamless Piltover felt-impasto@2x.png (512x512) and felt-brush@2x.png (256x256)", () => {
-    const impastoPath = path.join(texturesDir, "felt-impasto@2x.png");
-    const brushPath = path.join(texturesDir, "felt-brush@2x.png");
+  it("ships 2K WebP stage textures (table-felt-jade.webp & lobby-bg.webp) <= 2048x2048 and retires legacy tiling felt PNGs", () => {
+    const stageFeltPath = path.join(texturesDir, "table-felt-jade.webp");
+    const lobbyBgPath = path.join(texturesDir, "lobby-bg.webp");
 
-    expect(fs.existsSync(impastoPath)).toBe(true);
-    expect(fs.existsSync(brushPath)).toBe(true);
+    expect(fs.existsSync(stageFeltPath)).toBe(true);
+    expect(fs.existsSync(lobbyBgPath)).toBe(true);
+    expect(fs.existsSync(path.join(texturesDir, "felt-impasto@2x.png"))).toBe(
+      false,
+    );
+    expect(fs.existsSync(path.join(texturesDir, "felt-brush@2x.png"))).toBe(
+      false,
+    );
 
-    expect(readPngDimensions(impastoPath)).toEqual({ width: 512, height: 512 });
-    expect(readPngDimensions(brushPath)).toEqual({ width: 256, height: 256 });
+    const feltDims = readWebpDimensions(stageFeltPath);
+    expect(feltDims).toEqual({ width: 2048, height: 1143 });
+    expect(feltDims.width).toBeLessThanOrEqual(2048);
+    expect(feltDims.height).toBeLessThanOrEqual(2048);
+
+    const lobbyDims = readWebpDimensions(lobbyBgPath);
+    expect(lobbyDims).toEqual({ width: 2048, height: 1143 });
+    expect(lobbyDims.width).toBeLessThanOrEqual(2048);
+    expect(lobbyDims.height).toBeLessThanOrEqual(2048);
   });
 
-  describe("loadTileAtlas runtime fallback", () => {
+  describe("loadTileAtlas runtime fallback and stage felt loading", () => {
     const prevDocument = globalThis.document;
+    const prevImage = globalThis.Image;
 
     afterEach(() => {
       if (prevDocument === undefined) {
         delete (globalThis as { document?: Document }).document;
       } else {
         globalThis.document = prevDocument;
+      }
+      if (prevImage === undefined) {
+        delete (globalThis as { Image?: typeof Image }).Image;
+      } else {
+        globalThis.Image = prevImage;
       }
     });
 
@@ -295,8 +344,9 @@ describe("@2x vector-export tile atlas and felt textures", () => {
       expect(atlas.laidBackTexture).toBeDefined();
       expect(atlas.laidBackTexture).not.toBe(atlas.backTexture);
       expect(atlas.shadowTexture).toBeDefined();
-      expect(atlas.feltImpastoTexture).toBeDefined();
-      expect(atlas.feltBrushTexture).toBeDefined();
+      expect(atlas.feltThemeId).toBe("jade_velvet");
+      expect(atlas.getFeltTexture()).toBeNull();
+      expect(atlas.getFeltTexture("jade_velvet")).toBeNull();
 
       const standingSeen = new Set(
         Array.from({ length: 34 }, (_, t) => atlas.getTileTexture(t, "standing")),
@@ -324,6 +374,82 @@ describe("@2x vector-export tile atlas and felt textures", () => {
       expect(recordedStrokes.map((c) => c.toUpperCase())).toContain("#144692");
       expect(recordedFills.map((c) => c.toUpperCase())).not.toContain("#1C5296");
       expect(recordedStrokes.map((c) => c.toUpperCase())).not.toContain("#1C5296");
+
+      expect(() => atlas.destroy()).not.toThrow();
+    });
+
+    it("loads 2K stage felt texture alongside @2x tiles and destroys felt texture cleanly on atlas.destroy()", async () => {
+      (globalThis as unknown as { document: unknown }).document = {};
+      class MockImage {
+        decoding = "async";
+        width = 0;
+        height = 0;
+        naturalWidth = 0;
+        naturalHeight = 0;
+        onload: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+        set src(url: string) {
+          if (url.includes("table-felt")) {
+            this.width = 2048;
+            this.height = 1143;
+            this.naturalWidth = 2048;
+            this.naturalHeight = 1143;
+          } else {
+            this.width = 1920;
+            this.height = 2048;
+            this.naturalWidth = 1920;
+            this.naturalHeight = 2048;
+          }
+          queueMicrotask(() => this.onload?.());
+        }
+      }
+      (globalThis as unknown as { Image: unknown }).Image = MockImage;
+
+      const atlas = await loadTileAtlas({ feltThemeId: "jade_velvet" });
+      expect(atlas.feltThemeId).toBe("jade_velvet");
+      const feltTex = atlas.getFeltTexture();
+      expect(feltTex).not.toBeNull();
+      expect(feltTex!.width).toBe(2048);
+      expect(feltTex!.height).toBe(1143);
+      expect(atlas.getFeltTexture("jade_velvet")).toBe(feltTex);
+      expect(atlas.getTileTexture(0, "standing")).toBeDefined();
+      expect(atlas.getTileTexture(33, "laid")).toBeDefined();
+
+      atlas.destroy();
+      expect(feltTex!.destroyed).toBe(true);
+      expect(atlas.getFeltTexture()).toBeNull();
+    });
+
+    it("keeps @2x tile spritesheet intact and returns null felt texture when stage felt WebP fails to load", async () => {
+      (globalThis as unknown as { document: unknown }).document = {};
+      class MockImage {
+        decoding = "async";
+        width = 0;
+        height = 0;
+        naturalWidth = 0;
+        naturalHeight = 0;
+        onload: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+        set src(url: string) {
+          if (url.includes("table-felt")) {
+            queueMicrotask(() => this.onerror?.());
+            return;
+          }
+          this.width = 1920;
+          this.height = 2048;
+          this.naturalWidth = 1920;
+          this.naturalHeight = 2048;
+          queueMicrotask(() => this.onload?.());
+        }
+      }
+      (globalThis as unknown as { Image: unknown }).Image = MockImage;
+
+      const atlas = await loadTileAtlas();
+      expect(atlas.width).toBe(1920);
+      expect(atlas.height).toBe(2048);
+      expect(atlas.getFeltTexture()).toBeNull();
+      expect(atlas.getTileTexture(0, "standing")).toBeDefined();
+      expect(atlas.getTileTexture(33, "laid")).toBeDefined();
 
       expect(() => atlas.destroy()).not.toThrow();
     });

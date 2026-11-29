@@ -513,7 +513,12 @@
 
 {#snippet statusBanners(compact = false)}
   {#if shutdownState.phase === "stopped"}
-    <div class="banner banner-warn" class:banner-floating={compact} role="status">
+    <div
+      class="banner banner-warn"
+      class:lobby-surface={!compact}
+      class:banner-floating={compact}
+      role="status"
+    >
       <div>
         <strong>本机服务已关闭</strong>
         {#if !compact}
@@ -525,7 +530,12 @@
       <button class="btn" type="button" onclick={reloadPage}>刷新页面</button>
     </div>
   {:else if sessionState.remoteAccessDisabledMessage !== null}
-    <div class="banner banner-danger" class:banner-floating={compact} role="alert">
+    <div
+      class="banner banner-danger"
+      class:lobby-surface={!compact}
+      class:banner-floating={compact}
+      role="alert"
+    >
       <div>
         <strong>宿主已关闭远程联机</strong>
         {#if !compact}
@@ -537,7 +547,12 @@
       <button class="btn" type="button" onclick={reloadPage}>刷新检查</button>
     </div>
   {:else if sessionState.replacedByNewTab}
-    <div class="banner banner-danger" class:banner-floating={compact} role="alert">
+    <div
+      class="banner banner-danger"
+      class:lobby-surface={!compact}
+      class:banner-floating={compact}
+      role="alert"
+    >
       <div>
         <strong>会话已被新标签页接管</strong>
         {#if !compact}
@@ -549,7 +564,12 @@
       <button class="btn" type="button" onclick={reloadPage}>刷新接回</button>
     </div>
   {:else if sessionState.connectionStatus !== "connected"}
-    <div class="banner banner-warn" class:banner-floating={compact} role="status">
+    <div
+      class="banner banner-warn"
+      class:lobby-surface={!compact}
+      class:banner-floating={compact}
+      role="status"
+    >
       <span>
         {sessionState.connectionStatus === "connecting"
           ? "正在连接牌桌服务…"
@@ -559,7 +579,12 @@
   {/if}
 
   {#if sessionState.llmStatusNotice && !sessionState.llmStatusNotice.available}
-    <div class="banner banner-warn" class:banner-floating={compact} role="alert">
+    <div
+      class="banner banner-warn"
+      class:lobby-surface={!compact}
+      class:banner-floating={compact}
+      role="alert"
+    >
       <span>{sessionState.llmStatusNotice.message}</span>
     </div>
   {/if}
@@ -567,6 +592,7 @@
   {#if ttsNoticeState.visible && !settlementVisible}
     <div
       class="banner"
+      class:lobby-surface={!compact}
       class:banner-warn={ttsNoticeState.kind === "degraded"}
       class:banner-info={ttsNoticeState.kind === "recovered"}
       class:banner-floating={compact}
@@ -578,19 +604,34 @@
   {/if}
 
   {#if sessionState.lastErrorNotice}
-    <div class="banner banner-warn" class:banner-floating={compact} role="status">
+    <div
+      class="banner banner-warn"
+      class:lobby-surface={!compact}
+      class:banner-floating={compact}
+      role="status"
+    >
       <span>提示：{sessionState.lastErrorNotice}</span>
     </div>
   {/if}
 
   {#if sessionState.lastRejectedReason}
-    <div class="banner banner-warn" class:banner-floating={compact} role="status">
+    <div
+      class="banner banner-warn"
+      class:lobby-surface={!compact}
+      class:banner-floating={compact}
+      role="status"
+    >
       <span>操作未生效：{sessionState.lastRejectedReason}</span>
     </div>
   {/if}
 
   {#if webglRecoveryState?.needsRefresh}
-    <div class="banner banner-danger" class:banner-floating={compact} role="alert">
+    <div
+      class="banner banner-danger"
+      class:lobby-surface={!compact}
+      class:banner-floating={compact}
+      role="alert"
+    >
       <div>
         <strong>2D 牌桌渲染异常</strong>
         {#if !compact}
@@ -608,7 +649,7 @@
   {/if}
 
   {#if presentedSnapshot === null}
-    <section class="card placeholder-card">
+    <section class="card placeholder-card lobby-surface">
       <h1>麻将牌局 · Majjj</h1>
       <p>
         {sessionState.remoteAccessDisabledMessage !== null
@@ -763,11 +804,11 @@
         {@const offlineNotice = buildOfflinePauseBanner(activeSnap)}
         {@const takeOverItems = buildTakeOverSeatItems(activeSnap)}
         {#if offlineNotice !== null}
-          <div class="banner banner-warn" role="status">
+          <div class="banner banner-warn lobby-surface" role="status">
             <span>{offlineNotice}</span>
           </div>
         {/if}
-        <section class="card placeholder-card">
+        <section class="card placeholder-card lobby-surface">
           <div class="observer-header">
             <h1>对局进行中</h1>
             {#if activeSnap.host_is_loopback && remoteAccessState.visible}
@@ -874,7 +915,7 @@
       activeSnap.your_seat,
       activeSnap.client_is_remote,
     )}
-    <section class="card placeholder-card">
+    <section class="card placeholder-card lobby-surface">
       <h1>对局已结束</h1>
       <p class="placeholder-note">
         当前牌桌已进入总结算阶段。
@@ -1010,7 +1051,7 @@
   />
 
   {#if !isSeatedMatch}
-    <footer class="footer-bar">
+    <footer class="footer-bar lobby-surface">
       <span>
         {#if snapshot}
           服务端版本 v{snapshot.server_version} · 牌桌 {snapshot.table_id.slice(0, 8)}
@@ -1071,15 +1112,15 @@
 
   .observer-remote-btn-on {
     background: var(--jade-soft);
-    border-color: #6bc4a2;
-    color: var(--jade);
+    border-color: var(--jade-border, #6bc4a2);
+    color: var(--jade-text, var(--jade));
   }
 
   .observer-remote-dot {
     width: 7px;
     height: 7px;
     border-radius: 50%;
-    background: var(--jade);
+    background: var(--jade-text, var(--jade));
   }
 
   .placeholder-note {
@@ -1171,8 +1212,8 @@
 
   .banner-info {
     background: var(--jade-soft);
-    border-color: #9ed4be;
-    color: var(--jade);
+    border-color: var(--jade-border, #9ed4be);
+    color: var(--jade-text, var(--jade));
   }
 
   .banner-floating.banner-info {

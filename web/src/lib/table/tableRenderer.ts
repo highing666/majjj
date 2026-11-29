@@ -28,6 +28,7 @@ import {
   BRASS,
   disposeContainerChildren,
   renderFeltBackdrop,
+  type TableFeltThemeId,
 } from "./feltBackdrop";
 import {
   computeBottomRiverSlotPoint,
@@ -80,6 +81,7 @@ export interface TableRenderParams {
   confirmDiscard?: boolean;
   paperGrainEnabled?: boolean;
   reducedEffects?: boolean;
+  feltThemeId?: TableFeltThemeId;
 }
 
 export interface TableRendererCallbacks {
@@ -419,7 +421,9 @@ export class TableSceneRenderer {
       (entry) => entry.claimed_by === null,
     ).length;
 
-    renderFeltBackdrop(this.feltLayer, layout, this.atlas);
+    renderFeltBackdrop(this.feltLayer, layout, this.atlas, {
+      themeId: params.feltThemeId,
+    });
     if (turnCue.showStageWash) {
       this.drawStageWash(layout);
     }

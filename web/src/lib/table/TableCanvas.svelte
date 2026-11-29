@@ -7,6 +7,10 @@
   import type { TableSnapshot } from "../protocol/generated/TableSnapshot";
   import type { Tile } from "../protocol/generated/Tile";
   import type { PendingAddedKong } from "../session/reducer";
+  import {
+    DEFAULT_TABLE_FELT_THEME_ID,
+    type TableFeltThemeId,
+  } from "./feltTheme";
   import { TableSceneRenderer, type TableRenderParams } from "./tableRenderer";
   import type { TableLayout } from "./layout";
   import { loadTileAtlas, type TileAtlas } from "./tileAtlas";
@@ -24,6 +28,7 @@
     confirmDiscard?: boolean;
     paperGrainEnabled?: boolean;
     reducedEffects?: boolean;
+    feltThemeId?: TableFeltThemeId;
     onDiscard: (tile: Tile, fromDrawn: boolean) => void;
     onTileHover?: (tile: Tile, fromDrawn: boolean) => void;
     onTileSelect?: (tile: Tile, fromDrawn: boolean) => void;
@@ -41,6 +46,7 @@
     confirmDiscard = false,
     paperGrainEnabled = true,
     reducedEffects = false,
+    feltThemeId = DEFAULT_TABLE_FELT_THEME_ID,
     onDiscard,
     onTileHover,
     onTileSelect,
@@ -66,6 +72,7 @@
     confirmDiscard,
     paperGrainEnabled,
     reducedEffects,
+    feltThemeId,
   });
 
   let latestRenderParams: TableRenderParams | null = null;
@@ -134,7 +141,9 @@
         prevRenderer?.destroy();
         prevAtlas?.destroy();
 
-        const rebuiltAtlas = await loadTileAtlas();
+        const rebuiltAtlas = await loadTileAtlas({
+          feltThemeId: latestRenderParams?.feltThemeId,
+        });
         if (disposed || !app) {
           rebuiltAtlas.destroy();
           return;
@@ -211,7 +220,9 @@
           return;
         }
 
-        const loadedAtlas = await loadTileAtlas();
+        const loadedAtlas = await loadTileAtlas({
+          feltThemeId: latestRenderParams?.feltThemeId,
+        });
         if (disposed) {
           loadedAtlas.destroy();
           nextApp.destroy(true);
