@@ -125,20 +125,9 @@
     if (!tableLayout) {
       return "";
     }
-    const { topLeftSafeRect, topRightSafeRect, safeContentRect, cx } =
-      tableLayout;
-    const leftClear = topLeftSafeRect.x + topLeftSafeRect.width + 8;
-    const rightClear = topRightSafeRect.x - 8;
-    const centeredAvailW = Math.floor(
-      Math.min(cx - leftClear, rightClear - cx) * 2,
-    );
-    if (tableLayout.isWide && centeredAvailW >= 180) {
-      const maxWidth = Math.min(520, centeredAvailW, safeContentRect.width);
-      return `top: ${topLeftSafeRect.y}px; max-width: ${maxWidth}px;`;
-    }
-    const belowCapsulesTop = topLeftSafeRect.y + topLeftSafeRect.height + 6;
-    const maxWidth = Math.max(180, Math.min(520, safeContentRect.width - 16));
-    return `top: ${belowCapsulesTop}px; max-width: ${maxWidth}px;`;
+    const { top, centerX, maxWidth } = tableLayout.floatingTopBanner;
+    const leftPct = (centerX / tableLayout.width) * 100;
+    return `top: ${top}px; left: ${leftPct.toFixed(3)}%; max-width: ${maxWidth}px;`;
   });
 </script>
 
@@ -289,7 +278,7 @@
   .glass-top-left {
     position: absolute;
     left: max(12px, env(safe-area-inset-left), env(safe-area-inset-right));
-    top: max(8px, calc(env(safe-area-inset-top) + 7px));
+    top: calc(env(safe-area-inset-top) + 7px);
     z-index: 18;
     pointer-events: none;
   }
@@ -313,7 +302,7 @@
   .glass-top-right {
     position: absolute;
     right: max(12px, env(safe-area-inset-left), env(safe-area-inset-right));
-    top: max(8px, calc(env(safe-area-inset-top) + 7px));
+    top: calc(env(safe-area-inset-top) + 7px);
     z-index: 18;
     display: flex;
     align-items: center;
@@ -364,7 +353,7 @@
 
   .match-floating-top {
     position: absolute;
-    top: max(8px, calc(env(safe-area-inset-top) + 7px));
+    top: calc(env(safe-area-inset-top) + 7px);
     left: 50%;
     transform: translateX(-50%);
     z-index: 24;
@@ -487,7 +476,7 @@
 
   @media (max-width: 720px) {
     .match-floating-top {
-      top: max(36px, calc(env(safe-area-inset-top) + 30px));
+      top: calc(env(safe-area-inset-top) + 39px);
       max-width: calc(
         100% - max(12px, env(safe-area-inset-left), env(safe-area-inset-right)) *
           2
@@ -498,12 +487,12 @@
   @media (max-height: 460px) {
     .glass-top-left {
       left: max(6px, env(safe-area-inset-left), env(safe-area-inset-right));
-      top: max(5px, calc(env(safe-area-inset-top) + 5px));
+      top: calc(env(safe-area-inset-top) + 5px);
     }
 
     .glass-top-right {
       right: max(6px, env(safe-area-inset-left), env(safe-area-inset-right));
-      top: max(5px, calc(env(safe-area-inset-top) + 5px));
+      top: calc(env(safe-area-inset-top) + 5px);
     }
 
     .glass-pill,

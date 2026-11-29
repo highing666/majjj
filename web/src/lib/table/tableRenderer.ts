@@ -299,19 +299,20 @@ export class TableSceneRenderer {
     }
   }
 
-  resize(
+  private applyViewportAndSafeArea(
     width: number,
     height: number,
-    safeArea?: Partial<SafeAreaInsets>,
+    safeArea: SafeAreaInsets,
+    updateBounds: boolean,
   ): void {
-    this.width = Math.max(320, Math.round(width));
-    this.height = Math.max(280, Math.round(height));
-    if (safeArea !== undefined) {
-      this.safeArea = normalizeSafeAreaInsets(safeArea);
+    this.width = width;
+    this.height = height;
+    this.safeArea = safeArea;
+    if (updateBounds) {
+      const bounds = new Rectangle(0, 0, this.width, this.height);
+      this.root.hitArea = bounds;
+      this.root.filterArea = bounds;
     }
-    const bounds = new Rectangle(0, 0, this.width, this.height);
-    this.root.hitArea = bounds;
-    this.root.filterArea = bounds;
     if (this.lastParams !== null) {
       this.render(this.lastParams);
     } else {
@@ -323,21 +324,26 @@ export class TableSceneRenderer {
     }
   }
 
+  resize(
+    width: number,
+    height: number,
+    safeArea?: Partial<SafeAreaInsets>,
+  ): void {
+    const nextWidth = Math.max(320, Math.round(width));
+    const nextHeight = Math.max(280, Math.round(height));
+    const nextSafeArea =
+      safeArea !== undefined
+        ? normalizeSafeAreaInsets(safeArea)
+        : this.safeArea;
+    this.applyViewportAndSafeArea(nextWidth, nextHeight, nextSafeArea, true);
+  }
+
   setSafeArea(safeArea?: Partial<SafeAreaInsets>): void {
-    const next = normalizeSafeAreaInsets(safeArea);
-    if (safeAreasEqual(this.safeArea, next)) {
+    const nextSafeArea = normalizeSafeAreaInsets(safeArea);
+    if (safeAreasEqual(this.safeArea, nextSafeArea)) {
       return;
     }
-    this.safeArea = next;
-    if (this.lastParams !== null) {
-      this.render(this.lastParams);
-    } else {
-      const layout = computeTableLayout(this.width, this.height, {
-        safeArea: this.safeArea,
-      });
-      this.lastLayout = layout;
-      this.notifyLayoutChange(layout);
-    }
+    this.applyViewportAndSafeArea(this.width, this.height, nextSafeArea, false);
   }
 
   private notifyLayoutChange(layout: TableLayout): void {

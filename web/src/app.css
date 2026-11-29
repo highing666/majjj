@@ -17,6 +17,13 @@
   --danger-soft: #fde8e8;
   --radius: 14px;
   --shadow: 0 8px 24px rgba(36, 27, 20, 0.08);
+  --modal-safe-pad-top: max(16px, env(safe-area-inset-top));
+  --modal-safe-pad-right: max(16px, env(safe-area-inset-right));
+  --modal-safe-pad-bottom: max(16px, env(safe-area-inset-bottom));
+  --modal-safe-pad-left: max(16px, env(safe-area-inset-left));
+  --modal-safe-max-height: calc(
+    100dvh - var(--modal-safe-pad-top) - var(--modal-safe-pad-bottom)
+  );
   font-family:
     -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
     "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;

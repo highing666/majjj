@@ -8,8 +8,8 @@ use axum::body::Body;
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, COOKIE, ORIGIN, RETRY_AFTER, SET_COOKIE};
 use axum::http::{Method, StatusCode};
 use common::{
-    assert_minimal_403, no_reaction_wall, send_router_request, yield_tasks, ScriptedLlmClient,
-    TempDirGuard, VirtualClient,
+    assert_minimal_403, assert_remote_gate_html_safe_area, no_reaction_wall, send_router_request,
+    yield_tasks, ScriptedLlmClient, TempDirGuard, VirtualClient,
 };
 use mahjong_ai::AiDifficulty;
 use mahjong_core::{build_preset_wall, MatchMode, PlayerAction, PresetWallProvider, Seat, Tile};
@@ -124,15 +124,7 @@ async fn remote_gate_cookie_auth_api_isolation_and_revocation_semantics() {
             html.contains("/api/remote-auth") && html.contains("window.location.replace(\"/\")"),
             "gate HTML must auto-post to /api/remote-auth and replace URL"
         );
-        assert!(
-            html.contains("viewport-fit=cover")
-                && html.contains("100dvh")
-                && html.contains("env(safe-area-inset-top)")
-                && html.contains("env(safe-area-inset-right)")
-                && html.contains("env(safe-area-inset-bottom)")
-                && html.contains("env(safe-area-inset-left)"),
-            "gate HTML must include viewport-fit=cover, 100dvh, and four-way safe-area insets"
-        );
+        assert_remote_gate_html_safe_area(&html);
         assert!(
             !html.contains("/assets/")
                 && !html.contains("<link")

@@ -4,7 +4,9 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{connect_ws, raw_http_request, recv_snapshot, send_msg};
+use common::{
+    assert_remote_gate_html_safe_area, connect_ws, raw_http_request, recv_snapshot, send_msg,
+};
 use futures_util::StreamExt;
 use hyper::header::{CACHE_CONTROL, CONTENT_TYPE, COOKIE, HOST, ORIGIN, SET_COOKIE};
 use hyper::StatusCode;
@@ -94,15 +96,7 @@ async fn real_dual_stack_remote_cookie_ws_audio_idle_keepalive_and_instant_disab
     );
     let gate_html = String::from_utf8(gate_body).unwrap();
     assert!(gate_html.contains("入桌口令"));
-    assert!(
-        gate_html.contains("viewport-fit=cover")
-            && gate_html.contains("100dvh")
-            && gate_html.contains("env(safe-area-inset-top)")
-            && gate_html.contains("env(safe-area-inset-right)")
-            && gate_html.contains("env(safe-area-inset-bottom)")
-            && gate_html.contains("env(safe-area-inset-left)"),
-        "gate HTML must include viewport-fit=cover, 100dvh, and four-way safe-area insets"
-    );
+    assert_remote_gate_html_safe_area(&gate_html);
 
     let (unauthed_audio_st, _, _) = raw_http_request(
         v6_addr,

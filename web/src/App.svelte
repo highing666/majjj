@@ -1189,7 +1189,8 @@
         100% -
           max(
             24px,
-            env(safe-area-inset-left) + env(safe-area-inset-right) + 16px
+            max(env(safe-area-inset-left), env(safe-area-inset-right)) * 2 +
+              16px
           )
       )
     );

@@ -642,6 +642,19 @@ pub fn assert_minimal_403(status: AxumStatusCode, headers: &HeaderMap, body: &[u
 }
 
 #[allow(dead_code)]
+pub fn assert_remote_gate_html_safe_area(html: &str) {
+    assert!(
+        html.contains("viewport-fit=cover")
+            && html.contains("100dvh")
+            && html.contains("env(safe-area-inset-top)")
+            && html.contains("env(safe-area-inset-right)")
+            && html.contains("env(safe-area-inset-bottom)")
+            && html.contains("env(safe-area-inset-left)"),
+        "gate HTML must include viewport-fit=cover, 100dvh, and four-way safe-area insets"
+    );
+}
+
+#[allow(dead_code)]
 pub async fn fetch_health(addr: SocketAddr) -> HealthResponse {
     let (status, headers, body) = http_get(addr, "/api/health").await;
     assert_eq!(status, StatusCode::OK);

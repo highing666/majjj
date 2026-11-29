@@ -37,6 +37,16 @@ function createFakeHost(options: FakeHostOptions = {}) {
 
   let nativeEl: unknown = null;
   let nowMs = 1000;
+  let nextRafId = 1;
+  const pendingRafs = new Map<number, () => void>();
+  const requestAnimationFrame = vi.fn((callback: () => void) => {
+    const id = nextRafId++;
+    pendingRafs.set(id, callback);
+    return id;
+  });
+  const cancelAnimationFrame = vi.fn((handle: number) => {
+    pendingRafs.delete(handle);
+  });
 
   const docEl: {
     requestFullscreen?: () => Promise<void>;
@@ -181,6 +191,18 @@ function createFakeHost(options: FakeHostOptions = {}) {
     exitCalls,
     webkitExitCalls,
     now: () => nowMs,
+    requestAnimationFrame,
+    cancelAnimationFrame,
+    flushAnimationFrames() {
+      const callbacks = Array.from(pendingRafs.entries());
+      pendingRafs.clear();
+      for (const [, cb] of callbacks) {
+        cb();
+      }
+    },
+    pendingAnimationFrameCount() {
+      return pendingRafs.size;
+    },
     readSafeAreaInsets: () => safeArea,
     setSafeArea(next: Partial<SafeAreaInsets>) {
       safeArea = next;
@@ -615,6 +637,77 @@ describe("ViewportDisplayController", () => {
     expect(controller.getState().safeArea).toEqual(ZERO_SAFE_AREA_INSETS);
   });
 
+  it("schedules deferred requestAnimationFrame safe-area re-sample on orientationchange and fullscreenchange, coalesces re-triggers, and cancels on dispose", async () => {
+    const host = createFakeHost({
+      width: 874,
+      height: 402,
+      supportMode: "standard",
+      safeArea: { top: 0, right: 0, bottom: 21, left: 59 },
+    });
+    const controller = createViewportDisplayController({
+      documentTarget: host.documentTarget,
+      windowTarget: host.windowTarget,
+      readSafeAreaInsets: host.readSafeAreaInsets,
+      requestAnimationFrame: host.requestAnimationFrame,
+      cancelAnimationFrame: host.cancelAnimationFrame,
+    });
+
+    const updates: SafeAreaInsets[] = [];
+    const unsubscribe = controller.subscribe((next) => {
+      updates.push(next.safeArea);
+    });
+
+    // Simulate iOS Safari 180-degree flip: orientationchange fires BEFORE WebKit updates env(safe-area-inset-*)
+    host.emitOrientationChange(874, 402);
+    expect(controller.getState().safeArea).toEqual({
+      top: 0,
+      right: 0,
+      bottom: 21,
+      left: 59,
+    });
+    expect(host.pendingAnimationFrameCount()).toBe(1);
+
+    // Re-triggering before rAF settles cancels the previous pending frame instead of stacking
+    host.emitOrientationChange(874, 402);
+    expect(host.cancelAnimationFrame).toHaveBeenCalledTimes(1);
+    expect(host.pendingAnimationFrameCount()).toBe(1);
+
+    // WebKit commits the flipped Dynamic Island insets asynchronously before next animation frame
+    host.setSafeArea({ top: 0, right: 59, bottom: 21, left: 0 });
+    host.flushAnimationFrames();
+    expect(host.pendingAnimationFrameCount()).toBe(0);
+    expect(controller.getState().safeArea).toEqual({
+      top: 0,
+      right: 59,
+      bottom: 21,
+      left: 0,
+    });
+    expect(updates).toEqual([{ top: 0, right: 59, bottom: 21, left: 0 }]);
+
+    // fullscreenchange also schedules a deferred rAF re-sample for delayed safe-area updates
+    await controller.toggleFullscreen();
+    expect(host.pendingAnimationFrameCount()).toBe(1);
+    host.setSafeArea({ top: 0, right: 47, bottom: 0, left: 47 });
+    host.flushAnimationFrames();
+    expect(controller.getState().safeArea).toEqual({
+      top: 0,
+      right: 47,
+      bottom: 0,
+      left: 47,
+    });
+
+    // dispose() cancels any in-flight deferred rAF so no stale callback runs after teardown
+    host.emitOrientationChange(844, 390);
+    expect(host.pendingAnimationFrameCount()).toBe(1);
+    const cancelCallsBeforeDispose = host.cancelAnimationFrame.mock.calls.length;
+    unsubscribe();
+    controller.dispose();
+    expect(host.cancelAnimationFrame).toHaveBeenCalledTimes(
+      cancelCallsBeforeDispose + 1,
+    );
+    expect(host.pendingAnimationFrameCount()).toBe(0);
+  });
+
   it("classifies the four fullscreen entry modes across Mac desktop, Android touch native, iPhone browser, and iPhone PWA standalone", async () => {
     // 1. Mac desktop (fine pointer + native fullscreen)
     const macHost = createFakeHost({
@@ -831,16 +924,13 @@ describe("ViewportDisplayController", () => {
     expect(controller.getState().fullscreenGuideOpen).toBe(false);
     expect(controller.getState().viewportImmersive).toBe(false);
 
-    // Explicit open / close / toggle helpers work cleanly
+    // Explicit open / close helpers work cleanly alongside toggleFullscreen in ios_guide mode
     controller.openFullscreenGuide();
     expect(controller.getState().fullscreenGuideOpen).toBe(true);
     controller.closeFullscreenGuide();
     expect(controller.getState().fullscreenGuideOpen).toBe(false);
-    controller.toggleFullscreenGuide();
-    expect(controller.getState().fullscreenGuideOpen).toBe(true);
-    controller.closeFullscreenGuide();
 
-    expect(guideHistory).toEqual([true, false, true, false, true, false]);
+    expect(guideHistory).toEqual([true, false, true, false]);
     unsubscribe();
     controller.dispose();
 
