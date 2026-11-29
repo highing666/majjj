@@ -700,7 +700,7 @@ test_app_icon_derivation_darwin() {
 
   local out1="$root/out1"
   local out2="$root/out2"
-  local shared_swift_cache="$root/swift-cache"
+  local shared_swift_cache="${MAJJJ_SWIFT_MODULE_CACHE:-/tmp/majjj-swift-module-cache}"
   mkdir -p "$out1" "$out2" "$shared_swift_cache"
 
   # 1. Derive twice from default finalized master PNG -> verify completeness + byte-identical determinism
@@ -913,6 +913,7 @@ test_pwa_icon_safeguards() {
 
   mkdir -p "$root/scripts" "$root/web/assets-src/app-icon"
   cp "$repo_root/scripts/check-web-safeguards.sh" "$root/scripts/check-web-safeguards.sh"
+  ln -s "$repo_root/scripts/web-safeguards" "$root/scripts/web-safeguards"
   chmod +x "$root/scripts/check-web-safeguards.sh"
   ln -s "$repo_root/web/src" "$root/web/src"
   cp "$repo_root/web/index.html" "$root/web/index.html"

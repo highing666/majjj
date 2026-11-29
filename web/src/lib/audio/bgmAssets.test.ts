@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { readM4aDurationSecondsFromBuffer } from "../../../../scripts/web-safeguards/lib/media-parsers.mjs";
 import {
   BGM_TRACK_CATALOG,
   BGM_TRACK_IDS,
@@ -17,60 +18,6 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_BGM_DIR = path.resolve(__dirname, "../../../public/assets/bgm");
 const MAX_TRACK_BYTES = Math.floor(2.5 * 1024 * 1024); // 2.5 MiB per ADR-0018
 const MAX_TOTAL_BYTES = 5 * 1024 * 1024; // 5.0 MiB total per ADR-0018
-
-function findMp4Box(
-  buf: Buffer,
-  start: number,
-  end: number,
-  targetType: string,
-): { offset: number; end: number } | null {
-  let pos = start;
-  while (pos + 8 <= end) {
-    let size = buf.readUInt32BE(pos);
-    const type = buf.toString("ascii", pos + 4, pos + 8);
-    let headerSize = 8;
-    if (size === 1) {
-      if (pos + 16 > end) break;
-      size = Number(buf.readBigUInt64BE(pos + 8));
-      headerSize = 16;
-    } else if (size === 0) {
-      size = end - pos;
-    }
-    if (size < headerSize || pos + size > end) {
-      break;
-    }
-    if (type === targetType) {
-      return { offset: pos + headerSize, end: pos + size };
-    }
-    if (type === "moov") {
-      const nested = findMp4Box(buf, pos + headerSize, pos + size, targetType);
-      if (nested) return nested;
-    }
-    pos += size;
-  }
-  return null;
-}
-
-function readM4aDurationSeconds(buf: Buffer): number {
-  const mvhd = findMp4Box(buf, 0, buf.length, "mvhd");
-  if (!mvhd) {
-    throw new Error("missing MP4 mvhd box");
-  }
-  const version = buf.readUInt8(mvhd.offset);
-  let timescale: number;
-  let duration: number;
-  if (version === 1) {
-    timescale = buf.readUInt32BE(mvhd.offset + 20);
-    duration = Number(buf.readBigUInt64BE(mvhd.offset + 24));
-  } else {
-    timescale = buf.readUInt32BE(mvhd.offset + 12);
-    duration = buf.readUInt32BE(mvhd.offset + 16);
-  }
-  if (!timescale || timescale <= 0) {
-    throw new Error(`invalid mvhd timescale: ${timescale}`);
-  }
-  return duration / timescale;
-}
 
 describe("TableBgm schema, manifest parser, and committed assets", () => {
   it("normalizes canonical track IDs and rejects unknown values back to default", () => {
@@ -181,7 +128,7 @@ describe("TableBgm schema, manifest parser, and committed assets", () => {
       expect(m4aBuf.length).toBeLessThanOrEqual(MAX_TRACK_BYTES);
       totalBytes += m4aBuf.length;
 
-      const mvhdSec = readM4aDurationSeconds(m4aBuf);
+      const mvhdSec = readM4aDurationSecondsFromBuffer(m4aBuf);
       expect(mvhdSec).toBeGreaterThan(10);
       expect(Math.abs(mvhdSec - track.durationSec)).toBeLessThan(1.0);
     }
