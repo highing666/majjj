@@ -410,6 +410,100 @@ if (fs.existsSync(distAssetsDir)) {
   }
 }
 
+// Check 9 ImpactCutIn calligraphy WebP emblems + manifest.json (each <= 2048x2048, source + built dist)
+const calligraphyDir = path.join(srcAssetsDir, "calligraphy");
+const calligraphyManifestPath = path.join(calligraphyDir, "manifest.json");
+const requiredCalligraphyIds = [
+  "pon",
+  "exposed_kong",
+  "added_kong",
+  "concealed_kong",
+  "hu_zimo",
+  "hu_ron",
+  "rob_kong",
+  "multi_ron",
+  "draw_game",
+];
+if (!fs.existsSync(calligraphyManifestPath)) {
+  failures.push("missing web/src/assets/calligraphy/manifest.json");
+} else {
+  try {
+    const manifest = JSON.parse(fs.readFileSync(calligraphyManifestPath, "utf8"));
+    const emblems = manifest && manifest.emblems;
+    if (manifest.format !== "webp" || !emblems || typeof emblems !== "object") {
+      failures.push("web/src/assets/calligraphy/manifest.json: invalid format or missing emblems map");
+    } else {
+      for (const emblemId of requiredCalligraphyIds) {
+        const entry = emblems[emblemId];
+        const expectedFile = `${emblemId}.webp`;
+        const webpPath = path.join(calligraphyDir, expectedFile);
+        const relWebp = path.relative(cwd, webpPath);
+        if (
+          !entry ||
+          entry.id !== emblemId ||
+          entry.file !== expectedFile ||
+          typeof entry.width !== "number" ||
+          typeof entry.height !== "number"
+        ) {
+          failures.push(
+            `web/src/assets/calligraphy/manifest.json: missing or invalid emblem entry for ${emblemId}`,
+          );
+          continue;
+        }
+        if (!fs.existsSync(webpPath)) {
+          failures.push(`missing ${relWebp}`);
+          continue;
+        }
+        try {
+          const dims = readWebpDimensions(webpPath);
+          if (
+            dims.width <= 0 ||
+            dims.height <= 0 ||
+            dims.width > MAX_TEX_DIM ||
+            dims.height > MAX_TEX_DIM
+          ) {
+            failures.push(
+              `${relWebp}: WebP dimensions ${dims.width}x${dims.height} exceed ${MAX_TEX_DIM}x${MAX_TEX_DIM}`,
+            );
+          } else if (dims.width !== entry.width || dims.height !== entry.height) {
+            failures.push(
+              `${relWebp}: WebP dimensions (${dims.width}x${dims.height}) mismatch manifest (${entry.width}x${entry.height})`,
+            );
+          }
+        } catch (err) {
+          failures.push(`${relWebp}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+    }
+  } catch (err) {
+    failures.push(
+      `web/src/assets/calligraphy/manifest.json: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+}
+if (fs.existsSync(distAssetsDir)) {
+  const distFiles = collectFiles(distAssetsDir);
+  for (const emblemId of requiredCalligraphyIds) {
+    const builtWebp = distFiles.find((f) =>
+      new RegExp(`^${emblemId}(?:-[A-Za-z0-9_-]+)?\\.webp$`).test(path.basename(f)),
+    );
+    if (!builtWebp) {
+      failures.push(`web/dist/assets/: missing built calligraphy WebP emblem for ${emblemId}`);
+    } else {
+      try {
+        const dims = readWebpDimensions(builtWebp);
+        if (dims.width <= 0 || dims.height <= 0 || dims.width > MAX_TEX_DIM || dims.height > MAX_TEX_DIM) {
+          failures.push(
+            `${path.relative(cwd, builtWebp)}: built WebP dimensions ${dims.width}x${dims.height} exceed ${MAX_TEX_DIM}x${MAX_TEX_DIM}`,
+          );
+        }
+      } catch (err) {
+        failures.push(`${path.relative(cwd, builtWebp)}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  }
+}
+
 // 4. SFX AudioSprite .m4a budget: <= 307200 bytes (300 KB) AND parsed mvhd duration < 15.0 s
 // (Scoped strictly to sfx-sprite*.m4a; VoicePack AudioSprites under assets/vo/ have their own budget.)
 const MAX_M4A_BYTES = 307200;
