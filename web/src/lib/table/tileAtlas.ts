@@ -8,9 +8,13 @@ import {
 } from "pixi.js";
 import atlasMetaJson from "../../assets/atlas/tiles@2x.json";
 import atlasPngUrl from "../../assets/atlas/tiles@2x.png";
-import feltBrushUrl from "../../assets/textures/felt-brush@2x.png";
-import feltImpastoUrl from "../../assets/textures/felt-impasto@2x.png";
+import tableFeltJadeUrl from "../../assets/textures/table-felt-jade.webp";
 import type { Tile } from "../protocol/generated/Tile";
+import {
+  resolveTableFeltTheme,
+  type BuiltinTableFeltThemeId,
+  type TableFeltThemeId,
+} from "./feltTheme";
 import {
   ATLAS_GRID,
   ATLAS_REQUIRED_BODY_FRAMES,
@@ -75,14 +79,23 @@ function resolveSpecColor(key: SpecColorKey): string {
   return STYLE_A_PALETTE[key];
 }
 
+const STAGE_FELT_THEME_URLS: Readonly<Record<BuiltinTableFeltThemeId, string>> =
+  {
+    jade_velvet: tableFeltJadeUrl,
+  };
+
+export interface LoadTileAtlasOptions {
+  readonly feltThemeId?: TableFeltThemeId;
+}
+
 export interface TileAtlas {
   readonly width: number;
   readonly height: number;
+  readonly feltThemeId: TableFeltThemeId;
   readonly backTexture: Texture;
   readonly laidBackTexture: Texture;
   readonly shadowTexture: Texture;
-  readonly feltImpastoTexture: Texture;
-  readonly feltBrushTexture: Texture;
+  getFeltTexture(themeId?: TableFeltThemeId): Texture | null;
   getTileTexture(tile: Tile, body?: TileBodyKind): Texture;
   destroy(): void;
 }
@@ -93,7 +106,7 @@ function loadImageElement(url: string): Promise<HTMLImageElement> {
     img.decoding = "async";
     img.onload = () => resolve(img);
     img.onerror = () =>
-      reject(new Error(`Failed to load @2x asset image: ${url}`));
+      reject(new Error(`Failed to load asset image: ${url}`));
     img.src = url;
   });
 }
@@ -118,35 +131,47 @@ async function loadImageTexture(
 
 /**
  * Loads the Vite-bundled `@2x` vector-export Spritesheet (`tiles@2x.png` + `tiles@2x.json`)
- * and seamless Piltover impasto felt textures (`felt-impasto@2x.png`, `felt-brush@2x.png`).
- * Falls back to `createTileAtlas()` in headless/test environments or if image decoding fails.
+ * and the 2K pre-baked stage felt WebP texture (`table-felt-jade.webp`).
+ * Stage felt failures degrade gracefully to `null` (solid deep-teal backdrop) without blocking tiles.
+ * Falls back to `createTileAtlas()` in headless/test environments or if `tiles@2x.png` decoding fails.
  */
-export async function loadTileAtlas(): Promise<TileAtlas> {
+export async function loadTileAtlas(
+  options?: LoadTileAtlasOptions,
+): Promise<TileAtlas> {
+  const resolvedTheme = resolveTableFeltTheme(options?.feltThemeId);
   if (typeof Image === "undefined" || typeof document === "undefined") {
-    return createTileAtlas();
+    return createTileAtlas(options);
   }
 
   let atlasSource: ImageSource | null = null;
-  let impastoSource: ImageSource | null = null;
-  let brushSource: ImageSource | null = null;
+  let feltSource: ImageSource | null = null;
   let sheet: Spritesheet | null = null;
   let atlasTexture: Texture | null = null;
-  let feltImpastoTexture: Texture | null = null;
-  let feltBrushTexture: Texture | null = null;
+  let feltStageTexture: Texture | null = null;
 
   try {
-    const [atlasLoaded, impastoLoaded, brushLoaded] = await Promise.all([
+    const feltUrl = STAGE_FELT_THEME_URLS[resolvedTheme.id];
+    const [atlasLoaded, feltLoaded] = await Promise.all([
       loadImageTexture(atlasPngUrl, "majjj-tiles@2x", 2),
-      loadImageTexture(feltImpastoUrl, "majjj-felt-impasto@2x", 2),
-      loadImageTexture(feltBrushUrl, "majjj-felt-brush@2x", 2),
+      loadImageTexture(feltUrl, `majjj-table-felt-${resolvedTheme.id}`, 1).catch(
+        (err) => {
+          if (typeof console !== "undefined") {
+            console.warn(
+              "Falling back to solid stage felt backdrop:",
+              err instanceof Error ? err.message : err,
+            );
+          }
+          return null;
+        },
+      ),
     ]);
 
     atlasSource = atlasLoaded.source;
     atlasTexture = atlasLoaded.texture;
-    impastoSource = impastoLoaded.source;
-    feltImpastoTexture = impastoLoaded.texture;
-    brushSource = brushLoaded.source;
-    feltBrushTexture = brushLoaded.texture;
+    if (feltLoaded) {
+      feltSource = feltLoaded.source;
+      feltStageTexture = feltLoaded.texture;
+    }
 
     const sheetData = atlasMetaJson as unknown as SpritesheetData;
     sheet = new Spritesheet(atlasTexture, sheetData);
@@ -175,15 +200,26 @@ export async function loadTileAtlas(): Promise<TileAtlas> {
     }
 
     const metaSize = sheetData.meta.size ?? { w: ATLAS_W, h: ATLAS_H };
+    const feltTextures = new Map<BuiltinTableFeltThemeId, Texture>();
+    if (feltStageTexture) {
+      feltTextures.set(resolvedTheme.id, feltStageTexture);
+    }
 
     return {
       width: metaSize.w,
       height: metaSize.h,
+      feltThemeId: resolvedTheme.id,
       backTexture,
       laidBackTexture,
       shadowTexture,
-      feltImpastoTexture,
-      feltBrushTexture,
+      getFeltTexture(themeId?: TableFeltThemeId): Texture | null {
+        const targetTheme = resolveTableFeltTheme(themeId ?? resolvedTheme.id);
+        const tex = feltTextures.get(targetTheme.id) ?? null;
+        if (!tex || tex.destroyed) {
+          return null;
+        }
+        return tex;
+      },
       getTileTexture(tile: Tile, body: TileBodyKind = "standing"): Texture {
         if (body === "laid") {
           return laidTextures[tile] ?? laidBackTexture;
@@ -192,8 +228,12 @@ export async function loadTileAtlas(): Promise<TileAtlas> {
       },
       destroy(): void {
         sheet?.destroy(true);
-        feltImpastoTexture?.destroy(true);
-        feltBrushTexture?.destroy(true);
+        for (const tex of feltTextures.values()) {
+          if (!tex.destroyed) {
+            tex.destroy(true);
+          }
+        }
+        feltTextures.clear();
       },
     };
   } catch (err) {
@@ -203,15 +243,10 @@ export async function loadTileAtlas(): Promise<TileAtlas> {
       atlasTexture?.destroy(true);
       atlasSource?.destroy();
     }
-    if (feltImpastoTexture) {
-      feltImpastoTexture.destroy(true);
+    if (feltStageTexture) {
+      feltStageTexture.destroy(true);
     } else {
-      impastoSource?.destroy();
-    }
-    if (feltBrushTexture) {
-      feltBrushTexture.destroy(true);
-    } else {
-      brushSource?.destroy();
+      feltSource?.destroy();
     }
     if (typeof console !== "undefined") {
       console.warn(
@@ -219,7 +254,7 @@ export async function loadTileAtlas(): Promise<TileAtlas> {
         err instanceof Error ? err.message : err,
       );
     }
-    return createTileAtlas();
+    return createTileAtlas(options);
   }
 }
 
@@ -1066,44 +1101,12 @@ function drawTileArtwork(
   ctx.restore();
 }
 
-function createFallbackFeltTexture(
-  size: number,
-  fill: string | null,
-  label: string,
-): { texture: Texture; source: CanvasSource } {
-  const canvas = document.createElement("canvas");
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext("2d");
-  if (ctx) {
-    if (fill) {
-      ctx.fillStyle = fill;
-      ctx.fillRect(0, 0, size, size);
-    }
-    ctx.fillStyle = "rgba(255, 240, 210, 0.04)";
-    for (let i = 0; i < 64; i += 1) {
-      const x = (i * 53) % size;
-      const y = (i * 97) % size;
-      ctx.fillRect(x, y, 28, 4);
-    }
-  }
-  const source = new CanvasSource({
-    resource: canvas,
-    resolution: 2,
-    autoGenerateMipmaps: true,
-    label,
-  });
-  return {
-    texture: new Texture({ source }),
-    source,
-  };
-}
-
 /**
  * Generates a deterministic procedural canvas `TileAtlas` (`1920x2048 <= 2048x2048`) as a fallback
  * for headless/canvas-only environments when `@2x` PNG images cannot be loaded.
  */
-export function createTileAtlas(): TileAtlas {
+export function createTileAtlas(options?: LoadTileAtlasOptions): TileAtlas {
+  const resolvedTheme = resolveTableFeltTheme(options?.feltThemeId);
   const canvas = document.createElement("canvas");
   canvas.width = ATLAS_W;
   canvas.height = ATLAS_H;
@@ -1166,25 +1169,16 @@ export function createTileAtlas(): TileAtlas {
   const shadowTexture = frameAt(71);
   const laidBackTexture = frameAt(72);
 
-  const impasto = createFallbackFeltTexture(
-    512,
-    "#14282E",
-    "majjj-felt-impasto-fallback",
-  );
-  const brush = createFallbackFeltTexture(
-    256,
-    null,
-    "majjj-felt-brush-fallback",
-  );
-
   return {
     width: ATLAS_W,
     height: ATLAS_H,
+    feltThemeId: resolvedTheme.id,
     backTexture,
     laidBackTexture,
     shadowTexture,
-    feltImpastoTexture: impasto.texture,
-    feltBrushTexture: brush.texture,
+    getFeltTexture(): Texture | null {
+      return null;
+    },
     getTileTexture(tile: Tile, body: TileBodyKind = "standing"): Texture {
       if (body === "laid") {
         return laidTextures[tile] ?? laidBackTexture;
@@ -1202,10 +1196,6 @@ export function createTileAtlas(): TileAtlas {
       laidBackTexture.destroy(false);
       shadowTexture.destroy(false);
       source.destroy();
-      impasto.texture.destroy(false);
-      impasto.source.destroy();
-      brush.texture.destroy(false);
-      brush.source.destroy();
     },
   };
 }

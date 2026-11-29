@@ -1,4 +1,9 @@
-import { type FederatedPointerEvent, Texture } from "pixi.js";
+import {
+  type FederatedPointerEvent,
+  Rectangle,
+  Texture,
+  TextureSource,
+} from "pixi.js";
 import {
   ZERO_SAFE_AREA_INSETS,
   type SafeAreaInsets,
@@ -18,6 +23,10 @@ import {
   type TableLayout,
   type TableLayoutOptions,
 } from "./layout";
+import {
+  DEFAULT_TABLE_FELT_THEME_ID,
+  type TableFeltThemeId,
+} from "./feltTheme";
 import type { TileAtlas, TileBodyKind } from "./tileAtlas";
 
 export function makeLobbyConfig(
@@ -214,15 +223,34 @@ export function installCanvasDocumentStub(): () => void {
   };
 }
 
-export function createSpyTileAtlas() {
+export interface SpyTileAtlasOptions {
+  readonly feltTexture?: Texture | null;
+  readonly feltThemeId?: TableFeltThemeId;
+  readonly feltSize?: { readonly width: number; readonly height: number };
+}
+
+export function createSizedStubTexture(width: number, height: number): Texture {
+  const source = new TextureSource({ width, height, resolution: 1 });
+  return new Texture({
+    source,
+    frame: new Rectangle(0, 0, width, height),
+  });
+}
+
+export function createSpyTileAtlas(options: SpyTileAtlasOptions = {}) {
   const standingTextures = new Map<Tile, Texture>();
   const laidTextures = new Map<Tile, Texture>();
   const backTexture = new Texture();
   const laidBackTexture = new Texture();
   const shadowTexture = new Texture();
-  const feltImpastoTexture = new Texture();
-  const feltBrushTexture = new Texture();
+  const feltSize = options.feltSize ?? { width: 2048, height: 1143 };
+  const feltStageTexture =
+    options.feltTexture !== undefined
+      ? options.feltTexture
+      : createSizedStubTexture(feltSize.width, feltSize.height);
+  const feltThemeId = options.feltThemeId ?? DEFAULT_TABLE_FELT_THEME_ID;
   const calls: Array<{ tile: Tile; body: TileBodyKind | undefined }> = [];
+  const feltThemeCalls: Array<TableFeltThemeId | undefined> = [];
 
   for (let t = 0; t < 34; t += 1) {
     standingTextures.set(t, new Texture());
@@ -232,11 +260,17 @@ export function createSpyTileAtlas() {
   const atlas: TileAtlas = {
     width: ATLAS_GRID.cols * ATLAS_GRID.cellW,
     height: ATLAS_GRID.rows * ATLAS_GRID.cellH,
+    feltThemeId,
     backTexture,
     laidBackTexture,
     shadowTexture,
-    feltImpastoTexture,
-    feltBrushTexture,
+    getFeltTexture(themeId?: TableFeltThemeId): Texture | null {
+      feltThemeCalls.push(themeId);
+      if (!feltStageTexture || feltStageTexture.destroyed) {
+        return null;
+      }
+      return feltStageTexture;
+    },
     getTileTexture(tile: Tile, body?: TileBodyKind): Texture {
       calls.push({ tile, body });
       if (body === "laid") {
@@ -250,14 +284,17 @@ export function createSpyTileAtlas() {
       backTexture.destroy(false);
       laidBackTexture.destroy(false);
       shadowTexture.destroy(false);
-      feltImpastoTexture.destroy(false);
-      feltBrushTexture.destroy(false);
+      if (feltStageTexture && !feltStageTexture.destroyed) {
+        feltStageTexture.destroy(true);
+      }
     },
   };
 
   return {
     atlas,
     calls,
+    feltThemeCalls,
+    feltStageTexture,
     standingTextures,
     laidTextures,
     backTexture,

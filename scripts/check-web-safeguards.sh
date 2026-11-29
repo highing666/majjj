@@ -59,6 +59,45 @@ function readPngIhdrDimensions(filePath) {
   };
 }
 
+function readWebpDimensions(filePath) {
+  const buf = fs.readFileSync(filePath);
+  if (
+    buf.length < 21 ||
+    buf.subarray(0, 4).toString("ascii") !== "RIFF" ||
+    buf.subarray(8, 12).toString("ascii") !== "WEBP"
+  ) {
+    throw new Error("invalid WebP header / missing RIFF WEBP");
+  }
+  const chunkType = buf.subarray(12, 16).toString("ascii");
+  if (chunkType === "VP8X") {
+    if (buf.length < 30) throw new Error("truncated WebP VP8X chunk");
+    return {
+      width: 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16)),
+      height: 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16)),
+    };
+  }
+  if (chunkType === "VP8L") {
+    if (buf.length < 25 || buf[20] !== 0x2f) {
+      throw new Error("invalid WebP VP8L header");
+    }
+    const bits = buf.readUInt32LE(21);
+    return {
+      width: (bits & 0x3fff) + 1,
+      height: ((bits >> 14) & 0x3fff) + 1,
+    };
+  }
+  if (chunkType === "VP8 ") {
+    if (buf.length < 30 || buf[23] !== 0x9d || buf[24] !== 0x01 || buf[25] !== 0x2a) {
+      throw new Error("invalid WebP VP8 keyframe header");
+    }
+    return {
+      width: buf.readUInt16LE(26) & 0x3fff,
+      height: buf.readUInt16LE(28) & 0x3fff,
+    };
+  }
+  throw new Error(`unsupported WebP chunk type: ${chunkType}`);
+}
+
 function findMp4Box(buf, start, end, targetType) {
   let pos = start;
   while (pos + 8 <= end) {
@@ -151,30 +190,43 @@ for (const dir of threeXDirs) {
   }
 }
 
-// 3. PNG IHDR dimensions <= 2048x2048 under web/src/assets/, web/public/, and web/dist/
+// 3. PNG & WebP dimensions <= 2048x2048 under web/src/assets/, web/public/, and web/dist/
 const MAX_TEX_DIM = 2048;
 const srcAssetsDir = path.join(srcRoot, "assets");
 const publicDir = path.join(webRoot, "public");
 const distDir = path.join(webRoot, "dist");
 const distAssetsDir = path.join(distDir, "assets");
-const pngDirs = [srcAssetsDir, publicDir];
+const imageDirs = [srcAssetsDir, publicDir];
 if (fs.existsSync(distDir)) {
-  pngDirs.push(distDir);
+  imageDirs.push(distDir);
 }
 
-for (const dir of pngDirs) {
+for (const dir of imageDirs) {
   for (const file of collectFiles(dir)) {
-    if (!/\.png$/i.test(file)) continue;
+    const isPng = /\.png$/i.test(file);
+    const isWebp = /\.webp$/i.test(file);
+    if (!isPng && !isWebp) continue;
+    const fmt = isPng ? "PNG" : "WebP";
     try {
-      const { width, height } = readPngIhdrDimensions(file);
+      const { width, height } = isPng
+        ? readPngIhdrDimensions(file)
+        : readWebpDimensions(file);
       if (width <= 0 || height <= 0 || width > MAX_TEX_DIM || height > MAX_TEX_DIM) {
         failures.push(
-          `${path.relative(cwd, file)}: PNG dimensions ${width}x${height} exceed ${MAX_TEX_DIM}x${MAX_TEX_DIM}`,
+          `${path.relative(cwd, file)}: ${fmt} dimensions ${width}x${height} exceed ${MAX_TEX_DIM}x${MAX_TEX_DIM}`,
         );
       }
     } catch (err) {
       failures.push(`${path.relative(cwd, file)}: ${err instanceof Error ? err.message : String(err)}`);
     }
+  }
+}
+
+const requiredStageTextures = ["table-felt-jade.webp", "lobby-bg.webp"];
+for (const texName of requiredStageTextures) {
+  const texPath = path.join(srcAssetsDir, "textures", texName);
+  if (!fs.existsSync(texPath)) {
+    failures.push(`missing web/src/assets/textures/${texName}`);
   }
 }
 
