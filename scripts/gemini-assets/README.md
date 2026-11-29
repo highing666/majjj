@@ -61,7 +61,32 @@ node scripts/gemini-assets/finalize-visuals.mjs \
   --picks .gemini-assets-staging/picks-visuals-final.json
 ```
 
-## 5. 自动化测试（零真实 API 网络调用）
+## 5. 听觉母带精裁与定稿入库
+
+```bash
+# 对 Lyria 3.5 配乐做自动节拍/频谱无缝循环母带化并编码为 AAC .m4a
+uv run --offline --with numpy python3 scripts/gemini-assets/audio_ops.py \
+  master-bgm \
+  --in .gemini-assets-staging/candidates-raw/bgm/tea_lounge-01.wav \
+  --out .gemini-assets-staging/candidates/bgm/tea_lounge-01.m4a
+
+# 从拟音短视频或 CC0 真实录音中提取干净瞬态骨牌碰撞切片
+uv run --offline --with numpy python3 scripts/gemini-assets/audio_ops.py \
+  extract-foley \
+  --in .gemini-assets-staging/candidates/foley/tile_discard_heavy.mp4 \
+  --out-dir .gemini-assets-staging/foley-sliced \
+  --prefix tile_discard_heavy
+
+# 离线校验听觉定稿清单（零磁盘写入）
+node scripts/gemini-assets/finalize-audio.mjs \
+  --picks .gemini-assets-staging/picks-audio-final.json --dry-run
+
+# 将画廊签收的定稿听觉资产入库（2 首无缝循环牌桌配乐 AAC + 15 槽位动作音效母带 WAV 与清单）
+node scripts/gemini-assets/finalize-audio.mjs \
+  --picks .gemini-assets-staging/picks-audio-final.json
+```
+
+## 6. 自动化测试（零真实 API 网络调用）
 
 ```bash
 node --test scripts/gemini-assets/*.test.mjs

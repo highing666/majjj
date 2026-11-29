@@ -1,0 +1,196 @@
+{
+  "version": 1,
+  "sampleRate": 44100,
+  "channels": 1,
+  "bitDepth": 16,
+  "clipGapSec": 0.1,
+  "projectedSpriteDurationSec": 11.0112,
+  "slotCount": 15,
+  "clipCount": 22,
+  "slots": {
+    "hover": [
+      {
+        "file": "hover.wav",
+        "durationSec": 0.065,
+        "rmsDb": -22.29,
+        "peakDb": -4.64,
+        "license": "CC0 1.0 Universal (Kenney Casino Audio via drwhut/tabletop-club)"
+      }
+    ],
+    "select": [
+      {
+        "file": "select.wav",
+        "durationSec": 0.0698,
+        "rmsDb": -25.8,
+        "peakDb": -1.0,
+        "license": "Gemini API Offline Generation (gemini-omni-1.2-flash)"
+      }
+    ],
+    "action_prompt": [
+      {
+        "file": "action_prompt.wav",
+        "durationSec": 0.24,
+        "rmsDb": -15.16,
+        "peakDb": -9.52,
+        "license": "Gemini API Offline Generation (lyria-3.5)"
+      }
+    ],
+    "pass": [
+      {
+        "file": "pass.wav",
+        "durationSec": 0.076,
+        "rmsDb": -21.19,
+        "peakDb": -1.5,
+        "license": "CC0 1.0 Universal (Kenney Casino Audio via drwhut/tabletop-club)"
+      }
+    ],
+    "draw": [
+      {
+        "file": "draw_01.wav",
+        "durationSec": 0.0916,
+        "rmsDb": -21.5,
+        "peakDb": -1.0,
+        "license": "CC0 1.0 Universal (Kenney Casino Audio via drwhut/tabletop-club)"
+      },
+      {
+        "file": "draw_02.wav",
+        "durationSec": 0.0781,
+        "rmsDb": -21.08,
+        "peakDb": -1.0,
+        "license": "CC0 1.0 Universal (Kenney Casino Audio via drwhut/tabletop-club)"
+      },
+      {
+        "file": "draw_03.wav",
+        "durationSec": 0.0717,
+        "rmsDb": -21.27,
+        "peakDb": -1.0,
+        "license": "CC0 1.0 Universal (Kenney Casino Audio via drwhut/tabletop-club)"
+      }
+    ],
+    "discard_light": [
+      {
+        "file": "discard_light_01.wav",
+        "durationSec": 0.0849,
+        "rmsDb": -24.88,
+        "peakDb": -1.0,
+        "license": "Gemini API Offline Generation (gemini-omni-1.2-flash)"
+      },
+      {
+        "file": "discard_light_02.wav",
+        "durationSec": 0.0708,
+        "rmsDb": -25.36,
+        "peakDb": -1.0,
+        "license": "Gemini API Offline Generation (gemini-omni-1.2-flash)"
+      },
+      {
+        "file": "discard_light_03.wav",
+        "durationSec": 0.0693,
+        "rmsDb": -25.56,
+        "peakDb": -1.0,
+        "license": "Gemini API Offline Generation (gemini-omni-1.2-flash)"
+      }
+    ],
+    "discard_heavy": [
+      {
+        "file": "discard_heavy_01.wav",
+        "durationSec": 0.192,
+        "rmsDb": -17.34,
+        "peakDb": -1.0,
+        "license": "Gemini API Offline Generation (gemini-omni-1.2-flash)"
+      },
+      {
+        "file": "discard_heavy_02.wav",
+        "durationSec": 0.1681,
+        "rmsDb": -19.94,
+        "peakDb": -1.0,
+        "license": "Gemini API Offline Generation (gemini-omni-1.2-flash)"
+      },
+      {
+        "file": "discard_heavy_03.wav",
+        "durationSec": 0.1543,
+        "rmsDb": -16.78,
+        "peakDb": -1.0,
+        "license": "Gemini API Offline Generation (gemini-omni-1.2-flash)"
+      }
+    ],
+    "meld_pon": [
+      {
+        "file": "meld_pon_01.wav",
+        "durationSec": 0.454,
+        "rmsDb": -16.91,
+        "peakDb": -1.0,
+        "license": "Gemini API Offline Generation (gemini-omni-1.2-flash + lyria-3.5)"
+      },
+      {
+        "file": "meld_pon_02.wav",
+        "durationSec": 0.454,
+        "rmsDb": -18.99,
+        "peakDb": -1.0,
+        "license": "Gemini API Offline Generation (gemini-omni-1.2-flash + lyria-3.5)"
+      }
+    ],
+    "meld_kong": [
+      {
+        "file": "meld_kong.wav",
+        "durationSec": 0.695,
+        "rmsDb": -15.68,
+        "peakDb": -1.0,
+        "license": "Gemini API Offline Generation (gemini-omni-1.2-flash + lyria-3.5)"
+      }
+    ],
+    "added_kong_suspense": [
+      {
+        "file": "added_kong_suspense.wav",
+        "durationSec": 0.2616,
+        "rmsDb": -19.97,
+        "peakDb": -1.0,
+        "license": "Gemini API Offline Generation (gemini-omni-1.2-flash)"
+      }
+    ],
+    "win_tier_1": [
+      {
+        "file": "win_tier_1.wav",
+        "durationSec": 0.965,
+        "rmsDb": -14.69,
+        "peakDb": -1.0,
+        "license": "Gemini API Offline Generation (gemini-omni-1.2-flash + lyria-3.5)"
+      }
+    ],
+    "win_tier_2": [
+      {
+        "file": "win_tier_2.wav",
+        "durationSec": 1.365,
+        "rmsDb": -16.2,
+        "peakDb": -1.0,
+        "license": "Gemini API Offline Generation (gemini-omni-1.2-flash + lyria-3.5)"
+      }
+    ],
+    "win_tier_3": [
+      {
+        "file": "win_tier_3.wav",
+        "durationSec": 1.865,
+        "rmsDb": -15.64,
+        "peakDb": -1.0,
+        "license": "Gemini API Offline Generation (gemini-omni-1.2-flash + lyria-3.5)"
+      }
+    ],
+    "draw_game": [
+      {
+        "file": "draw_game.wav",
+        "durationSec": 0.9,
+        "rmsDb": -14.39,
+        "peakDb": -3.21,
+        "license": "Gemini API Offline Generation (lyria-3.5)"
+      }
+    ],
+    "confirm": [
+      {
+        "file": "confirm.wav",
+        "durationSec": 0.42,
+        "rmsDb": -14.41,
+        "peakDb": -7.96,
+        "license": "Gemini API Offline Generation (lyria-3.5)"
+      }
+    ]
+  }
+}
