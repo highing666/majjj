@@ -6,8 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "build:assets": "node scripts/build-atlas.mjs && node scripts/build-personas-atlas.mjs",
-    "build:personas": "node scripts/build-personas-atlas.mjs",
+    "build:assets": "node scripts/build-atlas.mjs",
     "build:audio": "node scripts/build-sfx-sprite.mjs",
     "build:vo-mac": "node scripts/build-voice-packs-mac.mjs",
     "preview": "vite preview",
