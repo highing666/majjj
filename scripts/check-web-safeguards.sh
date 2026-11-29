@@ -62,7 +62,7 @@ function readPngIhdrDimensions(filePath) {
 function readWebpDimensions(filePath) {
   const buf = fs.readFileSync(filePath);
   if (
-    buf.length < 30 ||
+    buf.length < 21 ||
     buf.subarray(0, 4).toString("ascii") !== "RIFF" ||
     buf.subarray(8, 12).toString("ascii") !== "WEBP"
   ) {
@@ -197,30 +197,43 @@ for (const dir of threeXDirs) {
   }
 }
 
-// 3. PNG IHDR dimensions <= 2048x2048 under web/src/assets/, web/public/, and web/dist/
+// 3. PNG & WebP dimensions <= 2048x2048 under web/src/assets/, web/public/, and web/dist/
 const MAX_TEX_DIM = 2048;
 const srcAssetsDir = path.join(srcRoot, "assets");
 const publicDir = path.join(webRoot, "public");
 const distDir = path.join(webRoot, "dist");
 const distAssetsDir = path.join(distDir, "assets");
-const pngDirs = [srcAssetsDir, publicDir];
+const imageDirs = [srcAssetsDir, publicDir];
 if (fs.existsSync(distDir)) {
-  pngDirs.push(distDir);
+  imageDirs.push(distDir);
 }
 
-for (const dir of pngDirs) {
+for (const dir of imageDirs) {
   for (const file of collectFiles(dir)) {
-    if (!/\.png$/i.test(file)) continue;
+    const isPng = /\.png$/i.test(file);
+    const isWebp = /\.webp$/i.test(file);
+    if (!isPng && !isWebp) continue;
+    const fmt = isPng ? "PNG" : "WebP";
     try {
-      const { width, height } = readPngIhdrDimensions(file);
+      const { width, height } = isPng
+        ? readPngIhdrDimensions(file)
+        : readWebpDimensions(file);
       if (width <= 0 || height <= 0 || width > MAX_TEX_DIM || height > MAX_TEX_DIM) {
         failures.push(
-          `${path.relative(cwd, file)}: PNG dimensions ${width}x${height} exceed ${MAX_TEX_DIM}x${MAX_TEX_DIM}`,
+          `${path.relative(cwd, file)}: ${fmt} dimensions ${width}x${height} exceed ${MAX_TEX_DIM}x${MAX_TEX_DIM}`,
         );
       }
     } catch (err) {
       failures.push(`${path.relative(cwd, file)}: ${err instanceof Error ? err.message : String(err)}`);
     }
+  }
+}
+
+const requiredStageTextures = ["table-felt-jade.webp", "lobby-bg.webp"];
+for (const texName of requiredStageTextures) {
+  const texPath = path.join(srcAssetsDir, "textures", texName);
+  if (!fs.existsSync(texPath)) {
+    failures.push(`missing web/src/assets/textures/${texName}`);
   }
 }
 

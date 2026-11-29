@@ -38,7 +38,7 @@ body {
   margin: 0;
   padding: 0;
   min-height: 100%;
-  background: radial-gradient(circle at top, #fbf6ed 0%, var(--bg) 75%);
+  background: #0e1e24;
   color: var(--ink);
   -webkit-font-smoothing: antialiased;
 }
@@ -62,6 +62,8 @@ input:disabled {
 }
 
 .app-shell {
+  position: relative;
+  z-index: 0;
   min-height: 100dvh;
   max-width: 1080px;
   margin: 0 auto;
@@ -72,6 +74,168 @@ input:disabled {
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+.app-shell:not(.app-shell-match)::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-color: #0e1e24;
+  background-image:
+    radial-gradient(
+      ellipse 72% 56% at 50% 22%,
+      rgba(255, 206, 128, 0.1) 0%,
+      rgba(10, 24, 29, 0) 68%
+    ),
+    linear-gradient(
+      180deg,
+      rgba(9, 22, 27, 0.56) 0%,
+      rgba(8, 19, 24, 0.74) 55%,
+      rgba(6, 15, 20, 0.84) 100%
+    ),
+    url("./assets/textures/lobby-bg.webp");
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+
+.lobby-surface {
+  color-scheme: dark;
+  --control-color-scheme: dark;
+  --bg-card: rgba(13, 30, 36, 0.8);
+  --bg-muted: rgba(20, 44, 52, 0.78);
+  --surface-elevated: rgba(18, 40, 48, 0.86);
+  --surface-inset: rgba(9, 22, 27, 0.68);
+  --surface-mine: rgba(56, 35, 24, 0.82);
+  --surface-chip-active: rgba(216, 178, 108, 0.22);
+  --surface-warn-box: rgba(68, 42, 16, 0.82);
+  --surface-warn-border: rgba(240, 178, 96, 0.5);
+  --surface-warn-ink: #fde3b4;
+  --surface-passcode: rgba(22, 46, 54, 0.88);
+  --surface-passcode-border: rgba(216, 178, 108, 0.45);
+  --surface-passcode-code: rgba(9, 21, 26, 0.92);
+  --passcode-ink: #ffe5b4;
+  --ink: #f6f0e4;
+  --ink-muted: #c2d1d2;
+  --brass-ink: #f2c97d;
+  --border: rgba(216, 178, 108, 0.28);
+  --border-strong: rgba(216, 178, 108, 0.46);
+  --accent: #d95d39;
+  --accent-hover: #c24c2a;
+  --accent-soft: rgba(217, 93, 57, 0.26);
+  --accent-text: #ffd2bf;
+  --jade: #247a5e;
+  --jade-soft: rgba(42, 138, 106, 0.26);
+  --jade-border: rgba(110, 214, 174, 0.44);
+  --jade-text: #8ee6c6;
+  --warn: #f6c270;
+  --warn-soft: rgba(180, 108, 28, 0.28);
+  --danger: #fca5a5;
+  --danger-btn: #b83333;
+  --danger-border: rgba(248, 113, 113, 0.5);
+  --danger-soft: rgba(145, 32, 32, 0.34);
+  --input-bg: rgba(9, 21, 26, 0.88);
+  --input-border: rgba(216, 178, 108, 0.38);
+  --input-ink: #f6f0e4;
+  --option-bg: #10242b;
+  --option-ink: #f6f0e4;
+  --btn-bg: rgba(22, 47, 56, 0.88);
+  --btn-hover-bg: rgba(31, 63, 74, 0.94);
+  --shadow:
+    0 12px 32px rgba(3, 10, 14, 0.46),
+    inset 0 1px 0 rgba(255, 232, 188, 0.08);
+  color: var(--ink);
+}
+
+.card.lobby-surface,
+.lobby-surface .card,
+.banner.lobby-surface,
+.lobby-surface .banner {
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+.banner.lobby-surface.banner-danger,
+.lobby-surface .banner.banner-danger {
+  border-color: var(--danger-border);
+}
+
+.banner.lobby-surface.banner-warn,
+.lobby-surface .banner.banner-warn {
+  border-color: var(--surface-warn-border);
+}
+
+.lobby-surface .btn {
+  background: var(--btn-bg);
+  border-color: var(--border-strong);
+  color: var(--ink);
+}
+
+.lobby-surface .btn:hover:not(:disabled) {
+  background: var(--btn-hover-bg);
+}
+
+.lobby-surface .btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.lobby-surface .btn-primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
+.lobby-surface .btn-jade {
+  background: var(--jade);
+  border-color: var(--jade);
+  color: #fff;
+}
+
+.lobby-surface .btn-jade:hover:not(:disabled) {
+  background: #1d644d;
+  border-color: #1d644d;
+}
+
+.lobby-surface .btn-subtle {
+  background: rgba(14, 33, 40, 0.56);
+  border-color: var(--border);
+  color: var(--ink);
+}
+
+.lobby-surface .btn-subtle:hover:not(:disabled) {
+  background: var(--btn-hover-bg);
+}
+
+.lobby-surface .tag {
+  border: 1px solid var(--border);
+}
+
+.lobby-surface .tag-online {
+  color: var(--jade-text);
+  border-color: var(--jade-border);
+}
+
+.lobby-surface .tag-self {
+  color: var(--accent-text);
+  border-color: rgba(242, 148, 118, 0.45);
+}
+
+.lobby-surface .tag-offline {
+  color: var(--warn);
+  border-color: var(--surface-warn-border);
+}
+
+.footer-bar.lobby-surface {
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: rgba(10, 24, 29, 0.68);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: var(--ink-muted);
 }
 
 .app-shell.app-shell-match {
