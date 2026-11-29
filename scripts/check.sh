@@ -54,6 +54,7 @@ run_ai_heavy=1
 run_dist_scripts_mac=1
 run_dist_scripts_win=1
 run_githooks=1
+run_gemini_assets=1
 
 changed_files=""
 filter_by_changes=0
@@ -83,6 +84,7 @@ if [ "$filter_by_changes" -eq 1 ]; then
   run_dist_scripts_mac=0
   run_dist_scripts_win=0
   run_githooks=0
+  run_gemini_assets=0
 
   if printf '%s\n' "$changed_files" | grep -qE '^(web/|scripts/check-web-safeguards\.sh$)'; then
     run_web=1
@@ -102,6 +104,9 @@ if [ "$filter_by_changes" -eq 1 ]; then
   if printf '%s\n' "$changed_files" | grep -qE '^(\.githooks/|scripts/test-githooks\.sh$)'; then
     run_githooks=1
   fi
+  if printf '%s\n' "$changed_files" | grep -qE '^scripts/gemini-assets/'; then
+    run_gemini_assets=1
+  fi
 fi
 
 # 1. Fail-fast static & frontend checks
@@ -110,6 +115,10 @@ fi
 
 if [ "$run_githooks" -eq 1 ]; then
   ./scripts/test-githooks.sh
+fi
+
+if [ "$run_gemini_assets" -eq 1 ]; then
+  node --test scripts/gemini-assets/*.test.mjs
 fi
 
 if [ "$run_rust" -eq 1 ]; then
