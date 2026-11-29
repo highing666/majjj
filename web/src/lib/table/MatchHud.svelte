@@ -2,7 +2,10 @@
   import type { Snippet } from "svelte";
   import type { ActiveBanterVoiceState } from "../audio/audioTypes";
   import { matchModeLabel } from "../lobby/lobbyConfig";
-  import type { ViewportDisplayState } from "../platform/viewportDisplay";
+  import {
+    resolveFullscreenControl,
+    type ViewportDisplayState,
+  } from "../platform/viewportDisplay";
   import type { ActiveBanterMap } from "../presentation/presentationQueue";
   import type { PlayerAction } from "../protocol/generated/PlayerAction";
   import type { PlayerView } from "../protocol/generated/PlayerView";
@@ -84,6 +87,8 @@
     onSendQuickEmote,
     floatingBanners,
   }: Props = $props();
+
+  const fullscreenControl = $derived(resolveFullscreenControl(viewportState));
 
   const turnBarStyle = $derived.by(() => {
     if (!tableLayout) {
@@ -179,14 +184,29 @@
       {remoteToolbarLabel}
     </button>
   {/if}
-  <button
-    class="glass-btn"
-    type="button"
-    aria-pressed={viewportState.isFullscreen}
-    onclick={onToggleFullscreen}
-  >
-    {viewportState.isFullscreen ? "退出全屏" : "全屏 F"}
-  </button>
+  {#if fullscreenControl.visible}
+    {#if fullscreenControl.kind === "open_guide"}
+      <button
+        class="glass-btn"
+        class:glass-btn-active={viewportState.fullscreenGuideOpen}
+        type="button"
+        aria-haspopup="dialog"
+        aria-expanded={viewportState.fullscreenGuideOpen}
+        onclick={onToggleFullscreen}
+      >
+        {fullscreenControl.label}
+      </button>
+    {:else}
+      <button
+        class="glass-btn"
+        type="button"
+        aria-pressed={viewportState.isFullscreen}
+        onclick={onToggleFullscreen}
+      >
+        {fullscreenControl.label}
+      </button>
+    {/if}
+  {/if}
   <button
     class="glass-btn"
     class:glass-btn-active={currentPace === "Fast"}

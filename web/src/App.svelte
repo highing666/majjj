@@ -82,6 +82,7 @@
   } from "./lib/table/viewModel";
   import type { WebGLRecoveryState } from "./lib/table/webglRecovery";
   import AudioResumeCapsule from "./lib/ui/AudioResumeCapsule.svelte";
+  import FullscreenGuideModal from "./lib/ui/FullscreenGuideModal.svelte";
   import SettingsModal from "./lib/ui/SettingsModal.svelte";
   import {
     createTtsNoticeController,
@@ -390,6 +391,7 @@
       historyState.open ||
       takeOverTarget !== null ||
       viewportState.showRotateOverlay ||
+      viewportState.fullscreenGuideOpen ||
       shutdownState.phase === "confirming" ||
       shutdownState.phase === "submitting" ||
       shutdownState.phase === "error" ||
@@ -627,6 +629,9 @@
       onTakeOverSeat={isRemote
         ? undefined
         : (seatInfo) => openTakeOverModal(seatInfo, "offline_human")}
+      showPwaHint={viewportState.showLobbyPwaHint}
+      onOpenFullscreenGuide={() => viewportDisplay.openFullscreenGuide()}
+      onDismissPwaHint={() => viewportDisplay.dismissLobbyPwaHint()}
       {remoteAccessState}
       {remoteAccessActions}
     />
@@ -935,6 +940,13 @@
     onResetPreferences={() => preferencesStore.reset()}
     onChangePace={handleSettingsPaceChange}
     onClose={() => (settingsOpen = false)}
+  />
+
+  <FullscreenGuideModal
+    open={viewportState.fullscreenGuideOpen}
+    {isRemote}
+    inMatch={isSeatedMatch}
+    onClose={() => viewportDisplay.closeFullscreenGuide()}
   />
 
   <RemoteAccessModal

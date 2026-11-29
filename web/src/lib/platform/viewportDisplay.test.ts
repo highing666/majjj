@@ -1,8 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
+import { createMemoryStorage, type StorageLike } from "../session/storage";
 import {
   createViewportDisplayController,
+  LOBBY_PWA_HINT_DISMISSED_KEY,
+  resolveFullscreenControl,
   ZERO_SAFE_AREA_INSETS,
   type FullscreenDocumentLike,
+  type NavigatorLike,
   type SafeAreaInsets,
   type ViewportKeyEventLike,
   type ViewportWindowLike,
@@ -14,6 +18,9 @@ interface FakeHostOptions {
   supportMode?: "standard" | "webkit" | "unsupported" | "rejecting" | "throwing";
   safeArea?: Partial<SafeAreaInsets>;
   withVisualViewport?: boolean;
+  mediaMatches?: Record<string, boolean>;
+  navigatorTarget?: NavigatorLike | null;
+  storage?: StorageLike | null;
 }
 
 function createFakeHost(options: FakeHostOptions = {}) {
@@ -155,9 +162,20 @@ function createFakeHost(options: FakeHostOptions = {}) {
     },
   };
 
+  const mediaMatches = options.mediaMatches ?? {};
+  const matchMedia = (query: string) => ({
+    matches: Boolean(mediaMatches[query]),
+  });
+  const navigatorTarget = options.navigatorTarget ?? null;
+  const storage =
+    options.storage === undefined ? createMemoryStorage() : options.storage;
+
   return {
     documentTarget,
     windowTarget,
+    matchMedia,
+    navigatorTarget,
+    storage,
     requestCalls,
     webkitRequestCalls,
     exitCalls,
@@ -595,5 +613,430 @@ describe("ViewportDisplayController", () => {
     host.emitOrientationChange(844, 390);
     host.emitVisualViewportScroll();
     expect(controller.getState().safeArea).toEqual(ZERO_SAFE_AREA_INSETS);
+  });
+
+  it("classifies the four fullscreen entry modes across Mac desktop, Android touch native, iPhone browser, and iPhone PWA standalone", async () => {
+    // 1. Mac desktop (fine pointer + native fullscreen)
+    const macHost = createFakeHost({
+      width: 1512,
+      height: 982,
+      supportMode: "standard",
+      mediaMatches: { "(hover: hover) and (pointer: fine)": true },
+      navigatorTarget: {
+        userAgent:
+          "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Safari/605.1.15",
+        maxTouchPoints: 0,
+      },
+    });
+    const macCtrl = createViewportDisplayController({
+      documentTarget: macHost.documentTarget,
+      windowTarget: macHost.windowTarget,
+      matchMedia: macHost.matchMedia,
+      navigatorTarget: macHost.navigatorTarget,
+      storage: macHost.storage,
+    });
+    expect(macCtrl.getState().fullscreenEntryMode).toBe("desktop_native");
+    expect(macCtrl.getState().isStandalone).toBe(false);
+    expect(macCtrl.getState().isIosPhone).toBe(false);
+    expect(resolveFullscreenControl(macCtrl.getState())).toEqual({
+      visible: true,
+      kind: "toggle_fullscreen",
+      label: "全屏 F",
+    });
+    await macCtrl.toggleFullscreen();
+    expect(resolveFullscreenControl(macCtrl.getState())).toEqual({
+      visible: true,
+      kind: "toggle_fullscreen",
+      label: "退出全屏",
+    });
+    macCtrl.dispose();
+
+    // 2. Android Chrome touch (coarse pointer + native fullscreen)
+    const androidHost = createFakeHost({
+      width: 915,
+      height: 412,
+      supportMode: "standard",
+      mediaMatches: { "(pointer: coarse)": true, "(hover: none)": true },
+      navigatorTarget: {
+        userAgent:
+          "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Mobile Safari/537.36",
+        maxTouchPoints: 5,
+      },
+    });
+    const androidCtrl = createViewportDisplayController({
+      documentTarget: androidHost.documentTarget,
+      windowTarget: androidHost.windowTarget,
+      matchMedia: androidHost.matchMedia,
+      navigatorTarget: androidHost.navigatorTarget,
+      storage: androidHost.storage,
+    });
+    expect(androidCtrl.getState().fullscreenEntryMode).toBe("touch_native");
+    expect(resolveFullscreenControl(androidCtrl.getState())).toEqual({
+      visible: true,
+      kind: "toggle_fullscreen",
+      label: "全屏",
+    });
+    await androidCtrl.toggleFullscreen();
+    expect(androidHost.requestCalls).toHaveBeenCalledTimes(1);
+    expect(androidCtrl.getState().nativeFullscreen).toBe(true);
+    expect(resolveFullscreenControl(androidCtrl.getState())).toEqual({
+      visible: true,
+      kind: "toggle_fullscreen",
+      label: "退出全屏",
+    });
+    androidCtrl.dispose();
+
+    // 3. iPhone regular Safari (coarse pointer, no native fullscreen, non-standalone)
+    const iphoneHost = createFakeHost({
+      width: 844,
+      height: 325,
+      supportMode: "unsupported",
+      mediaMatches: { "(pointer: coarse)": true, "(hover: none)": true },
+      navigatorTarget: {
+        userAgent:
+          "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1",
+        maxTouchPoints: 5,
+        standalone: false,
+      },
+    });
+    const iphoneCtrl = createViewportDisplayController({
+      documentTarget: iphoneHost.documentTarget,
+      windowTarget: iphoneHost.windowTarget,
+      matchMedia: iphoneHost.matchMedia,
+      navigatorTarget: iphoneHost.navigatorTarget,
+      storage: iphoneHost.storage,
+    });
+    expect(iphoneCtrl.getState().fullscreenEntryMode).toBe("ios_guide");
+    expect(iphoneCtrl.getState().isIosPhone).toBe(true);
+    expect(iphoneCtrl.getState().isStandalone).toBe(false);
+    expect(resolveFullscreenControl(iphoneCtrl.getState())).toEqual({
+      visible: true,
+      kind: "open_guide",
+      label: "全屏指引",
+    });
+    iphoneCtrl.dispose();
+
+    // 4a. iPhone PWA standalone detected via display-mode: standalone media query
+    const pwaMediaHost = createFakeHost({
+      width: 844,
+      height: 390,
+      supportMode: "unsupported",
+      mediaMatches: {
+        "(pointer: coarse)": true,
+        "(display-mode: standalone)": true,
+      },
+      navigatorTarget: {
+        userAgent:
+          "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148",
+        maxTouchPoints: 5,
+      },
+    });
+    const pwaMediaCtrl = createViewportDisplayController({
+      documentTarget: pwaMediaHost.documentTarget,
+      windowTarget: pwaMediaHost.windowTarget,
+      matchMedia: pwaMediaHost.matchMedia,
+      navigatorTarget: pwaMediaHost.navigatorTarget,
+      storage: pwaMediaHost.storage,
+    });
+    expect(pwaMediaCtrl.getState().isStandalone).toBe(true);
+    expect(pwaMediaCtrl.getState().fullscreenEntryMode).toBe("hidden");
+    expect(resolveFullscreenControl(pwaMediaCtrl.getState())).toEqual({
+      visible: false,
+    });
+    await pwaMediaCtrl.toggleFullscreen();
+    expect(pwaMediaCtrl.getState().isFullscreen).toBe(false);
+    expect(pwaMediaCtrl.getState().viewportImmersive).toBe(false);
+    expect(pwaMediaCtrl.getState().fullscreenGuideOpen).toBe(false);
+    pwaMediaCtrl.dispose();
+
+    // 4b. iPhone PWA standalone detected via legacy navigator.standalone === true
+    const pwaNavHost = createFakeHost({
+      width: 874,
+      height: 402,
+      supportMode: "unsupported",
+      mediaMatches: { "(pointer: coarse)": true },
+      navigatorTarget: {
+        userAgent:
+          "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148",
+        maxTouchPoints: 5,
+        standalone: true,
+      },
+    });
+    const pwaNavCtrl = createViewportDisplayController({
+      documentTarget: pwaNavHost.documentTarget,
+      windowTarget: pwaNavHost.windowTarget,
+      matchMedia: pwaNavHost.matchMedia,
+      navigatorTarget: pwaNavHost.navigatorTarget,
+      storage: pwaNavHost.storage,
+    });
+    expect(pwaNavCtrl.getState().isStandalone).toBe(true);
+    expect(pwaNavCtrl.getState().fullscreenEntryMode).toBe("hidden");
+    expect(resolveFullscreenControl(pwaNavCtrl.getState())).toEqual({
+      visible: false,
+    });
+    pwaNavCtrl.dispose();
+  });
+
+  it("toggles the fullscreen guide modal on iPhone regular browser instead of fake viewportImmersive and blocks table shortcuts while open", async () => {
+    const iphoneHost = createFakeHost({
+      width: 844,
+      height: 325,
+      supportMode: "unsupported",
+      mediaMatches: { "(pointer: coarse)": true, "(hover: none)": true },
+      navigatorTarget: {
+        userAgent:
+          "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1",
+        maxTouchPoints: 5,
+        standalone: false,
+      },
+    });
+    const controller = createViewportDisplayController({
+      documentTarget: iphoneHost.documentTarget,
+      windowTarget: iphoneHost.windowTarget,
+      matchMedia: iphoneHost.matchMedia,
+      navigatorTarget: iphoneHost.navigatorTarget,
+      storage: iphoneHost.storage,
+    });
+    controller.syncPhase("InMatch", true);
+
+    const guideHistory: boolean[] = [];
+    const unsubscribe = controller.subscribe((state) => {
+      guideHistory.push(state.fullscreenGuideOpen);
+    });
+
+    // Clicking the top-right 全屏指引 button toggles the guide modal, NOT viewportImmersive
+    await controller.toggleFullscreen();
+    expect(controller.getState().fullscreenGuideOpen).toBe(true);
+    expect(controller.getState().viewportImmersive).toBe(false);
+    expect(controller.getState().isFullscreen).toBe(false);
+    expect(controller.shouldSuppressActionBarEscape()).toBe(true);
+
+    // Pressing F while in ios_guide or while guide is open is ignored
+    const fPrevent = vi.fn();
+    expect(controller.handleKeyDown({ key: "f", preventDefault: fPrevent })).toBe(
+      false,
+    );
+    expect(fPrevent).not.toHaveBeenCalled();
+
+    // Second toggle closes the guide modal cleanly
+    await controller.toggleFullscreen();
+    expect(controller.getState().fullscreenGuideOpen).toBe(false);
+    expect(controller.shouldSuppressActionBarEscape()).toBe(false);
+
+    // Pressing F in ios_guide when closed still does not fake-toggle immersive or open guide
+    expect(controller.handleKeyDown({ key: "F", preventDefault: fPrevent })).toBe(
+      false,
+    );
+    expect(fPrevent).not.toHaveBeenCalled();
+    expect(controller.getState().fullscreenGuideOpen).toBe(false);
+    expect(controller.getState().viewportImmersive).toBe(false);
+
+    // Explicit open / close / toggle helpers work cleanly
+    controller.openFullscreenGuide();
+    expect(controller.getState().fullscreenGuideOpen).toBe(true);
+    controller.closeFullscreenGuide();
+    expect(controller.getState().fullscreenGuideOpen).toBe(false);
+    controller.toggleFullscreenGuide();
+    expect(controller.getState().fullscreenGuideOpen).toBe(true);
+    controller.closeFullscreenGuide();
+
+    expect(guideHistory).toEqual([true, false, true, false, true, false]);
+    unsubscribe();
+    controller.dispose();
+
+    // Desktop host: opening guide modal blocks F shortcut and suppresses ActionBar Esc until closed
+    const macHost = createFakeHost({
+      width: 1440,
+      height: 900,
+      supportMode: "standard",
+      mediaMatches: { "(hover: hover) and (pointer: fine)": true },
+    });
+    const macCtrl = createViewportDisplayController({
+      documentTarget: macHost.documentTarget,
+      windowTarget: macHost.windowTarget,
+      matchMedia: macHost.matchMedia,
+      navigatorTarget: macHost.navigatorTarget,
+      storage: macHost.storage,
+    });
+    macCtrl.syncPhase("InMatch", true);
+    macCtrl.openFullscreenGuide();
+    const macPrevent = vi.fn();
+    expect(macCtrl.handleKeyDown({ key: "f", preventDefault: macPrevent })).toBe(
+      false,
+    );
+    expect(macPrevent).not.toHaveBeenCalled();
+    expect(macHost.requestCalls).not.toHaveBeenCalled();
+    expect(macCtrl.shouldSuppressActionBarEscape()).toBe(true);
+    macCtrl.closeFullscreenGuide();
+    expect(macCtrl.shouldSuppressActionBarEscape()).toBe(false);
+    expect(macCtrl.handleKeyDown({ key: "f", preventDefault: macPrevent })).toBe(
+      true,
+    );
+    await flushMicrotasks();
+    expect(macHost.requestCalls).toHaveBeenCalledTimes(1);
+    macCtrl.dispose();
+
+    // Standalone PWA host: F shortcut is also ignored
+    const pwaHost = createFakeHost({
+      width: 844,
+      height: 390,
+      supportMode: "unsupported",
+      mediaMatches: { "(display-mode: standalone)": true },
+      navigatorTarget: { userAgent: "iPhone", standalone: true },
+    });
+    const pwaCtrl = createViewportDisplayController({
+      documentTarget: pwaHost.documentTarget,
+      windowTarget: pwaHost.windowTarget,
+      matchMedia: pwaHost.matchMedia,
+      navigatorTarget: pwaHost.navigatorTarget,
+      storage: pwaHost.storage,
+    });
+    pwaCtrl.syncPhase("InMatch", true);
+    const pwaPrevent = vi.fn();
+    expect(pwaCtrl.handleKeyDown({ key: "f", preventDefault: pwaPrevent })).toBe(
+      false,
+    );
+    expect(pwaPrevent).not.toHaveBeenCalled();
+    pwaCtrl.dispose();
+  });
+
+  it("shows the lobby PWA hint only for non-standalone iPhone browser in Lobby, persists dismissal across reloads, and falls back to memory when storage fails", () => {
+    const sharedStorage = createMemoryStorage();
+    const iphoneNavigator: NavigatorLike = {
+      userAgent:
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1",
+      maxTouchPoints: 5,
+      standalone: false,
+    };
+
+    // 1. iPhone regular browser lifecycle across phases
+    const iphoneHost = createFakeHost({
+      width: 390,
+      height: 844,
+      supportMode: "unsupported",
+      mediaMatches: { "(pointer: coarse)": true, "(hover: none)": true },
+      navigatorTarget: iphoneNavigator,
+      storage: sharedStorage,
+    });
+    const controller = createViewportDisplayController({
+      documentTarget: iphoneHost.documentTarget,
+      windowTarget: iphoneHost.windowTarget,
+      matchMedia: iphoneHost.matchMedia,
+      navigatorTarget: iphoneHost.navigatorTarget,
+      storage: sharedStorage,
+    });
+
+    // Before phase sync -> hidden
+    expect(controller.getState().showLobbyPwaHint).toBe(false);
+
+    // Lobby (both before seating and after seating) -> visible
+    controller.syncPhase("Lobby", false);
+    expect(controller.getState().showLobbyPwaHint).toBe(true);
+    controller.syncPhase("Lobby", true);
+    expect(controller.getState().showLobbyPwaHint).toBe(true);
+
+    // InMatch (including narrow portrait RotateOverlay) -> NEVER shown
+    controller.syncPhase("InMatch", true);
+    expect(controller.getState().showRotateOverlay).toBe(true);
+    expect(controller.getState().showLobbyPwaHint).toBe(false);
+
+    // InMatch landscape -> NEVER shown
+    iphoneHost.resize(844, 325);
+    expect(controller.getState().showRotateOverlay).toBe(false);
+    expect(controller.getState().showLobbyPwaHint).toBe(false);
+
+    // Finished summary -> NEVER shown
+    controller.syncPhase("Finished", true);
+    expect(controller.getState().showLobbyPwaHint).toBe(false);
+
+    // Back to Lobby -> visible again until dismissed
+    controller.syncPhase("Lobby", true);
+    expect(controller.getState().showLobbyPwaHint).toBe(true);
+
+    // Dismissing persists to storage and immediately hides the banner
+    controller.dismissLobbyPwaHint();
+    expect(controller.getState().pwaHintDismissed).toBe(true);
+    expect(controller.getState().showLobbyPwaHint).toBe(false);
+    expect(sharedStorage.getItem(LOBBY_PWA_HINT_DISMISSED_KEY)).toBe("1");
+    controller.dispose();
+
+    // Recreating controller with the same storage remembers dismissal
+    const reloadedCtrl = createViewportDisplayController({
+      documentTarget: iphoneHost.documentTarget,
+      windowTarget: iphoneHost.windowTarget,
+      matchMedia: iphoneHost.matchMedia,
+      navigatorTarget: iphoneHost.navigatorTarget,
+      storage: sharedStorage,
+    });
+    reloadedCtrl.syncPhase("Lobby", false);
+    expect(reloadedCtrl.getState().pwaHintDismissed).toBe(true);
+    expect(reloadedCtrl.getState().showLobbyPwaHint).toBe(false);
+    reloadedCtrl.dispose();
+
+    // 2. Throwing storage gracefully degrades to in-memory dismissal without throwing
+    const throwingStorage: StorageLike = {
+      getItem: () => {
+        throw new Error("SecurityError: storage blocked");
+      },
+      setItem: () => {
+        throw new Error("QuotaExceededError: storage blocked");
+      },
+      removeItem: () => {
+        throw new Error("SecurityError: storage blocked");
+      },
+    };
+    const throwingCtrl = createViewportDisplayController({
+      documentTarget: iphoneHost.documentTarget,
+      windowTarget: iphoneHost.windowTarget,
+      matchMedia: iphoneHost.matchMedia,
+      navigatorTarget: iphoneHost.navigatorTarget,
+      storage: throwingStorage,
+    });
+    throwingCtrl.syncPhase("Lobby", false);
+    expect(throwingCtrl.getState().showLobbyPwaHint).toBe(true);
+    expect(() => throwingCtrl.dismissLobbyPwaHint()).not.toThrow();
+    expect(throwingCtrl.getState().pwaHintDismissed).toBe(true);
+    expect(throwingCtrl.getState().showLobbyPwaHint).toBe(false);
+    throwingCtrl.dispose();
+
+    // 3. Never shown in Lobby for iPhone PWA standalone, Mac desktop, or Android Chrome
+    const silentHosts = [
+      createFakeHost({
+        width: 390,
+        height: 844,
+        supportMode: "unsupported",
+        mediaMatches: {
+          "(pointer: coarse)": true,
+          "(display-mode: standalone)": true,
+        },
+        navigatorTarget: { ...iphoneNavigator, standalone: true },
+      }),
+      createFakeHost({
+        width: 1440,
+        height: 900,
+        supportMode: "standard",
+        mediaMatches: { "(hover: hover) and (pointer: fine)": true },
+        navigatorTarget: { userAgent: "Macintosh", maxTouchPoints: 0 },
+      }),
+      createFakeHost({
+        width: 915,
+        height: 412,
+        supportMode: "standard",
+        mediaMatches: { "(pointer: coarse)": true },
+        navigatorTarget: { userAgent: "Android Mobile", maxTouchPoints: 5 },
+      }),
+    ];
+    for (const host of silentHosts) {
+      const ctrl = createViewportDisplayController({
+        documentTarget: host.documentTarget,
+        windowTarget: host.windowTarget,
+        matchMedia: host.matchMedia,
+        navigatorTarget: host.navigatorTarget,
+        storage: host.storage,
+      });
+      ctrl.syncPhase("Lobby", false);
+      expect(ctrl.getState().showLobbyPwaHint).toBe(false);
+      ctrl.dispose();
+    }
   });
 });
