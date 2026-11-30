@@ -1,6 +1,7 @@
 //! Cohesive autonomous banter director (`牌桌台词`) covering natural wake-up boundaries,
 //! table-wide single-in-flight serial scheduling, serial capped AI follow-up chains, and tiered staleness guards.
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::time::Duration;
 
@@ -11,7 +12,8 @@ use mahjong_core::{
 };
 
 use crate::banter_context::{
-    current_local_time_zh, seat_direction_and_name, MatchBanterContext, SixBlockInput,
+    current_local_time_zh, seat_direction_and_name, CrossMatchBanterLine, MatchBanterContext,
+    SixBlockInput,
 };
 use crate::llm::BanterGenerationRequest;
 use crate::persona::{PersonaId, PersonaMood};
@@ -37,6 +39,71 @@ pub const QUICK_EMOTE_COOLDOWN: Duration = Duration::from_secs(4);
 
 /// Waiting threshold before a single playful AI slow-think nudge fires (`15–20s` per Spec #63).
 pub const SLOW_THINK_NUDGE_DELAY: Duration = Duration::from_secs(16);
+
+/// Maximum normalized effective character length treated as a short catchphrase / interjection
+/// that always bypasses deduplication (`<= 4` chars, `ADR-0019`).
+pub const DEDUP_SHORT_CATCHPHRASE_MAX_CHARS: usize = 4;
+
+/// Number of most recent public spoken `TableBanter` lines from the current match checked by
+/// the commit-time deduplication guard (`ADR-0019`).
+pub const DEDUP_CURRENT_MATCH_WINDOW: usize = 12;
+
+/// Character-bigram Dice similarity threshold (`>= 0.55`) above which a `>= 5`-char banter
+/// line is treated as a near-duplicate and silently downgraded (`ADR-0019`).
+pub const DEDUP_BIGRAM_SIMILARITY_THRESHOLD: f64 = 0.55;
+
+/// Normalizes banter text for deduplication by stripping whitespace, punctuation, and symbols,
+/// keeping only lowercase alphanumeric / CJK ideograph characters.
+fn normalize_banter_chars(raw: &str) -> Vec<char> {
+    raw.chars()
+        .filter(|ch| ch.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Computes the character-bigram Dice coefficient (`2 * |A ∩ B| / (|A| + |B|)`) between two
+/// normalized character sequences.
+fn bigram_dice_similarity(a: &[char], b: &[char]) -> f64 {
+    if a.len() < 2 || b.len() < 2 {
+        return 0.0;
+    }
+    let set_a: HashSet<(char, char)> = a.windows(2).map(|w| (w[0], w[1])).collect();
+    let set_b: HashSet<(char, char)> = b.windows(2).map(|w| (w[0], w[1])).collect();
+    let denom = set_a.len() + set_b.len();
+    if denom == 0 {
+        return 0.0;
+    }
+    let intersection = set_a.intersection(&set_b).count();
+    (2 * intersection) as f64 / denom as f64
+}
+
+/// Synchronous pre-commit tiered deduplication guard (`ADR-0019`):
+/// - Normalized effective length `<= DEDUP_SHORT_CATCHPHRASE_MAX_CHARS` (4) is ALWAYS allowed.
+/// - Normalized effective length `>= 5` is flagged as duplicate if any `>= 5`-char prior line
+///   in `comparison_window` is an exact normalized match or has character-bigram Dice similarity
+///   `>= DEDUP_BIGRAM_SIMILARITY_THRESHOLD` (`0.55`).
+pub(crate) fn is_banter_duplicate<'a>(
+    candidate: &str,
+    comparison_window: impl IntoIterator<Item = &'a str>,
+) -> bool {
+    let cand_chars = normalize_banter_chars(candidate);
+    if cand_chars.len() <= DEDUP_SHORT_CATCHPHRASE_MAX_CHARS {
+        return false;
+    }
+    for prior in comparison_window {
+        let prior_chars = normalize_banter_chars(prior);
+        if prior_chars.len() <= DEDUP_SHORT_CATCHPHRASE_MAX_CHARS {
+            continue;
+        }
+        if cand_chars == prior_chars {
+            return true;
+        }
+        if bigram_dice_similarity(&cand_chars, &prior_chars) >= DEDUP_BIGRAM_SIMILARITY_THRESHOLD {
+            return true;
+        }
+    }
+    false
+}
 
 /// Priority and preemption category of a table-wide in-flight banter job.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,6 +231,9 @@ pub(crate) struct BanterSessionState {
     active_slow_think_nudge: Option<SlowThinkTicket>,
     last_nudged_turn: Option<NudgeTurnKey>,
     next_nudge_generation: u64,
+    /// In-memory-only public banter tail carried from the previous match (`ADR-0019`, 6–8 lines).
+    /// Intentionally preserved across `reset_for_match_transition()` and never persisted to disk.
+    previous_match_banter_tail: Vec<CrossMatchBanterLine>,
 }
 
 impl BanterSessionState {
@@ -183,6 +253,7 @@ impl BanterSessionState {
             active_slow_think_nudge: None,
             last_nudged_turn: None,
             next_nudge_generation: 1,
+            previous_match_banter_tail: Vec::new(),
         }
     }
 
@@ -191,6 +262,19 @@ impl BanterSessionState {
         self.quick_emote_last_sent = [None; 4];
         self.active_slow_think_nudge = None;
         self.last_nudged_turn = None;
+    }
+
+    /// Saves the outgoing match's public spoken banter tail in memory for the next match.
+    /// Empty tails do not overwrite a previously captured tail (e.g. aborted 0-banter match).
+    pub(crate) fn capture_previous_match_tail(&mut self, tail: Vec<CrossMatchBanterLine>) {
+        if !tail.is_empty() {
+            self.previous_match_banter_tail = tail;
+        }
+    }
+
+    /// Returns the in-memory previous-match public banter tail (empty on fresh server boot).
+    pub(crate) fn previous_match_tail(&self) -> &[CrossMatchBanterLine] {
+        &self.previous_match_banter_tail
     }
 
     pub(crate) fn is_in_flight(&self) -> bool {
@@ -584,6 +668,7 @@ pub(crate) struct BanterPlanContext<'a> {
     pub seat_generation: &'a [u64; 4],
     pub persona_memory: &'a PersonaMemoryStore,
     pub banter_context: &'a MatchBanterContext,
+    pub previous_match_tail: &'a [CrossMatchBanterLine],
 }
 
 /// Formats a `Tile` into its canonical Chinese tile name.
@@ -1176,6 +1261,7 @@ fn build_banter_job(ctx: &BanterPlanContext<'_>, spec: BanterJobSpec) -> Pending
             hands_revealed: spec.hands_revealed,
             persona_memory: ctx.persona_memory,
             local_time_zh: &local_time,
+            previous_match_tail: ctx.previous_match_tail,
         },
     );
     let history =
@@ -1824,6 +1910,7 @@ mod tests {
                 hands_revealed: false,
                 persona_memory: &memory,
                 local_time_zh: "周六深夜（周末）",
+                previous_match_tail: &[],
             },
         );
         assert!(checkin_prompt.contains("自家出牌巡检"));
@@ -1874,6 +1961,7 @@ mod tests {
                 hands_revealed: false,
                 persona_memory: &memory,
                 local_time_zh: "周六深夜（周末）",
+                previous_match_tail: &[],
             },
         );
         assert!(meld_prompt.contains("暗杠一手（牌面保密未知）"));
@@ -1914,6 +2002,7 @@ mod tests {
                 hands_revealed: false,
                 persona_memory: &memory,
                 local_time_zh: "周六深夜（周末）",
+                previous_match_tail: &[],
             },
         );
         assert!(reply_prompt.contains("这碰下来稳赢了！"));
@@ -2095,5 +2184,51 @@ mod tests {
         assert!(state.is_in_flight());
         assert!(state.release_active_slot(id2));
         assert!(!state.is_in_flight());
+    }
+
+    #[test]
+    fn tiered_dedup_guard_allows_short_catchphrases_catches_near_dupes_and_preserves_distinct_lines(
+    ) {
+        use super::is_banter_duplicate;
+
+        // Short catchphrases (<= 4 effective chars after stripping punctuation/spaces) always pass.
+        for short in [
+            "稳咯！",
+            "哇！",
+            "啧",
+            "没毛病",
+            "挺好的！",
+            "切，行吧！",
+            "哈哈哈哈！",
+        ] {
+            assert!(
+                !is_banter_duplicate(short, [short]),
+                "short catchphrase '{short}' must never be blocked"
+            );
+        }
+
+        // Exact normalized repeat (>= 5 chars) across punctuation variants is caught.
+        assert!(is_banter_duplicate(
+            "这风刮得把人冻坏了。",
+            ["这风刮得把人冻坏了！"],
+        ));
+
+        // Near-duplicate pair from Spec #138 / #143 AC #3 (Dice = 10/16 = 0.625 >= 0.55).
+        assert!(is_banter_duplicate(
+            "这北风刮得人冻坏了！",
+            ["这风刮得把人冻坏了！"],
+        ));
+
+        // Short catchphrases in the prior window must never falsely block a longer sentence.
+        assert!(!is_banter_duplicate(
+            "没毛病，我顺手把七条给碰下来",
+            ["没毛病！", "稳咯！"],
+        ));
+
+        // Distinct normal long sentences (even sharing common mahjong phrases) pass cleanly.
+        assert!(!is_banter_duplicate(
+            "这手牌全拆散了，今天运气真背",
+            ["这手牌看着挺顺的，稳稳当当摸下去", "这手牌真好"],
+        ));
     }
 }

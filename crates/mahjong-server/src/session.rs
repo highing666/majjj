@@ -22,17 +22,20 @@ use crate::ai_pool::{
     PendingAiJob, ScheduledWork,
 };
 use crate::banter::{
-    extract_banter_trigger_from_events, plan_ai_discard_checkin, plan_delayed_followup_job,
-    plan_hand_settled_banter, plan_human_meld_banter, plan_quick_emote_reply,
-    plan_slow_think_nudge, schedule_chain_followup, BanterChainContext, BanterEventTrigger,
-    BanterGuard, BanterPlanContext, BanterSessionState, DelayedBanterFollowup, DispatchedBanterJob,
-    NudgeTurnKey, PendingHighPriorityBanter, SlowThinkTicket, BANTER_CHAIN_REPLY_DELAY,
-    STRONG_RECENCY_MAX_SEQ_DRIFT,
+    extract_banter_trigger_from_events, is_banter_duplicate, plan_ai_discard_checkin,
+    plan_delayed_followup_job, plan_hand_settled_banter, plan_human_meld_banter,
+    plan_quick_emote_reply, plan_slow_think_nudge, schedule_chain_followup, BanterChainContext,
+    BanterEventTrigger, BanterGuard, BanterPlanContext, BanterSessionState, DelayedBanterFollowup,
+    DispatchedBanterJob, NudgeTurnKey, PendingHighPriorityBanter, SlowThinkTicket,
+    BANTER_CHAIN_REPLY_DELAY, DEDUP_CURRENT_MATCH_WINDOW, STRONG_RECENCY_MAX_SEQ_DRIFT,
 };
 use crate::banter_audio::{
     BanterAudioCache, BanterAudioSource, DispatchedTtsJob, PendingTtsJob, TtsGuard, TtsSessionState,
 };
-use crate::banter_context::{format_view_anchor, seat_display_name, MatchBanterContext};
+use crate::banter_context::{
+    format_view_anchor, seat_display_name, CrossMatchBanterLine, MatchBanterContext,
+    CROSS_MATCH_TAIL_CAPACITY,
+};
 use crate::history_dto::{
     ClearHistoryResponse, HandRecord, HandSeatRecord, HistoryExportResponse, MatchRecord,
     MatchSeatRecord, PreferencesData, StatsResponse, HISTORY_SCHEMA_VERSION,
@@ -619,6 +622,7 @@ impl TableSession {
         seats: &'a [SeatInfo; 4],
         seat_generation: &'a [u64; 4],
         persona_memory: &'a PersonaMemoryStore,
+        previous_match_tail: &'a [CrossMatchBanterLine],
     ) -> BanterPlanContext<'a> {
         BanterPlanContext {
             match_id: active.match_id,
@@ -628,6 +632,18 @@ impl TableSession {
             seat_generation,
             persona_memory,
             banter_context: &active.banter_context,
+            previous_match_tail,
+        }
+    }
+
+    /// Captures the outgoing match's public spoken banter tail into process memory before
+    /// `self.active_match` is replaced or cleared. Never writes to disk.
+    fn capture_outgoing_match_banter_tail(&mut self) {
+        if let Some(active) = self.active_match.as_ref() {
+            let tail = active
+                .banter_context
+                .extract_cross_match_tail(CROSS_MATCH_TAIL_CAPACITY);
+            self.banter.capture_previous_match_tail(tail);
         }
     }
 
@@ -677,6 +693,7 @@ impl TableSession {
                         &seat_infos,
                         &seat_generation,
                         &self.persona_memory,
+                        self.banter.previous_match_tail(),
                     );
                     if let Some(job) = plan_hand_settled_banter(&ctx, event_seq, *settlement) {
                         let _ = self.banter.enqueue_banter_job(job);
@@ -705,6 +722,7 @@ impl TableSession {
                         &seat_infos,
                         &seat_generation,
                         &self.persona_memory,
+                        self.banter.previous_match_tail(),
                     );
                     if let Some(job) =
                         plan_human_meld_banter(&ctx, event_seq, actor, meld, wall_remaining)
@@ -739,6 +757,7 @@ impl TableSession {
                     &seat_infos,
                     &seat_generation,
                     &self.persona_memory,
+                    self.banter.previous_match_tail(),
                 );
                 let job = plan_ai_discard_checkin(
                     &ctx,
@@ -1209,6 +1228,7 @@ impl TableSession {
                     &seat_infos,
                     &self.seat_generation,
                     &self.persona_memory,
+                    self.banter.previous_match_tail(),
                 );
                 if let Some(job) = plan_quick_emote_reply(&ctx, event_seq, seat, emote) {
                     let _ = self.banter.enqueue_banter_job(job);
@@ -1347,6 +1367,7 @@ impl TableSession {
         self.set_phase(TablePhase::InMatch);
         self.pending_destructive_op = None;
         self.in_flight_ai.clear();
+        self.capture_outgoing_match_banter_tail();
         self.banter.reset_for_match_transition();
         self.tts.bump_all_seat_banter_generations();
         self.cancel_all_in_flight_tts();
@@ -2086,6 +2107,7 @@ impl TableSession {
             &seat_infos,
             &self.seat_generation,
             &self.persona_memory,
+            self.banter.previous_match_tail(),
         );
         let job = plan_slow_think_nudge(&ctx, ticket.target_seat, random_pick)?;
         let dispatched = self.banter.dispatch_banter_job(job)?;
@@ -2216,6 +2238,7 @@ impl TableSession {
                     &seat_infos,
                     &self.seat_generation,
                     &self.persona_memory,
+                    self.banter.previous_match_tail(),
                 );
                 plan_hand_settled_banter(&ctx, event_seq, *settlement)?
             }
@@ -2239,6 +2262,7 @@ impl TableSession {
                     &seat_infos,
                     &self.seat_generation,
                     &self.persona_memory,
+                    self.banter.previous_match_tail(),
                 );
                 plan_human_meld_banter(&ctx, event_seq, actor, meld, wall_remaining)?
             }
@@ -2261,6 +2285,7 @@ impl TableSession {
                     &seat_infos,
                     &self.seat_generation,
                     &self.persona_memory,
+                    self.banter.previous_match_tail(),
                 );
                 plan_quick_emote_reply(&ctx, event_seq, sender, emote)?
             }
@@ -2299,6 +2324,7 @@ impl TableSession {
                     &seat_infos,
                     &self.seat_generation,
                     &self.persona_memory,
+                    self.banter.previous_match_tail(),
                 );
                 plan_slow_think_nudge(&ctx, target_seat, random_pick)?
             }
@@ -2371,9 +2397,30 @@ impl TableSession {
             &seat_infos,
             &self.seat_generation,
             &self.persona_memory,
+            self.banter.previous_match_tail(),
         );
         let job = plan_delayed_followup_job(&ctx, &followup)?;
         self.banter.dispatch_banter_job(job)
+    }
+
+    /// Checks whether a `speak: true` candidate line trips the synchronous tiered dedup guard
+    /// against the current match's recent public banters and the in-memory previous-match tail.
+    fn is_banter_dedup_duplicate(&self, candidate_text: &str) -> bool {
+        let current_recent: Vec<&str> = self
+            .active_match
+            .as_ref()
+            .map(|active| {
+                active
+                    .banter_context
+                    .recent_banter_texts(DEDUP_CURRENT_MATCH_WINDOW)
+            })
+            .unwrap_or_default();
+        let prev_tail = self
+            .banter
+            .previous_match_tail()
+            .iter()
+            .map(|line| line.text.as_str());
+        is_banter_duplicate(candidate_text, current_recent.into_iter().chain(prev_tail))
     }
 
     pub(crate) fn commit_banter_result(
@@ -2440,6 +2487,24 @@ impl TableSession {
                         "silent_noop"
                     };
                     emit_banter_commit_debug_log(guard.seat, guard.persona_id, &output, outcome);
+                } else if self.is_banter_dedup_duplicate(&output.text) {
+                    // Silent downgrade: preserve mood change if any, skip TableBanter / transcript /
+                    // TTS / follow-up chain / LLM retry, and let pending high-priority work drain below.
+                    let seat_info = &mut self.seats[guard.seat.index()].info;
+                    if seat_info.mood != Some(output.mood) {
+                        seat_info.mood = Some(output.mood);
+                        self.broadcast_all(ServerMessage::PersonaMoodUpdated {
+                            seat: guard.seat,
+                            persona_id: guard.persona_id,
+                            mood: output.mood,
+                        });
+                    }
+                    emit_banter_commit_debug_log(
+                        guard.seat,
+                        guard.persona_id,
+                        &output,
+                        "dedup_downgraded",
+                    );
                 } else {
                     emit_banter_commit_debug_log(guard.seat, guard.persona_id, &output, "spoken");
 
@@ -2645,6 +2710,7 @@ impl TableSession {
                 }
             }
         }
+        self.capture_outgoing_match_banter_tail();
         let _ = self.bump_release_generation();
         self.bump_all_seat_generations();
         self.set_phase(TablePhase::Lobby);

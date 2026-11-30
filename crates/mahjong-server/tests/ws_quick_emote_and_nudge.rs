@@ -27,14 +27,31 @@ fn emote_nudge_responder(request: &BanterGenerationRequest) -> Result<BanterOutp
     }
     let (mood, text) = if user_prompt.contains("快捷互动回应") {
         let header = user_prompt.lines().next().unwrap_or(user_prompt);
-        let matched_label = QuickEmote::ALL
-            .iter()
-            .find(|e| header.contains(e.label()))
-            .map_or("快捷互动", |e| e.label());
-        (
-            PersonaMood::Smug,
-            format!("还「{matched_label}」呢？有本事下巡别点炮！"),
-        )
+        let matched = QuickEmote::ALL.iter().find(|e| header.contains(e.label()));
+        let reply = match matched {
+            Some(QuickEmote::HurryUp) => {
+                format!("喊「{}」也没用，容我想清楚！", QuickEmote::HurryUp.label())
+            }
+            Some(QuickEmote::GoingBig) => {
+                format!("「{}」？先把听口亮出来瞧瞧！", QuickEmote::GoingBig.label())
+            }
+            Some(QuickEmote::SpareMe) => format!(
+                "装可怜喊「{}」，手底肯定藏大牌！",
+                QuickEmote::SpareMe.label()
+            ),
+            Some(QuickEmote::IsThatIt) => {
+                format!("少来「{}」，待会儿教你做人！", QuickEmote::IsThatIt.label())
+            }
+            Some(QuickEmote::NicePlay) => {
+                format!("谢夸「{}」，这波纯属基本功！", QuickEmote::NicePlay.label())
+            }
+            Some(QuickEmote::DealerRigged) => format!(
+                "别冤枉「{}」，纯粹是你脸黑！",
+                QuickEmote::DealerRigged.label()
+            ),
+            None => "这波互动有点意思，接着打！".to_string(),
+        };
+        (PersonaMood::Smug, reply)
     } else {
         return Ok(BanterOutput::silent(PersonaMood::Deadpan));
     };

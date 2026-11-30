@@ -17,7 +17,7 @@ use mahjong_core::{
 
 use crate::banter::{
     format_hand_facts_zh, format_meld_view_zh, format_mood_zh, format_own_hand, format_tile_zh,
-    format_win_kind_zh,
+    format_win_kind_zh, DEDUP_CURRENT_MATCH_WINDOW,
 };
 use crate::llm::{BanterHistoryMessage, BanterMessageRole, BanterOutput};
 use crate::persona::{PersonaId, PersonaMood};
@@ -27,6 +27,9 @@ use crate::session::ActiveMatch;
 
 /// Rolling capacity for the cross-hand match transcript (`牌桌对话流`, `ADR-0019` target `20–24`).
 pub const TABLE_TRANSCRIPT_CAPACITY: usize = 24;
+
+/// Maximum number of public spoken banter lines carried in memory across match boundaries (`ADR-0019`, 6–8 window).
+pub const CROSS_MATCH_TAIL_CAPACITY: usize = 8;
 
 /// Minimal bridge `user` turn inserted between consecutive own `assistant` turns (or before an
 /// opening `assistant` turn) so projected multi-turn history strictly alternates.
@@ -692,10 +695,20 @@ pub struct TranscriptEntry {
     pub global_discards: u32,
 }
 
+/// One in-memory-only public banter line retained across match transitions (`ADR-0019`).
+///
+/// Never persisted to disk and never injected into multi-turn `assistant` history turns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CrossMatchBanterLine {
+    pub speaker_name: String,
+    pub text: String,
+}
+
 /// Block 4 state: match-scoped cross-hand rolling window of public `TableBanter` & `QuickEmote`.
 #[derive(Debug, Clone, Default)]
 pub struct TableTranscript {
     entries: VecDeque<TranscriptEntry>,
+    spoken_banter_count: usize,
     global_discards: u32,
     seat_turns: [u32; 4],
     last_spoken_seat_turn: [Option<u32>; 4],
@@ -729,6 +742,7 @@ impl TableTranscript {
             anchor,
             global_discards: self.global_discards,
         });
+        self.spoken_banter_count = self.spoken_banter_count.saturating_add(1);
         self.last_spoken_seat_turn[seat.index()] = Some(self.seat_turns[seat.index()]);
     }
 
@@ -837,10 +851,57 @@ impl TableTranscript {
         turns
     }
 
-    /// Formats slimmed Block 4 (`跨小局牌桌对话流`): retains speaking-interval hint and concise
-    /// multi-turn pointer without duplicating the rolling transcript already sent in `messages`.
+    /// Extracts the most recent `limit` public spoken `TableBanter` entries in chronological order
+    /// (excluding `QuickEmote`) for in-memory cross-match anti-repetition carry-over.
     #[must_use]
-    pub fn format_block(&self, speaker: Seat) -> String {
+    pub fn extract_cross_match_tail(&self, limit: usize) -> Vec<CrossMatchBanterLine> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        let mut tail: Vec<CrossMatchBanterLine> = self
+            .entries
+            .iter()
+            .rev()
+            .filter_map(|entry| match &entry.kind {
+                TranscriptEntryKind::Banter { text, .. } => Some(CrossMatchBanterLine {
+                    speaker_name: entry.speaker_name.clone(),
+                    text: text.clone(),
+                }),
+                TranscriptEntryKind::QuickEmote { .. } => None,
+            })
+            .take(limit)
+            .collect();
+        tail.reverse();
+        tail
+    }
+
+    /// Returns up to `limit` most recent public spoken `TableBanter` texts (excluding `QuickEmote`)
+    /// for synchronous pre-commit deduplication (`ADR-0019`).
+    #[must_use]
+    pub fn recent_banter_texts(&self, limit: usize) -> Vec<&str> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        self.entries
+            .iter()
+            .rev()
+            .filter_map(|entry| match &entry.kind {
+                TranscriptEntryKind::Banter { text, .. } => Some(text.as_str()),
+                TranscriptEntryKind::QuickEmote { .. } => None,
+            })
+            .take(limit)
+            .collect()
+    }
+
+    /// Formats slimmed Block 4 (`跨小局牌桌对话流`): retains speaking-interval hint, concise
+    /// multi-turn pointer without duplicating the rolling transcript already sent in `messages`,
+    /// and (early in a new match) a lightweight previous-match topic cue.
+    #[must_use]
+    pub fn format_block(
+        &self,
+        speaker: Seat,
+        previous_match_tail: &[CrossMatchBanterLine],
+    ) -> String {
         let mut out = String::from("【4. 跨小局牌桌对话流（近期公开台词与快捷互动）】");
         match self.turns_since_last_spoke(speaker) {
             None => out.push_str("\n发言间隔提示：你本场对局还没开过口。"),
@@ -860,6 +921,14 @@ impl TableTranscript {
             out.push_str(
                 "\n近期对话：本场近期公开对话已按多轮历史附于上方，请勿复读同桌或自家刚提过的梗。",
             );
+        }
+
+        if !previous_match_tail.is_empty() && self.spoken_banter_count < DEDUP_CURRENT_MATCH_WINDOW
+        {
+            out.push_str("\n上一场对局刚聊过的话题（新对局请换新梗，别重复）：");
+            for line in previous_match_tail {
+                let _ = write!(out, "\n- {}：「{}」", line.speaker_name, line.text);
+            }
         }
 
         out
@@ -885,6 +954,7 @@ pub(crate) struct SixBlockInput<'a> {
     pub hands_revealed: bool,
     pub persona_memory: &'a PersonaMemoryStore,
     pub local_time_zh: &'a str,
+    pub previous_match_tail: &'a [CrossMatchBanterLine],
 }
 
 impl MatchBanterContext {
@@ -974,6 +1044,19 @@ impl MatchBanterContext {
             .project_multiturn_history(seats, speaker, speaker_persona_id)
     }
 
+    /// Extracts the most recent `limit` public spoken `TableBanter` entries for in-memory
+    /// cross-match anti-repetition carry-over.
+    #[must_use]
+    pub fn extract_cross_match_tail(&self, limit: usize) -> Vec<CrossMatchBanterLine> {
+        self.transcript.extract_cross_match_tail(limit)
+    }
+
+    /// Returns up to `limit` most recent public spoken `TableBanter` texts for commit-time dedup.
+    #[must_use]
+    pub fn recent_banter_texts(&self, limit: usize) -> Vec<&str> {
+        self.transcript.recent_banter_texts(limit)
+    }
+
     /// Records a `QuickEmoteBroadcast` into the rolling match transcript.
     pub fn record_quick_emote(
         &mut self,
@@ -1042,7 +1125,9 @@ impl MatchBanterContext {
             current_mood,
             input.hands_revealed,
         );
-        let block4 = self.transcript.format_block(input.speaker);
+        let block4 = self
+            .transcript
+            .format_block(input.speaker, input.previous_match_tail);
 
         let seated_humans: Vec<String> = input
             .seats
@@ -1348,7 +1433,7 @@ mod tests {
         assert_eq!(TABLE_TRANSCRIPT_CAPACITY, 24);
 
         // Initially South has never spoken.
-        let before = transcript.format_block(Seat::South);
+        let before = transcript.format_block(Seat::South, &[]);
         assert!(before.contains("本场对局还没开过口"));
         assert!(before.contains("本场暂无人发言或发送快捷互动"));
         assert!(transcript
@@ -1483,7 +1568,7 @@ mod tests {
         assert!(joined.contains("快捷第22句"), "newest entry should remain");
 
         // Block 4 is slimmed: keeps turn-interval hint and concise multi-turn pointer, does NOT dump transcript lines!
-        let formatted = transcript.format_block(Seat::South);
+        let formatted = transcript.format_block(Seat::South, &[]);
         assert!(formatted.contains("【4. 跨小局牌桌对话流"), "{formatted}");
         assert!(formatted.contains("你距离上次开口已过 3 轮"), "{formatted}");
         assert!(!formatted.contains("3 巡"), "{formatted}");
@@ -1529,6 +1614,7 @@ mod tests {
             hands_revealed: false,
             persona_memory: &memory,
             local_time_zh: "周六深夜（周末）",
+            previous_match_tail: &[],
         });
 
         for heading in [

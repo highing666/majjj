@@ -409,7 +409,7 @@ impl LlmClient for FastStubLlmClient {
             Ok(BanterOutput {
                 speak: true,
                 mood: PersonaMood::Smug,
-                text: "这招够狠，你们接着看！".to_string(),
+                text: "稳咯！".to_string(),
             })
         })
     }

@@ -13,14 +13,18 @@ use mahjong_core::{
     PresetWallProvider, Seat,
 };
 use mahjong_server::banter::{
-    ASYNC_BANTER_TIMEOUT, BANTER_CHAIN_REPLY_DELAY, SLOW_THINK_NUDGE_DELAY,
+    ASYNC_BANTER_TIMEOUT, BANTER_CHAIN_REPLY_DELAY, QUICK_EMOTE_COOLDOWN, SLOW_THINK_NUDGE_DELAY,
     STRONG_RECENCY_MAX_SEQ_DRIFT,
 };
 use mahjong_server::llm::{BanterOutput, LlmError};
 use mahjong_server::pacing::PacingMode;
 use mahjong_server::persona::{PersonaId, PersonaMood};
-use mahjong_server::protocol::{ClientMessage, QuickEmote, ServerMessage, TablePace};
+use mahjong_server::protocol::{ClientMessage, QuickEmote, ServerMessage, TablePace, TablePhase};
 use mahjong_server::session::{BoxedWallProvider, TableOptions, TableRuntime, WallProviderFactory};
+use mahjong_server::tts::{
+    PcmAudioFormat, TtsAudioOutput, TtsAudioStream, TtsClient, TtsError, TtsFuture,
+    TtsHealthStatus, TtsSynthesisRequest, DEFAULT_TTS_SAMPLE_RATE,
+};
 use tokio::sync::Notify;
 
 const DEFAULT_MIDHAND_PERSONAS: [PersonaId; 3] = [
@@ -2251,4 +2255,554 @@ async fn timeout_transport_error_and_stale_drop_release_single_slot_and_drain_pe
             "fresh QuickEmote #2 must deliver after stale job releases slot: {msgs:?}"
         );
     }
+}
+
+#[derive(Debug, Default)]
+struct RecordingTtsClient {
+    captured: std::sync::Mutex<Vec<TtsSynthesisRequest>>,
+}
+
+impl RecordingTtsClient {
+    fn captured(&self) -> Vec<TtsSynthesisRequest> {
+        self.captured.lock().expect("tts lock").clone()
+    }
+}
+
+impl TtsClient for RecordingTtsClient {
+    fn endpoint(&self) -> &str {
+        "http://recording-tts.local:8081"
+    }
+
+    fn health_check(&self) -> TtsFuture<'_, Result<TtsHealthStatus, TtsError>> {
+        Box::pin(async {
+            Ok(TtsHealthStatus {
+                endpoint: "http://recording-tts.local:8081".to_string(),
+                backend: Some("mock".to_string()),
+                model: Some("mock-tts".to_string()),
+            })
+        })
+    }
+
+    fn synthesize(
+        &self,
+        request: TtsSynthesisRequest,
+    ) -> TtsFuture<'_, Result<TtsAudioOutput, TtsError>> {
+        self.captured.lock().expect("tts lock").push(request);
+        Box::pin(async {
+            Ok(TtsAudioOutput {
+                wav_bytes: Vec::new(),
+                duration_ms: 100,
+            })
+        })
+    }
+
+    fn synthesize_stream(
+        &self,
+        request: TtsSynthesisRequest,
+    ) -> TtsFuture<'_, Result<TtsAudioStream, TtsError>> {
+        self.captured.lock().expect("tts lock").push(request);
+        Box::pin(async {
+            let chunk: Result<hyper::body::Bytes, TtsError> =
+                Ok(hyper::body::Bytes::from_static(&[0u8; 64]));
+            let stream = futures_util::stream::iter(vec![chunk]);
+            Ok(TtsAudioStream {
+                format: PcmAudioFormat::mono(DEFAULT_TTS_SAMPLE_RATE),
+                chunks: Box::pin(stream),
+            })
+        })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn dedup_allows_repeated_short_catchphrases_within_four_effective_chars() {
+    let wall = no_reaction_wall();
+    let factory: WallProviderFactory = Arc::new(move || {
+        BoxedWallProvider(Box::new(PresetWallProvider::single(
+            Seat::East,
+            wall.clone(),
+        )))
+    });
+
+    // Each short catchphrase has <= 4 effective chars after stripping punctuation & spaces,
+    // repeated consecutively — ALL must broadcast as TableBanter without dedup interception.
+    let catchphrases = [
+        "稳咯！",
+        "稳咯！",
+        "哇！",
+        "哇！",
+        "啧",
+        "啧",
+        "没毛病",
+        "没毛病！",
+        "挺好的",
+        "挺好的！",
+    ];
+    let mut replies = Vec::new();
+    for phrase in catchphrases {
+        replies.push(PlannedReply::Immediate(Ok(BanterOutput::spoken(
+            PersonaMood::Smug,
+            phrase,
+        ))));
+        // Silence the 1s follow-up so each QuickEmote maps 1:1 to one catchphrase.
+        replies.push(PlannedReply::Immediate(Ok(BanterOutput::silent(
+            PersonaMood::Deadpan,
+        ))));
+    }
+
+    let llm = ScriptedLlmClient::from_replies(replies);
+    let rt = TableRuntime::with_options(
+        8789,
+        None,
+        TableOptions::with_wall_factory(14301, factory)
+            .with_pacing(PacingMode::Immediate)
+            .with_llm_client(llm.clone()),
+    );
+    let mut east = VirtualClient::connect(&rt, "e1", "小王").await;
+    let _ = start_solo_east_table(
+        &rt,
+        &mut east,
+        MatchMode::FreeTable,
+        DEFAULT_MIDHAND_PERSONAS,
+        false,
+    )
+    .await;
+
+    let mut delivered_texts = Vec::new();
+    for (idx, expected) in catchphrases.iter().enumerate() {
+        if idx > 0 {
+            tokio::time::advance(QUICK_EMOTE_COOLDOWN + Duration::from_secs(1)).await;
+            yield_tasks().await;
+            let _ = east.drain_all();
+        }
+        east.send(
+            &rt,
+            &ClientMessage::SendQuickEmote {
+                emote: QuickEmote::GoingBig,
+            },
+        )
+        .await;
+        yield_tasks().await;
+        for msg in east.drain_all() {
+            if let ServerMessage::TableBanter { text, .. } = msg {
+                delivered_texts.push(text);
+            }
+        }
+        // Let silent follow-up clear before next emote.
+        tokio::time::advance(BANTER_CHAIN_REPLY_DELAY + Duration::from_millis(100)).await;
+        yield_tasks().await;
+        let _ = east.drain_all();
+        assert_eq!(
+            delivered_texts.last().map(String::as_str),
+            Some(*expected),
+            "short catchphrase #{idx} ('{expected}') must never be blocked by dedup"
+        );
+    }
+
+    assert_eq!(
+        delivered_texts.len(),
+        catchphrases.len(),
+        "all repeated <=4-char short catchphrases must broadcast: {delivered_texts:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn dedup_silently_downgrades_exact_and_near_duplicate_long_lines_preserving_mood_skipping_tts_and_cross_match(
+) {
+    let wall = no_reaction_wall();
+    let factory: WallProviderFactory = Arc::new(move || {
+        BoxedWallProvider(Box::new(PresetWallProvider::single(
+            Seat::East,
+            wall.clone(),
+        )))
+    });
+    let tts = Arc::new(RecordingTtsClient::default());
+
+    let llm = ScriptedLlmClient::from_replies(vec![
+        // Match 1, Emote 1 (opener): first occurrence -> MUST broadcast + trigger TTS.
+        PlannedReply::Immediate(Ok(BanterOutput::spoken(
+            PersonaMood::Mocking,
+            "这风刮得把人冻坏了！",
+        ))),
+        // Match 1, Emote 1 follow-up -> silent.
+        PlannedReply::Immediate(Ok(BanterOutput::silent(PersonaMood::Deadpan))),
+        // Match 1, Emote 2: near-duplicate ("这北风刮得人冻坏了！") with NEW mood Tilted ->
+        // MUST be silently downgraded (NO TableBanter, NO TTS, NO follow-up, NO retry, YES PersonaMoodUpdated).
+        PlannedReply::Immediate(Ok(BanterOutput::spoken(
+            PersonaMood::Tilted,
+            "这北风刮得人冻坏了！",
+        ))),
+        // Match 1, Emote 3: exact normalized repeat with different punctuation & NEW mood Nervous ->
+        // MUST be silently downgraded (NO TableBanter, NO TTS, YES PersonaMoodUpdated).
+        PlannedReply::Immediate(Ok(BanterOutput::spoken(
+            PersonaMood::Nervous,
+            "这风刮得把人冻坏了。",
+        ))),
+        // Match 2, Emote 1: near-duplicate against Match 1's cross-match tail with NEW mood Tilted ->
+        // MUST be silently downgraded!
+        PlannedReply::Immediate(Ok(BanterOutput::spoken(
+            PersonaMood::Tilted,
+            "这北风刮得人冻坏了！",
+        ))),
+        // Match 2, Emote 2: exact repeat against Match 1's cross-match tail with NEW mood Nervous ->
+        // MUST be silently downgraded!
+        PlannedReply::Immediate(Ok(BanterOutput::spoken(
+            PersonaMood::Nervous,
+            "这风刮得把人冻坏了！",
+        ))),
+    ]);
+
+    let rt = TableRuntime::with_options(
+        8789,
+        None,
+        TableOptions::with_wall_factory(14302, factory)
+            .with_pacing(PacingMode::Immediate)
+            .with_llm_client(llm.clone())
+            .with_tts_client(tts.clone()),
+    );
+    let mut east = VirtualClient::connect(&rt, "e1", "小王").await;
+    let _ = start_solo_east_table(
+        &rt,
+        &mut east,
+        MatchMode::FreeTable,
+        DEFAULT_MIDHAND_PERSONAS,
+        false,
+    )
+    .await;
+
+    // 1. Match 1, Emote 1 -> broadcasts original line & dispatches 1 TTS request.
+    east.send(
+        &rt,
+        &ClientMessage::SendQuickEmote {
+            emote: QuickEmote::GoingBig,
+        },
+    )
+    .await;
+    yield_tasks().await;
+    let msgs1 = east.drain_all();
+    assert!(
+        msgs1.iter().any(|m| matches!(
+            m,
+            ServerMessage::TableBanter { text, .. } if text == "这风刮得把人冻坏了！"
+        )),
+        "first long line must broadcast: {msgs1:?}"
+    );
+    assert_eq!(
+        tts.captured().len(),
+        1,
+        "first spoken line must invoke TTS once"
+    );
+    tokio::time::advance(BANTER_CHAIN_REPLY_DELAY + Duration::from_millis(100)).await;
+    yield_tasks().await;
+    let _ = east.drain_all();
+    assert_eq!(
+        llm.captured().len(),
+        2,
+        "opener + silent follow-up = 2 LLM calls"
+    );
+
+    // 2. Match 1, Emote 2 -> near-duplicate ("这北风刮得人冻坏了！") silently downgraded!
+    tokio::time::advance(QUICK_EMOTE_COOLDOWN + Duration::from_secs(1)).await;
+    east.send(
+        &rt,
+        &ClientMessage::SendQuickEmote {
+            emote: QuickEmote::IsThatIt,
+        },
+    )
+    .await;
+    yield_tasks().await;
+    let msgs2 = east.drain_all();
+    assert!(
+        !msgs2
+            .iter()
+            .any(|m| matches!(m, ServerMessage::TableBanter { .. })),
+        "near-duplicate long line must NOT emit TableBanter: {msgs2:?}"
+    );
+    assert!(
+        msgs2.iter().any(|m| matches!(
+            m,
+            ServerMessage::PersonaMoodUpdated {
+                mood: PersonaMood::Tilted,
+                ..
+            }
+        )),
+        "dedup downgrade must still emit PersonaMoodUpdated when mood changed: {msgs2:?}"
+    );
+    assert_eq!(
+        tts.captured().len(),
+        1,
+        "dedup downgrade must NOT trigger TTS synthesis"
+    );
+    // Advance past 1s follow-up window -> NO follow-up chain & NO LLM retry!
+    tokio::time::advance(BANTER_CHAIN_REPLY_DELAY + Duration::from_millis(200)).await;
+    yield_tasks().await;
+    let _ = east.drain_all();
+    assert_eq!(
+        llm.captured().len(),
+        3,
+        "dedup downgrade must NOT trigger follow-up chain or second LLM retry"
+    );
+
+    // 3. Match 1, Emote 3 -> exact normalized repeat with different punctuation silently downgraded!
+    tokio::time::advance(QUICK_EMOTE_COOLDOWN + Duration::from_secs(1)).await;
+    east.send(
+        &rt,
+        &ClientMessage::SendQuickEmote {
+            emote: QuickEmote::GoingBig,
+        },
+    )
+    .await;
+    yield_tasks().await;
+    let msgs3 = east.drain_all();
+    assert!(
+        !msgs3
+            .iter()
+            .any(|m| matches!(m, ServerMessage::TableBanter { .. })),
+        "exact normalized repeat must NOT emit TableBanter: {msgs3:?}"
+    );
+    assert!(
+        msgs3.iter().any(|m| matches!(
+            m,
+            ServerMessage::PersonaMoodUpdated {
+                mood: PersonaMood::Nervous,
+                ..
+            }
+        )),
+        "exact repeat downgrade must still emit PersonaMoodUpdated: {msgs3:?}"
+    );
+    assert_eq!(tts.captured().len(), 1);
+    assert_eq!(llm.captured().len(), 4);
+
+    // 4. Disband Match 1 -> Start Match 2 -> cross-match tail MUST also trigger dedup!
+    east.send(&rt, &ClientMessage::RequestDisbandMatch).await;
+    let lobby = east.recv_snapshot().await;
+    assert_eq!(lobby.phase, TablePhase::Lobby);
+    let _ = east.drain_all();
+
+    east.send(&rt, &ClientMessage::StartMatch).await;
+    let m2 = east.recv_snapshot().await;
+    assert_eq!(m2.phase, TablePhase::InMatch);
+    let _ = east.drain_all();
+
+    // Match 2, Emote 1 -> near-duplicate of Match 1's cross-match tail!
+    east.send(
+        &rt,
+        &ClientMessage::SendQuickEmote {
+            emote: QuickEmote::GoingBig,
+        },
+    )
+    .await;
+    yield_tasks().await;
+    let m2_msgs1 = east.drain_all();
+    assert!(
+        !m2_msgs1
+            .iter()
+            .any(|m| matches!(m, ServerMessage::TableBanter { .. })),
+        "near-duplicate of Match 1 cross-match tail must NOT emit TableBanter: {m2_msgs1:?}"
+    );
+    assert!(
+        m2_msgs1.iter().any(|m| matches!(
+            m,
+            ServerMessage::PersonaMoodUpdated {
+                mood: PersonaMood::Tilted,
+                ..
+            }
+        )),
+        "cross-match dedup downgrade must still emit PersonaMoodUpdated: {m2_msgs1:?}"
+    );
+    assert_eq!(tts.captured().len(), 1);
+    assert_eq!(llm.captured().len(), 5);
+
+    // Match 2, Emote 2 -> exact repeat of Match 1's cross-match tail!
+    tokio::time::advance(QUICK_EMOTE_COOLDOWN + Duration::from_secs(1)).await;
+    east.send(
+        &rt,
+        &ClientMessage::SendQuickEmote {
+            emote: QuickEmote::IsThatIt,
+        },
+    )
+    .await;
+    yield_tasks().await;
+    let m2_msgs2 = east.drain_all();
+    assert!(
+        !m2_msgs2
+            .iter()
+            .any(|m| matches!(m, ServerMessage::TableBanter { .. })),
+        "exact repeat of Match 1 cross-match tail must NOT emit TableBanter: {m2_msgs2:?}"
+    );
+    assert!(
+        m2_msgs2.iter().any(|m| matches!(
+            m,
+            ServerMessage::PersonaMoodUpdated {
+                mood: PersonaMood::Nervous,
+                ..
+            }
+        )),
+        "cross-match exact repeat downgrade must still emit PersonaMoodUpdated: {m2_msgs2:?}"
+    );
+    assert_eq!(tts.captured().len(), 1);
+    assert_eq!(llm.captured().len(), 6);
+}
+
+#[tokio::test(start_paused = true)]
+async fn dedup_allows_distinct_long_lines_and_downgrade_releases_slot_for_queued_high_priority() {
+    let wall = no_reaction_wall();
+    let factory: WallProviderFactory = Arc::new(move || {
+        BoxedWallProvider(Box::new(PresetWallProvider::single(
+            Seat::East,
+            wall.clone(),
+        )))
+    });
+    let gate = Arc::new(Notify::new());
+
+    let llm = ScriptedLlmClient::from_replies(vec![
+        // 1. Short catchphrase ("没毛病！") + silent follow-up.
+        PlannedReply::Immediate(Ok(BanterOutput::spoken(PersonaMood::Smug, "没毛病！"))),
+        PlannedReply::Immediate(Ok(BanterOutput::silent(PersonaMood::Deadpan))),
+        // 2. Distinct long line #1 + silent follow-up.
+        PlannedReply::Immediate(Ok(BanterOutput::spoken(
+            PersonaMood::Smug,
+            "这手牌看着挺顺的，稳稳当当摸下去",
+        ))),
+        PlannedReply::Immediate(Ok(BanterOutput::silent(PersonaMood::Deadpan))),
+        // 3. Distinct long line #2 (shares "这手牌" but totally different meaning) + silent follow-up.
+        PlannedReply::Immediate(Ok(BanterOutput::spoken(
+            PersonaMood::Nervous,
+            "这手牌全拆散了，今天运气真背",
+        ))),
+        PlannedReply::Immediate(Ok(BanterOutput::silent(PersonaMood::Deadpan))),
+        // 4. Distinct long line #3 (contains earlier <=4-char catchphrase "没毛病") + silent follow-up.
+        PlannedReply::Immediate(Ok(BanterOutput::spoken(
+            PersonaMood::Mocking,
+            "没毛病，我顺手把七条给碰下来",
+        ))),
+        PlannedReply::Immediate(Ok(BanterOutput::silent(PersonaMood::Deadpan))),
+        // 5. Gated QuickEmote -> resolves with a DUPLICATE long line! Must downgrade, release slot,
+        //    and immediately drain queued QuickEmote #6!
+        PlannedReply::Gated(
+            Arc::clone(&gate),
+            Ok(BanterOutput::spoken(
+                PersonaMood::Tilted,
+                "这手牌看着挺顺的，稳稳当当摸下去！",
+            )),
+        ),
+        // 6. Queued high-priority QuickEmote -> dequeues right after #5 downgrades and broadcasts!
+        PlannedReply::Immediate(Ok(BanterOutput::spoken(
+            PersonaMood::Smug,
+            "刚才那把不算数，下巡看我自摸清一色！",
+        ))),
+    ]);
+
+    let rt = TableRuntime::with_options(
+        8789,
+        None,
+        TableOptions::with_wall_factory(14303, factory)
+            .with_pacing(PacingMode::Immediate)
+            .with_llm_client(llm.clone()),
+    );
+    let mut east = VirtualClient::connect(&rt, "e1", "小王").await;
+    let _ = start_solo_east_table(
+        &rt,
+        &mut east,
+        MatchMode::FreeTable,
+        DEFAULT_MIDHAND_PERSONAS,
+        false,
+    )
+    .await;
+
+    let expected_distinct = [
+        "没毛病！",
+        "这手牌看着挺顺的，稳稳当当摸下去",
+        "这手牌全拆散了，今天运气真背",
+        "没毛病，我顺手把七条给碰下来",
+    ];
+    for (idx, expected) in expected_distinct.iter().enumerate() {
+        if idx > 0 {
+            tokio::time::advance(QUICK_EMOTE_COOLDOWN + Duration::from_secs(1)).await;
+            yield_tasks().await;
+            let _ = east.drain_all();
+        }
+        east.send(
+            &rt,
+            &ClientMessage::SendQuickEmote {
+                emote: QuickEmote::GoingBig,
+            },
+        )
+        .await;
+        yield_tasks().await;
+        let msgs = east.drain_all();
+        assert!(
+            msgs.iter().any(|m| matches!(
+                m,
+                ServerMessage::TableBanter { text, .. } if text == expected
+            )),
+            "distinct banter #{idx} ('{expected}') must NOT be falsely blocked: {msgs:?}"
+        );
+        tokio::time::advance(BANTER_CHAIN_REPLY_DELAY + Duration::from_millis(100)).await;
+        yield_tasks().await;
+        let _ = east.drain_all();
+    }
+
+    // Trigger gated QuickEmote #5.
+    tokio::time::advance(QUICK_EMOTE_COOLDOWN + Duration::from_secs(1)).await;
+    east.send(
+        &rt,
+        &ClientMessage::SendQuickEmote {
+            emote: QuickEmote::IsThatIt,
+        },
+    )
+    .await;
+    yield_tasks().await;
+    let _ = east.drain_all();
+    assert_eq!(llm.captured().len(), 9, "gated #5 should be in-flight");
+
+    // While #5 is still in-flight, advance past QuickEmote cooldown and send high-priority #6.
+    tokio::time::advance(QUICK_EMOTE_COOLDOWN + Duration::from_secs(1)).await;
+    east.send(
+        &rt,
+        &ClientMessage::SendQuickEmote {
+            emote: QuickEmote::HurryUp,
+        },
+    )
+    .await;
+    yield_tasks().await;
+    let _ = east.drain_all();
+    assert_eq!(
+        llm.captured().len(),
+        9,
+        "high-priority #6 must wait in pending slot while #5 is in-flight"
+    );
+
+    // Release #5 -> dedup downgrades #5, releases the single slot, and immediately dispatches #6!
+    gate.notify_waiters();
+    yield_tasks().await;
+    let drained = east.drain_all();
+    assert_eq!(
+        llm.captured().len(),
+        10,
+        "dedup downgrade must release table-wide slot and drain queued high-priority #6"
+    );
+    assert!(
+        !drained.iter().any(|m| matches!(
+            m,
+            ServerMessage::TableBanter { text, .. } if text.contains("稳稳当当摸下去")
+        )),
+        "duplicate #5 must NOT emit TableBanter: {drained:?}"
+    );
+    assert!(
+        drained.iter().any(|m| matches!(
+            m,
+            ServerMessage::PersonaMoodUpdated {
+                mood: PersonaMood::Tilted,
+                ..
+            }
+        )),
+        "downgraded #5 must still emit PersonaMoodUpdated: {drained:?}"
+    );
+    assert!(
+        drained.iter().any(|m| matches!(
+            m,
+            ServerMessage::TableBanter { text, .. } if text == "刚才那把不算数，下巡看我自摸清一色！"
+        )),
+        "queued high-priority #6 must broadcast after #5 dedup downgrade releases slot: {drained:?}"
+    );
 }
