@@ -122,24 +122,34 @@ export function checkPwaIcons(ctx, failures) {
     }
   }
 
+  function validateIndexHtmlIconLink(indexHtml, { rel, size, missingHint }) {
+    const pattern = new RegExp(`<link\\b[^>]*\\brel=["']${rel}["'][^>]*>`, "i");
+    const linkMatch = indexHtml.match(pattern);
+    if (!linkMatch) {
+      failures.push(`web/index.html: missing ${missingHint}`);
+      return;
+    }
+    const hrefMatch = linkMatch[0].match(/\bhref=["']([^"']+)["']/i);
+    if (!hrefMatch || !hrefMatch[1].trim()) {
+      failures.push(`web/index.html: ${rel} link missing href`);
+      return;
+    }
+    const relIconPath = hrefMatch[1].trim().replace(/^\/+/, "");
+    validatePwaIconFile(relIconPath, size, size, `web/index.html ${rel}`);
+  }
+
   const pwaIndexHtmlPath = path.join(webRoot, "index.html");
   if (fs.existsSync(pwaIndexHtmlPath)) {
     const indexHtml = fs.readFileSync(pwaIndexHtmlPath, "utf8");
-    const appleIconLinkMatch = indexHtml.match(
-      /<link\b[^>]*\brel=["']apple-touch-icon["'][^>]*>/i,
-    );
-    if (!appleIconLinkMatch) {
-      failures.push(
-        'web/index.html: missing <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />',
-      );
-    } else {
-      const hrefMatch = appleIconLinkMatch[0].match(/\bhref=["']([^"']+)["']/i);
-      if (!hrefMatch || !hrefMatch[1].trim()) {
-        failures.push("web/index.html: apple-touch-icon link missing href");
-      } else {
-        const relAppleIcon = hrefMatch[1].trim().replace(/^\/+/, "");
-        validatePwaIconFile(relAppleIcon, 180, 180, "web/index.html apple-touch-icon");
-      }
-    }
+    validateIndexHtmlIconLink(indexHtml, {
+      rel: "apple-touch-icon",
+      size: 180,
+      missingHint: '<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />',
+    });
+    validateIndexHtmlIconLink(indexHtml, {
+      rel: "icon",
+      size: 192,
+      missingHint: '<link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />',
+    });
   }
 }
