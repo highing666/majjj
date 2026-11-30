@@ -6,311 +6,120 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const webRoot = path.resolve(__dirname, "..");
+const srcDir = path.join(webRoot, "assets-src/audio/sfx");
+const srcManifestPath = path.join(srcDir, "manifest.json");
 const outDir = path.join(webRoot, "src/assets/audio");
 const outM4a = path.join(outDir, "sfx-sprite.m4a");
 const outJson = path.join(outDir, "sfx-sprite.json");
 
-const SAMPLE_RATE = 44100;
-const CLIP_GAP_SEC = 0.1;
-const MAX_DURATION_SEC = 15;
-const MAX_BYTES = 307200; // 300 KiB
+const EXPECTED_SAMPLE_RATE = 44100;
+const EXPECTED_CHANNELS = 1;
+const EXPECTED_BIT_DEPTH = 16;
+const DEFAULT_CLIP_GAP_SEC = 0.1;
+const MAX_DURATION_SEC = 25.0; // ADR-0018 ceiling
+const MAX_BYTES = 600 * 1024; // 600 KiB ADR-0018 ceiling
+const AAC_BITRATE = "128000";
 
-function createRng(seed) {
-  let state = seed >>> 0;
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let t = Math.imul(state ^ (state >>> 15), 1 | state);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
+const CANONICAL_SLOTS = [
+  "hover",
+  "select",
+  "action_prompt",
+  "pass",
+  "draw",
+  "discard_light",
+  "discard_heavy",
+  "meld_pon",
+  "meld_kong",
+  "added_kong_suspense",
+  "win_tier_1",
+  "win_tier_2",
+  "win_tier_3",
+  "draw_game",
+  "confirm",
+];
 
-function addModalMode(buf, offsetSec, durSec, freq, amp, decayRate, phase = 0) {
-  const startIdx = Math.max(0, Math.floor(offsetSec * SAMPLE_RATE));
-  const count = Math.floor(durSec * SAMPLE_RATE);
-  const attackSamples = Math.max(1, Math.floor(0.0015 * SAMPLE_RATE));
-  for (let i = 0; i < count && startIdx + i < buf.length; i += 1) {
-    const t = i / SAMPLE_RATE;
-    const attack = i < attackSamples ? i / attackSamples : 1;
-    const env = attack * Math.exp(-decayRate * t);
-    buf[startIdx + i] += amp * env * Math.sin(2 * Math.PI * freq * t + phase);
+function parseMonoPcm16Wav(filePath) {
+  const buf = fs.readFileSync(filePath);
+  if (
+    buf.length < 44 ||
+    buf.toString("ascii", 0, 4) !== "RIFF" ||
+    buf.toString("ascii", 8, 12) !== "WAVE"
+  ) {
+    throw new Error(`${path.basename(filePath)}: invalid RIFF/WAVE header`);
   }
-}
 
-function addPitchSweep(buf, offsetSec, durSec, fStart, fEnd, amp, decayRate, shape = "sine") {
-  const startIdx = Math.max(0, Math.floor(offsetSec * SAMPLE_RATE));
-  const count = Math.floor(durSec * SAMPLE_RATE);
-  const attackSamples = Math.max(1, Math.floor(0.002 * SAMPLE_RATE));
-  let phase = 0;
-  for (let i = 0; i < count && startIdx + i < buf.length; i += 1) {
-    const t = i / SAMPLE_RATE;
-    const u = Math.min(1, t / Math.max(1e-4, durSec));
-    const freq = fStart * Math.pow(fEnd / fStart, u);
-    phase += (2 * Math.PI * freq) / SAMPLE_RATE;
-    const attack = i < attackSamples ? i / attackSamples : 1;
-    const env = attack * Math.exp(-decayRate * t);
-    let sample = Math.sin(phase);
-    if (shape === "triangle") {
-      sample = (2 / Math.PI) * Math.asin(sample);
-    } else if (shape === "brass") {
-      sample = 0.65 * Math.sin(phase) + 0.25 * Math.sin(2 * phase) + 0.1 * Math.sin(3 * phase);
+  let fmt = null;
+  let dataChunk = null;
+  let pos = 12;
+  while (pos + 8 <= buf.length) {
+    const chunkId = buf.toString("ascii", pos, pos + 4);
+    const chunkSize = buf.readUInt32LE(pos + 4);
+    const bodyStart = pos + 8;
+    const bodyEnd = bodyStart + chunkSize;
+    if (bodyEnd > buf.length) {
+      throw new Error(`${path.basename(filePath)}: truncated chunk "${chunkId}"`);
     }
-    buf[startIdx + i] += amp * env * sample;
+    if (chunkId === "fmt ") {
+      if (chunkSize < 16) {
+        throw new Error(`${path.basename(filePath)}: invalid fmt chunk size ${chunkSize}`);
+      }
+      fmt = {
+        audioFormat: buf.readUInt16LE(bodyStart),
+        channels: buf.readUInt16LE(bodyStart + 2),
+        sampleRate: buf.readUInt32LE(bodyStart + 4),
+        bitsPerSample: buf.readUInt16LE(bodyStart + 14),
+      };
+    } else if (chunkId === "data") {
+      dataChunk = buf.subarray(bodyStart, bodyEnd);
+    }
+    pos = bodyEnd + (chunkSize & 1);
   }
-}
 
-function addBandpassNoise(buf, offsetSec, durSec, centerFreq, q, amp, decayRate, rng) {
-  const startIdx = Math.max(0, Math.floor(offsetSec * SAMPLE_RATE));
-  const count = Math.floor(durSec * SAMPLE_RATE);
-  const w0 = (2 * Math.PI * centerFreq) / SAMPLE_RATE;
-  const alpha = Math.sin(w0) / (2 * q);
-  const cosW0 = Math.cos(w0);
-  const b0 = alpha;
-  const b1 = 0;
-  const b2 = -alpha;
-  const a0 = 1 + alpha;
-  const a1 = -2 * cosW0;
-  const a2 = 1 - alpha;
-
-  let x1 = 0;
-  let x2 = 0;
-  let y1 = 0;
-  let y2 = 0;
-  const attackSamples = Math.max(1, Math.floor(0.0015 * SAMPLE_RATE));
-
-  for (let i = 0; i < count && startIdx + i < buf.length; i += 1) {
-    const x0 = rng() * 2 - 1;
-    const y0 = (b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2) / a0;
-    x2 = x1;
-    x1 = x0;
-    y2 = y1;
-    y1 = y0;
-
-    const t = i / SAMPLE_RATE;
-    const attack = i < attackSamples ? i / attackSamples : 1;
-    const env = attack * Math.exp(-decayRate * t);
-    buf[startIdx + i] += amp * env * y0;
+  if (!fmt) {
+    throw new Error(`${path.basename(filePath)}: missing fmt chunk`);
   }
-}
-
-function synthesizeBoneClack(buf, durSec, pitchScale, heavy, rng) {
-  // Ceramic/bone resonances + wooden felt thud
-  addModalMode(buf, 0, durSec, 2450 * pitchScale, heavy ? 0.34 : 0.22, 72);
-  addModalMode(buf, 0, durSec, 1520 * pitchScale, heavy ? 0.28 : 0.2, 58);
-  addModalMode(buf, 0.001, durSec, 3680 * pitchScale, heavy ? 0.16 : 0.1, 95);
-  addBandpassNoise(buf, 0, Math.min(0.055, durSec), 2100 * pitchScale, 1.5, heavy ? 0.42 : 0.24, 65, rng);
-
-  if (heavy) {
-    addPitchSweep(buf, 0.003, durSec, 210 * pitchScale, 105 * pitchScale, 0.55, 28, "sine");
-    addPitchSweep(buf, 0.002, durSec * 0.7, 780 * pitchScale, 420 * pitchScale, 0.3, 42, "triangle");
-  } else {
-    addPitchSweep(buf, 0.002, durSec, 290 * pitchScale, 175 * pitchScale, 0.28, 38, "sine");
+  if (!dataChunk || dataChunk.length === 0) {
+    throw new Error(`${path.basename(filePath)}: missing or empty data chunk`);
   }
-}
+  if (fmt.audioFormat !== 1) {
+    throw new Error(`${path.basename(filePath)}: expected PCM format 1, got ${fmt.audioFormat}`);
+  }
+  if (fmt.channels !== EXPECTED_CHANNELS) {
+    throw new Error(`${path.basename(filePath)}: expected mono (${EXPECTED_CHANNELS} ch), got ${fmt.channels}`);
+  }
+  if (fmt.sampleRate !== EXPECTED_SAMPLE_RATE) {
+    throw new Error(
+      `${path.basename(filePath)}: expected ${EXPECTED_SAMPLE_RATE} Hz, got ${fmt.sampleRate} Hz`,
+    );
+  }
+  if (fmt.bitsPerSample !== EXPECTED_BIT_DEPTH) {
+    throw new Error(
+      `${path.basename(filePath)}: expected ${EXPECTED_BIT_DEPTH}-bit PCM, got ${fmt.bitsPerSample}-bit`,
+    );
+  }
+  if ((dataChunk.length & 1) !== 0) {
+    throw new Error(`${path.basename(filePath)}: odd PCM16 data byte length ${dataChunk.length}`);
+  }
 
-function finalizeClip(buf) {
-  // Smooth 4ms fade-out at end to eliminate DC/click boundaries
-  const fadeSamples = Math.min(buf.length, Math.floor(0.004 * SAMPLE_RATE));
-  for (let i = 0; i < fadeSamples; i += 1) {
-    const idx = buf.length - 1 - i;
-    buf[idx] *= i / fadeSamples;
+  const sampleCount = dataChunk.length >> 1;
+  const samples = new Int16Array(sampleCount);
+  for (let i = 0; i < sampleCount; i += 1) {
+    samples[i] = dataChunk.readInt16LE(i * 2);
   }
-  let peak = 0;
-  for (let i = 0; i < buf.length; i += 1) {
-    const abs = Math.abs(buf[i]);
-    if (abs > peak) peak = abs;
-  }
-  if (peak > 0.88) {
-    const scale = 0.88 / peak;
-    for (let i = 0; i < buf.length; i += 1) {
-      buf[i] *= scale;
+
+  // Ensure click-free boundary tail if the final sample is non-zero.
+  const fadeSamples = Math.min(samples.length, Math.floor(0.002 * EXPECTED_SAMPLE_RATE));
+  if (fadeSamples > 1 && Math.abs(samples[samples.length - 1]) > 16) {
+    for (let i = 0; i < fadeSamples; i += 1) {
+      const idx = samples.length - 1 - i;
+      samples[idx] = Math.round(samples[idx] * (i / fadeSamples));
     }
   }
-  return buf;
+
+  return samples;
 }
 
-function renderClip(durSec, builder) {
-  const buf = new Float32Array(Math.floor(durSec * SAMPLE_RATE));
-  builder(buf);
-  return finalizeClip(buf);
-}
-
-function buildSlotSpecs() {
-  const rng = createRng(0x4d414a4a);
-
-  return [
-    {
-      slot: "hover",
-      variants: [
-        renderClip(0.05, (buf) => {
-          addModalMode(buf, 0, 0.045, 1980, 0.22, 110);
-          addModalMode(buf, 0, 0.04, 3120, 0.12, 140);
-          addBandpassNoise(buf, 0, 0.025, 2400, 1.8, 0.1, 130, rng);
-        }),
-      ],
-    },
-    {
-      slot: "select",
-      variants: [
-        renderClip(0.07, (buf) => {
-          addPitchSweep(buf, 0, 0.05, 1380, 1840, 0.24, 55, "triangle");
-          addModalMode(buf, 0, 0.06, 2640, 0.2, 85);
-          addBandpassNoise(buf, 0, 0.03, 2800, 1.6, 0.16, 95, rng);
-        }),
-      ],
-    },
-    {
-      slot: "action_prompt",
-      variants: [
-        renderClip(0.18, (buf) => {
-          addModalMode(buf, 0, 0.16, 784.0, 0.3, 18);
-          addModalMode(buf, 0.04, 0.14, 1174.66, 0.34, 16);
-          addModalMode(buf, 0.04, 0.14, 2349.32, 0.1, 24);
-        }),
-      ],
-    },
-    {
-      slot: "pass",
-      variants: [
-        renderClip(0.08, (buf) => {
-          addPitchSweep(buf, 0, 0.07, 460, 290, 0.28, 48, "triangle");
-          addBandpassNoise(buf, 0, 0.04, 950, 1.5, 0.14, 70, rng);
-        }),
-      ],
-    },
-    {
-      slot: "draw",
-      variants: [0.97, 1.0, 1.035].map((scale) =>
-        renderClip(0.1, (buf) => {
-          addBandpassNoise(buf, 0, 0.065, 2250 * scale, 1.4, 0.26, 44, rng);
-          addModalMode(buf, 0.024, 0.065, 1280 * scale, 0.22, 65);
-          addModalMode(buf, 0.026, 0.055, 2650 * scale, 0.12, 88);
-        }),
-      ),
-    },
-    {
-      slot: "discard_light",
-      variants: [0.965, 1.0, 1.04].map((scale) =>
-        renderClip(0.12, (buf) => {
-          synthesizeBoneClack(buf, 0.11, scale, false, rng);
-        }),
-      ),
-    },
-    {
-      slot: "discard_heavy",
-      variants: [0.96, 1.0, 1.04].map((scale) =>
-        renderClip(0.15, (buf) => {
-          synthesizeBoneClack(buf, 0.145, scale, true, rng);
-        }),
-      ),
-    },
-    {
-      slot: "meld_pon",
-      variants: [0.985, 1.02].map((scale) =>
-        renderClip(0.35, (buf) => {
-          const hit1 = renderClip(0.14, (b) => synthesizeBoneClack(b, 0.13, scale, true, rng));
-          const hit2 = renderClip(0.14, (b) => synthesizeBoneClack(b, 0.13, scale * 1.06, true, rng));
-          buf.set(hit1.subarray(0, Math.min(hit1.length, buf.length)), 0);
-          const off = Math.floor(0.068 * SAMPLE_RATE);
-          for (let i = 0; i < hit2.length && off + i < buf.length; i += 1) {
-            buf[off + i] += hit2[i];
-          }
-          addPitchSweep(buf, 0.01, 0.28, 330 * scale, 495 * scale, 0.34, 11, "brass");
-        }),
-      ),
-    },
-    {
-      slot: "meld_kong",
-      variants: [
-        renderClip(0.48, (buf) => {
-          for (let idx = 0; idx < 3; idx += 1) {
-            const hit = renderClip(0.14, (b) =>
-              synthesizeBoneClack(b, 0.13, 0.96 + idx * 0.04, true, rng),
-            );
-            const off = Math.floor(idx * 0.058 * SAMPLE_RATE);
-            for (let i = 0; i < hit.length && off + i < buf.length; i += 1) {
-              buf[off + i] += hit[i] * 0.85;
-            }
-          }
-          addPitchSweep(buf, 0, 0.36, 155, 48, 0.65, 9.5, "sine");
-          addModalMode(buf, 0.04, 0.42, 1046.5, 0.26, 7.5);
-          addModalMode(buf, 0.04, 0.42, 1567.98, 0.16, 9);
-        }),
-      ],
-    },
-    {
-      slot: "added_kong_suspense",
-      variants: [
-        renderClip(0.3, (buf) => {
-          addModalMode(buf, 0, 0.28, 987.77, 0.28, 9.5);
-          addModalMode(buf, 0.03, 0.26, 1396.91, 0.24, 9.5);
-          addModalMode(buf, 0.05, 0.24, 2093.0, 0.14, 12);
-          addBandpassNoise(buf, 0, 0.12, 3200, 2.5, 0.16, 22, rng);
-        }),
-      ],
-    },
-    {
-      slot: "win_tier_1",
-      variants: [
-        renderClip(0.75, (buf) => {
-          synthesizeBoneClack(buf, 0.15, 1.0, true, rng);
-          const notes = [261.63, 329.63, 392.0];
-          notes.forEach((freq, idx) => {
-            addPitchSweep(buf, idx * 0.055, 0.55, freq, freq * 1.003, 0.26, 4.8, idx === 0 ? "triangle" : "sine");
-          });
-        }),
-      ],
-    },
-    {
-      slot: "win_tier_2",
-      variants: [
-        renderClip(1.0, (buf) => {
-          synthesizeBoneClack(buf, 0.16, 1.02, true, rng);
-          addPitchSweep(buf, 0, 0.32, 140, 56, 0.48, 10, "sine");
-          const notes = [261.63, 329.63, 392.0, 523.25, 659.25];
-          notes.forEach((freq, idx) => {
-            addPitchSweep(buf, idx * 0.05, 0.72, freq, freq * 1.004, 0.24, 3.9, idx < 2 ? "brass" : "sine");
-          });
-        }),
-      ],
-    },
-    {
-      slot: "win_tier_3",
-      variants: [
-        renderClip(1.35, (buf) => {
-          synthesizeBoneClack(buf, 0.16, 1.05, true, rng);
-          addPitchSweep(buf, 0, 0.45, 165, 44, 0.68, 7.5, "sine");
-          const notes = [261.63, 329.63, 392.0, 523.25, 659.25, 783.99, 1046.5];
-          notes.forEach((freq, idx) => {
-            addPitchSweep(buf, idx * 0.048, 0.95, freq, freq * 1.005, 0.22, 2.9, idx < 3 ? "brass" : "sine");
-            addModalMode(buf, idx * 0.048, 0.85, freq * 2, 0.07, 4.2);
-          });
-        }),
-      ],
-    },
-    {
-      slot: "draw_game",
-      variants: [
-        renderClip(0.45, (buf) => {
-          addPitchSweep(buf, 0, 0.42, 215, 138, 0.45, 7.5, "triangle");
-          addModalMode(buf, 0, 0.38, 392, 0.2, 9.5);
-          addBandpassNoise(buf, 0, 0.14, 820, 1.6, 0.18, 18, rng);
-        }),
-      ],
-    },
-    {
-      slot: "confirm",
-      variants: [
-        renderClip(0.2, (buf) => {
-          addModalMode(buf, 0, 0.14, 523.25, 0.28, 18);
-          addModalMode(buf, 0.045, 0.15, 659.25, 0.3, 15);
-        }),
-      ],
-    },
-  ];
-}
-
-function encodeMonoWav(samples, sampleRate) {
+function encodeMonoPcm16Wav(samples, sampleRate) {
   const numSamples = samples.length;
   const dataBytes = numSamples * 2;
   const buf = Buffer.alloc(44 + dataBytes);
@@ -319,19 +128,18 @@ function encodeMonoWav(samples, sampleRate) {
   buf.writeUInt32LE(36 + dataBytes, 4);
   buf.write("WAVE", 8);
   buf.write("fmt ", 12);
-  buf.writeUInt32LE(16, 16); // PCM chunk size
-  buf.writeUInt16LE(1, 20); // PCM format
-  buf.writeUInt16LE(1, 22); // mono
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
   buf.writeUInt32LE(sampleRate, 24);
-  buf.writeUInt32LE(sampleRate * 2, 28); // byte rate
-  buf.writeUInt16LE(2, 32); // block align
-  buf.writeUInt16LE(16, 34); // bits per sample
+  buf.writeUInt32LE(sampleRate * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
   buf.write("data", 36);
   buf.writeUInt32LE(dataBytes, 40);
 
   for (let i = 0; i < numSamples; i += 1) {
-    const clamped = Math.max(-1, Math.min(1, samples[i]));
-    buf.writeInt16LE(Math.round(clamped * 32767), 44 + i * 2);
+    buf.writeInt16LE(samples[i], 44 + i * 2);
   }
   return buf;
 }
@@ -340,80 +148,136 @@ function roundSec(val) {
   return Math.round(val * 10000) / 10000;
 }
 
-function main() {
-  fs.mkdirSync(outDir, { recursive: true });
-  const specs = buildSlotSpecs();
-
-  let cursorSec = 0;
-  const slotsManifest = {};
-  const chunks = [];
-
-  for (const spec of specs) {
-    slotsManifest[spec.slot] = [];
-    for (const clipBuf of spec.variants) {
-      const startSec = roundSec(cursorSec);
-      const durSec = roundSec(clipBuf.length / SAMPLE_RATE);
-      slotsManifest[spec.slot].push([startSec, durSec]);
-      chunks.push(clipBuf);
-      const gapBuf = new Float32Array(Math.floor(CLIP_GAP_SEC * SAMPLE_RATE));
-      chunks.push(gapBuf);
-      cursorSec += clipBuf.length / SAMPLE_RATE + CLIP_GAP_SEC;
-    }
-  }
-
-  const totalSamples = chunks.reduce((sum, c) => sum + c.length, 0);
-  const master = new Float32Array(totalSamples);
-  let writeOffset = 0;
-  for (const c of chunks) {
-    master.set(c, writeOffset);
-    writeOffset += c.length;
-  }
-
-  const durationSec = roundSec(totalSamples / SAMPLE_RATE);
-  if (durationSec >= MAX_DURATION_SEC) {
-    throw new Error(`AudioSprite duration ${durationSec}s >= ${MAX_DURATION_SEC}s limit`);
-  }
-
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "majjj-sfx-"));
-  const tempWav = path.join(tempDir, "sfx-sprite.wav");
-  try {
-    fs.writeFileSync(tempWav, encodeMonoWav(master, SAMPLE_RATE));
+function encodeAacM4a(inputWavPath, outputM4aPath) {
+  if (process.platform === "darwin" && fs.existsSync("/usr/bin/afconvert")) {
     execFileSync("/usr/bin/afconvert", [
       "-f",
       "m4af",
       "-d",
       "aac",
       "-b",
-      "96000",
-      tempWav,
-      outM4a,
+      AAC_BITRATE,
+      inputWavPath,
+      outputM4aPath,
     ]);
+    return;
+  }
+  execFileSync("ffmpeg", [
+    "-y",
+    "-i",
+    inputWavPath,
+    "-c:a",
+    "aac",
+    "-b:a",
+    AAC_BITRATE,
+    "-movflags",
+    "+faststart",
+    outputM4aPath,
+  ]);
+}
+
+function main() {
+  if (!fs.existsSync(srcManifestPath)) {
+    throw new Error(`Missing SFX source manifest: ${srcManifestPath}`);
+  }
+  const srcManifest = JSON.parse(fs.readFileSync(srcManifestPath, "utf8"));
+  const clipGapSec =
+    typeof srcManifest.clipGapSec === "number" && srcManifest.clipGapSec >= 0.05
+      ? srcManifest.clipGapSec
+      : DEFAULT_CLIP_GAP_SEC;
+  const gapSamples = Math.round(clipGapSec * EXPECTED_SAMPLE_RATE);
+  const gapChunk = new Int16Array(gapSamples);
+
+  const rawSlots = srcManifest.slots;
+  if (!rawSlots || typeof rawSlots !== "object" || Array.isArray(rawSlots)) {
+    throw new Error(`Invalid slots map in ${srcManifestPath}`);
+  }
+
+  fs.mkdirSync(outDir, { recursive: true });
+
+  let cursorSamples = 0;
+  const slotsManifest = {};
+  const chunks = [];
+  let clipCount = 0;
+
+  for (const slot of CANONICAL_SLOTS) {
+    const entries = rawSlots[slot];
+    if (!Array.isArray(entries) || entries.length === 0) {
+      throw new Error(`Missing source clips for canonical slot "${slot}"`);
+    }
+    slotsManifest[slot] = [];
+    for (const entry of entries) {
+      if (!entry || typeof entry.file !== "string" || entry.file.trim().length === 0) {
+        throw new Error(`Invalid clip entry in slot "${slot}"`);
+      }
+      const wavPath = path.join(srcDir, entry.file);
+      if (!fs.existsSync(wavPath)) {
+        throw new Error(`Missing source WAV for slot "${slot}": ${wavPath}`);
+      }
+      const clipSamples = parseMonoPcm16Wav(wavPath);
+      const startSec = roundSec(cursorSamples / EXPECTED_SAMPLE_RATE);
+      const durSec = roundSec(clipSamples.length / EXPECTED_SAMPLE_RATE);
+      slotsManifest[slot].push([startSec, durSec]);
+      chunks.push(clipSamples, gapChunk);
+      cursorSamples += clipSamples.length + gapSamples;
+      clipCount += 1;
+    }
+  }
+
+  const master = new Int16Array(cursorSamples);
+  let writeOffset = 0;
+  for (const chunk of chunks) {
+    master.set(chunk, writeOffset);
+    writeOffset += chunk.length;
+  }
+
+  const durationSec = roundSec(cursorSamples / EXPECTED_SAMPLE_RATE);
+  if (durationSec > MAX_DURATION_SEC) {
+    throw new Error(
+      `AudioSprite duration ${durationSec}s exceeds ADR-0018 ${MAX_DURATION_SEC}s limit`,
+    );
+  }
+
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "majjj-sfx-"));
+  const tempWav = path.join(tempDir, "sfx-sprite.wav");
+  try {
+    fs.writeFileSync(tempWav, encodeMonoPcm16Wav(master, EXPECTED_SAMPLE_RATE));
+    encodeAacM4a(tempWav, outM4a);
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 
   const stat = fs.statSync(outM4a);
   if (stat.size > MAX_BYTES) {
-    throw new Error(`AudioSprite size ${stat.size} bytes exceeds ${MAX_BYTES} bytes limit`);
+    throw new Error(
+      `AudioSprite size ${stat.size} bytes exceeds ADR-0018 ${MAX_BYTES} bytes limit`,
+    );
   }
 
-  const afinfoOut = execFileSync("/usr/bin/afinfo", [outM4a], { encoding: "utf8" });
-  const match = afinfoOut.match(/estimated duration:\s*([0-9.]+)\s*sec/);
-  const encodedDuration = match ? Number(match[1]) : durationSec;
-  if (!(encodedDuration > 0 && encodedDuration < MAX_DURATION_SEC)) {
-    throw new Error(`Encoded AudioSprite duration ${encodedDuration}s invalid or >= ${MAX_DURATION_SEC}s`);
+  let encodedDuration = durationSec;
+  if (process.platform === "darwin" && fs.existsSync("/usr/bin/afinfo")) {
+    const afinfoOut = execFileSync("/usr/bin/afinfo", [outM4a], { encoding: "utf8" });
+    const match = afinfoOut.match(/estimated duration:\s*([0-9.]+)\s*sec/);
+    if (match) {
+      encodedDuration = Number(match[1]);
+    }
+  }
+  if (!(encodedDuration > 0 && encodedDuration <= MAX_DURATION_SEC)) {
+    throw new Error(
+      `Encoded AudioSprite duration ${encodedDuration}s invalid or > ${MAX_DURATION_SEC}s`,
+    );
   }
 
   const manifest = {
     version: 1,
-    sampleRate: SAMPLE_RATE,
+    sampleRate: EXPECTED_SAMPLE_RATE,
     duration: durationSec,
     slots: slotsManifest,
   };
   fs.writeFileSync(outJson, JSON.stringify(manifest, null, 2) + "\n");
 
   console.log(
-    `Built sfx-sprite.m4a (${stat.size} bytes, ${encodedDuration.toFixed(3)}s, ${Object.keys(slotsManifest).length} slots)`,
+    `Built sfx-sprite.m4a from ${clipCount} source WAVs (${stat.size} bytes, ${encodedDuration.toFixed(3)}s, ${CANONICAL_SLOTS.length} slots)`,
   );
 }
 

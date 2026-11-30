@@ -7,7 +7,7 @@ ifeq ($(UNAME_S),Darwin)
   endif
 endif
 
-.PHONY: fmt clippy test test-server bench-ai check-boundaries check-web-safeguards check-glossary check check-sandbox ts-bindings install-hooks web-install web-typecheck web-test web-build dist-mac
+.PHONY: fmt clippy test test-server bench-ai check-boundaries check-web-safeguards check-glossary check check-sandbox ts-bindings install-hooks web-install web-typecheck web-test web-build build-icons dist-mac
 
 fmt:
 	cargo fmt --all -- --check
@@ -56,6 +56,9 @@ web-test:
 
 web-build:
 	npm --prefix web run build
+
+build-icons:
+	./scripts/build-app-icons.sh
 
 dist-mac: web-build
 	cargo build --release -p mahjong-server

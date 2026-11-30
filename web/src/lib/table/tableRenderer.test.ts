@@ -632,16 +632,22 @@ describe("TableSceneRenderer standing vs laid bodies & Scheme B integration", ()
     renderer.resize(874, 402, { top: 0, right: 0, bottom: 21, left: 59 });
     expect(onLayoutChange).toHaveBeenCalledTimes(1);
 
-    // Felt backdrop tiling sprites still span the FULL physical canvas (874x402)
+    // Felt backdrop stage sprite still spans the FULL physical canvas (874x402) with cover aspect ratio
     const feltLayer = stage.children[0] as Container;
     const feltTilings = feltLayer.children.filter(
       (child): child is TilingSprite => child instanceof TilingSprite,
     );
-    expect(feltTilings.length).toBeGreaterThanOrEqual(2);
-    for (const tiling of feltTilings) {
-      expect(tiling.width).toBe(874);
-      expect(tiling.height).toBe(402);
-    }
+    expect(feltTilings).toHaveLength(0);
+    const feltStage = feltLayer.children.find(
+      (child): child is Sprite =>
+        child instanceof Sprite && child.label === "table-felt-stage",
+    );
+    expect(feltStage).toBeDefined();
+    expect(feltStage!.x).toBeCloseTo(437, 4);
+    expect(feltStage!.y).toBeCloseTo(201, 4);
+    expect(feltStage!.width).toBeGreaterThanOrEqual(874 - 1e-4);
+    expect(feltStage!.height).toBeGreaterThanOrEqual(402 - 1e-4);
+    expect(feltStage!.width / feltStage!.height).toBeCloseTo(2048 / 1143, 4);
 
     // Viewer hand sprites sit at the lifted safe-area coordinates
     const expectedSlots = computeViewerHandSlots(safeLayout, 13, true);
@@ -690,6 +696,134 @@ describe("TableSceneRenderer standing vs laid bodies & Scheme B integration", ()
     stage.emit("pointerup", makePointerEvent(startX, startY - 60));
     expect(onDiscard).toHaveBeenCalledTimes(2);
     expect(onDiscard).toHaveBeenLastCalledWith(0, false);
+
+    renderer.destroy();
+    spy.atlas.destroy();
+  });
+
+  it("renders 2K stage felt with centered cover scaling across desktop and iPhone landscape viewports without occluding tiles", () => {
+    const spy = createSpyTileAtlas({ feltSize: { width: 2048, height: 1143 } });
+    const stage = new Container();
+    const renderer = new TableSceneRenderer(stage, spy.atlas, {
+      onDiscard: vi.fn(),
+    });
+    const snap = makeSnapshot();
+
+    const viewports = [
+      { width: 1512, height: 982 },
+      { width: 1920, height: 1080 },
+      { width: 844, height: 390 },
+      { width: 874, height: 402 },
+      { width: 874, height: 335 },
+    ];
+
+    for (const vp of viewports) {
+      renderer.resize(vp.width, vp.height);
+      renderer.render({
+        snapshot: snap,
+        pendingAddedKong: null,
+        inputLocked: false,
+      });
+
+      const feltLayer = stage.children[0] as Container;
+      const stageSprite = feltLayer.children.find(
+        (child): child is Sprite =>
+          child instanceof Sprite && child.label === "table-felt-stage",
+      );
+      expect(stageSprite).toBeDefined();
+      expect(stageSprite!.texture).toBe(spy.feltStageTexture);
+      expect(stageSprite!.anchor.x).toBeCloseTo(0.5, 4);
+      expect(stageSprite!.anchor.y).toBeCloseTo(0.5, 4);
+      expect(stageSprite!.x).toBeCloseTo(vp.width / 2, 4);
+      expect(stageSprite!.y).toBeCloseTo(vp.height / 2, 4);
+      expect(stageSprite!.width).toBeGreaterThanOrEqual(vp.width - 1e-4);
+      expect(stageSprite!.height).toBeGreaterThanOrEqual(vp.height - 1e-4);
+      expect(stageSprite!.width / stageSprite!.height).toBeCloseTo(
+        2048 / 1143,
+        4,
+      );
+
+      // Felt stays at stage index 0 below river and viewer hand tiles
+      const riverLayer = stage.children[2] as Container;
+      const viewerHandLayer = stage.children[7] as Container;
+      expect(riverLayer.children.length).toBeGreaterThan(0);
+      expect(viewerHandLayer.children.length).toBeGreaterThan(0);
+    }
+
+    // Re-rendering and destroying renderer preserves shared atlas texture; atlas.destroy() releases it
+    renderer.destroy();
+    expect((stage.children[0] as Container | undefined)).toBeUndefined();
+    expect(spy.feltStageTexture!.destroyed).toBe(false);
+
+    spy.atlas.destroy();
+    expect(spy.feltStageTexture!.destroyed).toBe(true);
+  });
+
+  it("falls back cleanly to solid deep-teal backdrop when felt texture is unavailable and forwards feltThemeId slot", () => {
+    const spy = createSpyTileAtlas({ feltTexture: null });
+    const stage = new Container();
+    const renderer = new TableSceneRenderer(stage, spy.atlas, {
+      onDiscard: vi.fn(),
+    });
+    renderer.resize(1280, 720);
+    renderer.render({
+      snapshot: makeSnapshot(),
+      pendingAddedKong: null,
+      inputLocked: false,
+      feltThemeId: "jade_velvet",
+    });
+
+    expect(spy.feltThemeCalls).toContain("jade_velvet");
+
+    const feltLayer = stage.children[0] as Container;
+    const stageSprite = feltLayer.children.find(
+      (child) => child instanceof Sprite && child.label === "table-felt-stage",
+    );
+    expect(stageSprite).toBeUndefined();
+    const fallbackBg = feltLayer.children.find(
+      (child) =>
+        child instanceof Graphics && child.label === "table-felt-fallback",
+    );
+    expect(fallbackBg).toBeDefined();
+
+    // Tile layers still render without blocking
+    const viewerHandLayer = stage.children[7] as Container;
+    expect(viewerHandLayer.children.length).toBeGreaterThan(0);
+
+    renderer.destroy();
+    spy.atlas.destroy();
+  });
+
+  it("falls back cleanly when felt texture is already destroyed or has zero dimensions", () => {
+    const brokenTexture = new Texture();
+    brokenTexture.destroy(true);
+    const spy = createSpyTileAtlas({ feltTexture: brokenTexture });
+    const stage = new Container();
+    const renderer = new TableSceneRenderer(stage, spy.atlas, {
+      onDiscard: vi.fn(),
+    });
+    renderer.resize(874, 402);
+
+    expect(() =>
+      renderer.render({
+        snapshot: makeSnapshot(),
+        pendingAddedKong: null,
+        inputLocked: false,
+      }),
+    ).not.toThrow();
+
+    const feltLayer = stage.children[0] as Container;
+    expect(
+      feltLayer.children.find(
+        (child) => child instanceof Sprite && child.label === "table-felt-stage",
+      ),
+    ).toBeUndefined();
+    expect(
+      feltLayer.children.find(
+        (child) =>
+          child instanceof Graphics && child.label === "table-felt-fallback",
+      ),
+    ).toBeDefined();
 
     renderer.destroy();
     spy.atlas.destroy();

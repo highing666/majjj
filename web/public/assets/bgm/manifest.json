@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "defaultTrackId": "tea_lounge",
+  "tracks": [
+    {
+      "id": "tea_lounge",
+      "title": "雀室茶韵",
+      "style": "新中式 Lo-Fi 爵士",
+      "file": "tea_lounge.m4a",
+      "durationSec": 70.244,
+      "sizeBytes": 1435843,
+      "loop": true,
+      "source": "Lyria 3.5 (Gemini API offline generation)"
+    },
+    {
+      "id": "night_banquet",
+      "title": "夜宴微醺",
+      "style": "复古海派/港风爵士",
+      "file": "night_banquet.m4a",
+      "durationSec": 84.553,
+      "sizeBytes": 1734326,
+      "loop": true,
+      "source": "Lyria 3.5 (Gemini API offline generation)"
+    }
+  ]
+}

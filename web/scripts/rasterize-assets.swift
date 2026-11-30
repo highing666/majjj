@@ -5,8 +5,7 @@ import ImageIO
 import UniformTypeIdentifiers
 
 // Deterministic @2x CoreGraphics/CoreText rasterizer for ADR-0013 Variant A ("国标机麻·厚玉雕版")
-// dual-body physical mahjong tile atlas (10x8 grid, 192x256 cells, 184x248 frames, 1920x2048)
-// and seamless deep-teal/warm-amber impasto felt textures.
+// dual-body physical mahjong tile atlas (10x8 grid, 192x256 cells, 184x248 frames, 1920x2048).
 
 struct AlphaColorSpec: Decodable {
     let hex: String
@@ -188,16 +187,6 @@ struct TileTheme {
         case "cobalt": return cobalt
         default: return ink
         }
-    }
-}
-
-struct SeededRNG {
-    private var state: UInt64
-    init(seed: UInt64) { self.state = seed }
-    mutating func next() -> Double {
-        state = state &* 6364136223846793005 &+ 1442695040888963407
-        let val = (state >> 32) & 0xFFFFFFFF
-        return Double(val) / Double(UInt32.max)
     }
 }
 
@@ -1119,98 +1108,15 @@ func drawTileFace(_ ctx: CGContext, frame: CGRect, tileIndex: Int, laid: Bool, s
     ctx.restoreGState()
 }
 
-func drawToroidalStroke(_ ctx: CGContext, size: CGFloat, x: CGFloat, y: CGFloat, w: CGFloat, h: CGFloat, angle: CGFloat, color: CGColor, alpha: CGFloat) {
-    ctx.saveGState()
-    ctx.setAlpha(alpha)
-    ctx.setFillColor(color)
-    for dx in stride(from: -size, through: size, by: size) {
-        for dy in stride(from: -size, through: size, by: size) {
-            ctx.saveGState()
-            ctx.translateBy(x: x + dx, y: y + dy)
-            ctx.rotate(by: angle)
-            addRoundedRect(ctx, rect: CGRect(x: -w * 0.5, y: -h * 0.5, width: w, height: h), radius: min(w, h) * 0.35)
-            ctx.fillPath()
-            ctx.restoreGState()
-        }
-    }
-    ctx.restoreGState()
-}
-
-func buildFeltImpasto(url: URL) throws {
-    let size = 512
-    let fSize = CGFloat(size)
-    let ctx = makeContext(width: size, height: size)
-
-    ctx.setFillColor(CGColor(srgbRed: 0x14 / 255.0, green: 0x28 / 255.0, blue: 0x2E / 255.0, alpha: 1.0))
-    ctx.fill(CGRect(x: 0, y: 0, width: fSize, height: fSize))
-
-    var rng = SeededRNG(seed: 104729)
-    let lightGold = CGColor(srgbRed: 0xF6 / 255.0, green: 0xD6 / 255.0, blue: 0x98 / 255.0, alpha: 1.0)
-    let midTeal = CGColor(srgbRed: 0x2A / 255.0, green: 0x5C / 255.0, blue: 0x64 / 255.0, alpha: 1.0)
-    let deepSlate = CGColor(srgbRed: 0x0A / 255.0, green: 0x16 / 255.0, blue: 0x1C / 255.0, alpha: 1.0)
-
-    for _ in 0..<420 {
-        let x = rng.next() * Double(size)
-        let y = rng.next() * Double(size)
-        let w = 24.0 + rng.next() * 68.0
-        let h = 4.0 + rng.next() * 11.0
-        let angle = -0.42 + (rng.next() - 0.5) * 0.45
-        let roll = rng.next()
-        let color = roll < 0.22 ? lightGold : (roll < 0.68 ? midTeal : deepSlate)
-        let alpha = roll < 0.22 ? (0.04 + rng.next() * 0.05) : (0.10 + rng.next() * 0.14)
-        drawToroidalStroke(ctx, size: fSize, x: x, y: y, w: w, h: h, angle: angle, color: color, alpha: alpha)
-    }
-
-    for _ in 0..<1800 {
-        let x = rng.next() * Double(size)
-        let y = rng.next() * Double(size)
-        let w = 1.5 + rng.next() * 3.0
-        let h = 1.0 + rng.next() * 2.0
-        let isLight = rng.next() > 0.52
-        let toothColor = isLight
-            ? CGColor(srgbRed: 1.0, green: 0.97, blue: 0.91, alpha: 0.045)
-            : CGColor(srgbRed: 0.02, green: 0.04, blue: 0.06, alpha: 0.075)
-        drawToroidalStroke(ctx, size: fSize, x: x, y: y, w: w, h: h, angle: 0, color: toothColor, alpha: 1.0)
-    }
-
-    try savePNG(ctx: ctx, url: url)
-}
-
-func buildFeltBrush(url: URL) throws {
-    let size = 256
-    let fSize = CGFloat(size)
-    let ctx = makeContext(width: size, height: size)
-    ctx.clear(CGRect(x: 0, y: 0, width: fSize, height: fSize))
-
-    var rng = SeededRNG(seed: 398217)
-    let warmStroke = CGColor(srgbRed: 0.96, green: 0.89, blue: 0.72, alpha: 1.0)
-    let coolStroke = CGColor(srgbRed: 0.06, green: 0.11, blue: 0.15, alpha: 1.0)
-
-    for _ in 0..<220 {
-        let x = rng.next() * Double(size)
-        let y = rng.next() * Double(size)
-        let w = 18.0 + rng.next() * 44.0
-        let h = 3.0 + rng.next() * 7.5
-        let angle = -0.38 + (rng.next() - 0.5) * 0.48
-        let isLight = rng.next() > 0.48
-        let alpha = isLight ? (0.06 + rng.next() * 0.08) : (0.08 + rng.next() * 0.10)
-        drawToroidalStroke(ctx, size: fSize, x: x, y: y, w: w, h: h, angle: angle, color: isLight ? warmStroke : coolStroke, alpha: alpha)
-    }
-
-    try savePNG(ctx: ctx, url: url)
-}
-
 func main() throws {
     let args = CommandLine.arguments
-    guard args.count >= 5 else {
-        fputs("Usage: rasterize-assets.swift <atlas-png> <impasto-png> <brush-png> <spec-json>\n", stderr)
+    guard args.count >= 3 else {
+        fputs("Usage: rasterize-assets.swift <atlas-png> <spec-json>\n", stderr)
         exit(1)
     }
 
     let atlasUrl = URL(fileURLWithPath: args[1])
-    let impastoUrl = URL(fileURLWithPath: args[2])
-    let brushUrl = URL(fileURLWithPath: args[3])
-    let specUrl = URL(fileURLWithPath: args[4])
+    let specUrl = URL(fileURLWithPath: args[2])
 
     let specData = try Data(contentsOf: specUrl)
     let spec = try JSONDecoder().decode(StyleASpec.self, from: specData)
@@ -1246,8 +1152,6 @@ func main() throws {
     }
 
     try savePNG(ctx: atlasCtx, url: atlasUrl)
-    try buildFeltImpasto(url: impastoUrl)
-    try buildFeltBrush(url: brushUrl)
 }
 
 try main()

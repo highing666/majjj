@@ -46,6 +46,22 @@ async fn default_server_serves_embedded_assets_with_cache_headers_and_guards() {
     );
     assert!(!body.is_empty());
 
+    let (status, headers, body) = http_get(addr, "/assets/bgm/manifest.json").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get(CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+        Some("application/json; charset=utf-8")
+    );
+    assert!(String::from_utf8_lossy(&body).contains("tea_lounge"));
+
+    let (status, headers, body) = http_get(addr, "/assets/bgm/tea_lounge.m4a").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get(CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+        Some("audio/mp4")
+    );
+    assert!(body.len() > 1024 && &body[4..8] == b"ftyp");
+
     let (status, _, _) = http_get(addr, "/assets/does-not-exist-123456.js").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 

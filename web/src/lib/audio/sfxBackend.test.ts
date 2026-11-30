@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import sfxManifestJson from "../../assets/audio/sfx-sprite.json";
 import {
@@ -162,19 +165,65 @@ function createFakeSfxContext(opts?: {
   return { ctx, destination, bufferSources, oscillators, panners };
 }
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const SFX_SOURCE_MANIFEST_PATH = path.resolve(
+  __dirname,
+  "../../../assets-src/audio/sfx/manifest.json",
+);
+const SFX_SPRITE_M4A_PATH = path.resolve(
+  __dirname,
+  "../../assets/audio/sfx-sprite.m4a",
+);
+const ADR0018_MAX_SFX_BYTES = 600 * 1024;
+const ADR0018_MAX_SFX_DURATION_SEC = 25;
+
 describe("SfxBackend + ProceduralFallback", () => {
-  it("bundles a valid sfx-sprite.json covering all 15 semantic slots with variants on core tile actions", () => {
+  it("bundles a valid sfx-sprite.json packed from finalized Foley/Lyria sources covering all 15 slots within ADR-0018 budget", () => {
     const manifest = sfxManifestJson as unknown as SfxSpriteManifest;
+    expect(manifest.sampleRate).toBe(44100);
     expect(manifest.duration).toBeGreaterThan(0);
-    expect(manifest.duration).toBeLessThan(15);
+    expect(manifest.duration).toBeLessThanOrEqual(ADR0018_MAX_SFX_DURATION_SEC);
+
+    const spriteSizeBytes = fs.statSync(SFX_SPRITE_M4A_PATH).size;
+    expect(spriteSizeBytes).toBeGreaterThan(1024);
+    expect(spriteSizeBytes).toBeLessThanOrEqual(ADR0018_MAX_SFX_BYTES);
+
+    const sourceManifest = JSON.parse(
+      fs.readFileSync(SFX_SOURCE_MANIFEST_PATH, "utf8"),
+    ) as {
+      slots: Record<string, Array<{ file: string; durationSec: number }>>;
+    };
+
+    const allSlices: Array<{ slot: string; start: number; dur: number }> = [];
     for (const slot of ALL_SFX_SLOTS) {
-      expect(manifest.slots[slot]).toBeDefined();
-      expect(manifest.slots[slot].length).toBeGreaterThanOrEqual(1);
+      const clips = manifest.slots[slot];
+      const sourceClips = sourceManifest.slots[slot];
+      expect(clips).toBeDefined();
+      expect(sourceClips).toBeDefined();
+      expect(clips.length).toBe(sourceClips!.length);
+      for (let i = 0; i < clips.length; i += 1) {
+        const [start, dur] = clips[i]!;
+        expect(start).toBeGreaterThanOrEqual(0);
+        expect(dur).toBeGreaterThan(0);
+        expect(start + dur).toBeLessThanOrEqual(manifest.duration + 0.001);
+        expect(Math.abs(dur - sourceClips![i]!.durationSec)).toBeLessThan(0.005);
+        allSlices.push({ slot: `${slot}[${i}]`, start, dur });
+      }
     }
+
+    allSlices.sort((a, b) => a.start - b.start);
+    for (let i = 1; i < allSlices.length; i += 1) {
+      const prev = allSlices[i - 1]!;
+      const cur = allSlices[i]!;
+      expect(cur.start, `${cur.slot} overlaps ${prev.slot}`).toBeGreaterThanOrEqual(
+        prev.start + prev.dur - 1e-6,
+      );
+    }
+
     expect(manifest.slots.draw.length).toBe(3);
     expect(manifest.slots.discard_light.length).toBe(3);
     expect(manifest.slots.discard_heavy.length).toBe(3);
-    expect(manifest.slots.meld_pon.length).toBeGreaterThanOrEqual(2);
+    expect(manifest.slots.meld_pon.length).toBe(2);
   });
 
   it("loads AudioSprite, selects random variant, applies +-4% playbackRate jitter, and pans via StereoPannerNode", async () => {

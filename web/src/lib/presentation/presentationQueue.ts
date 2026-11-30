@@ -267,6 +267,10 @@ export function createPresentationQueue(
           ...activeImpact,
           dampedShake: false,
           warmFlash: false,
+          particles: false,
+          speedlines: false,
+          darkBackdrop: false,
+          reducedEffects: true,
         };
         emitState();
       }

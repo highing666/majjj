@@ -1,4 +1,10 @@
 import {
+  DEFAULT_BGM_TRACK_ID,
+  DEFAULT_BGM_VOLUME,
+  normalizeBgmTrackId,
+  type BgmTrackId,
+} from "../audio/bgmSchema";
+import {
   isHumanVoicePackId,
   type HumanVoicePackId,
 } from "../audio/voicePackSchema";
@@ -8,7 +14,7 @@ import {
 } from "../platform/deviceCapabilities";
 import { createMemoryStorage, type StorageLike } from "../session/storage";
 
-export type { MatchMediaQuery };
+export type { BgmTrackId, MatchMediaQuery };
 
 export type IosAudioSessionMode = "playback" | "ambient";
 
@@ -16,6 +22,9 @@ export interface DevicePreferences {
   master_volume: number;
   sfx_volume: number;
   voice_volume: number;
+  bgm_enabled: boolean;
+  bgm_volume: number;
+  bgm_track_id: BgmTrackId;
   muted: boolean;
   tile_call_voice_enabled: boolean;
   banter_voice_enabled: boolean;
@@ -45,6 +54,9 @@ const BASE_DEFAULTS: Omit<DevicePreferences, "confirm_discard"> = {
   master_volume: 0.85,
   sfx_volume: 1,
   voice_volume: 1,
+  bgm_enabled: true,
+  bgm_volume: DEFAULT_BGM_VOLUME,
+  bgm_track_id: DEFAULT_BGM_TRACK_ID,
   muted: false,
   tile_call_voice_enabled: true,
   banter_voice_enabled: true,
@@ -120,7 +132,7 @@ export function defaultDevicePreferences(
 }
 
 /**
- * Sanitizes and clamps an arbitrary input into the exact 10 `DevicePreferences` fields,
+ * Sanitizes and clamps an arbitrary input into the exact 13 `DevicePreferences` fields,
  * dropping unknown or retired legacy properties (such as table-level `pace`).
  */
 export function normalizeDevicePreferences(
@@ -135,6 +147,12 @@ export function normalizeDevicePreferences(
     master_volume: clampVolume(record.master_volume, defaults.master_volume),
     sfx_volume: clampVolume(record.sfx_volume, defaults.sfx_volume),
     voice_volume: clampVolume(record.voice_volume, defaults.voice_volume),
+    bgm_enabled: normalizeBoolean(record.bgm_enabled, defaults.bgm_enabled),
+    bgm_volume: clampVolume(record.bgm_volume, defaults.bgm_volume),
+    bgm_track_id: normalizeBgmTrackId(
+      record.bgm_track_id,
+      defaults.bgm_track_id,
+    ),
     muted: normalizeBoolean(record.muted, defaults.muted),
     tile_call_voice_enabled: normalizeBoolean(
       record.tile_call_voice_enabled,

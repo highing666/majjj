@@ -56,7 +56,7 @@ describe("semanticEvents", () => {
       seq: 12,
       seat: "South",
       relativeRole: "下家",
-      actorLabel: "下家 · AI 1",
+      actor: { displayName: "下家 · AI 1" },
       voicePackId: "pack-south",
       wallRemaining: 24,
       isTsumogiri: true,
@@ -86,7 +86,7 @@ describe("semanticEvents", () => {
       type: "AddedKongAttempted",
       seat: "West",
       relativeRole: "对门",
-      actorLabel: "对门 · AI 2",
+      actor: { displayName: "对门 · AI 2" },
       voicePackId: "pack-west",
       wallRemaining: 31,
       meldKind: "AddedKong",
@@ -111,7 +111,7 @@ describe("semanticEvents", () => {
       type: "MeldDeclared",
       seat: "North",
       relativeRole: "上家",
-      actorLabel: "上家 · AI 3",
+      actor: { displayName: "上家 · AI 3" },
       voicePackId: null,
       meldKind: "Pon",
       tile: 8,
@@ -172,7 +172,7 @@ describe("semanticEvents", () => {
       type: "HandSettled",
       seat: "South",
       relativeRole: "下家",
-      actorLabel: "下家 · AI 1",
+      actor: { displayName: "下家 · AI 1" },
       voicePackId: "pack-south",
       wallRemaining: 12,
       totalFan: 4,
@@ -186,7 +186,13 @@ describe("semanticEvents", () => {
       {
         seat: "South",
         relativeRole: "下家",
-        displayName: "下家 · AI 1",
+        actor: {
+          displayName: "下家 · AI 1",
+          seatKind: "Ai",
+          aiAssisted: false,
+          personaId: null,
+          mood: null,
+        },
         winKind: "Ron",
         totalFan: 2,
         voicePackId: "pack-south",
@@ -194,7 +200,13 @@ describe("semanticEvents", () => {
       {
         seat: "West",
         relativeRole: "对门",
-        displayName: "对门 · AI 2",
+        actor: {
+          displayName: "对门 · AI 2",
+          seatKind: "Ai",
+          aiAssisted: false,
+          personaId: null,
+          mood: null,
+        },
         winKind: "Ron",
         totalFan: 4,
         voicePackId: "pack-west",
@@ -205,8 +217,8 @@ describe("semanticEvents", () => {
       multiRon,
       makeContext(null, 12),
     );
-    expect(viewerlessWin.actorLabel).toBe("AI 1");
-    expect(viewerlessWin.winners.map((w) => w.displayName)).toEqual([
+    expect(viewerlessWin.actor?.displayName).toBe("AI 1");
+    expect(viewerlessWin.winners.map((w) => w.actor.displayName)).toEqual([
       "AI 1",
       "AI 2",
     ]);
@@ -242,7 +254,7 @@ describe("semanticEvents", () => {
       type: "HandSettled",
       seat: null,
       relativeRole: null,
-      actorLabel: null,
+      actor: null,
       wallRemaining: 0,
       totalFan: null,
       winKind: null,
@@ -373,5 +385,122 @@ describe("semanticEvents", () => {
       voicePackId: "pack-south",
       quickEmote: "DealerRigged",
     });
+  });
+
+  it("populates actor seat identity fields (kind, aiAssisted, personaId, mood) and strips opponent ConcealedKong tile", () => {
+    const seats = makeSeats();
+    seats[0] = {
+      ...seats[0],
+      kind: "Human",
+      nickname: "桌主",
+      ai_assisted: true,
+    };
+    seats[1] = {
+      ...seats[1],
+      kind: "Ai",
+      nickname: "大川",
+      persona_id: "QuickHothead",
+      mood: "Smug",
+    };
+    seats[2] = {
+      ...seats[2],
+      kind: "Ai",
+      nickname: "小晚",
+      persona_id: "TeaSarcasm",
+      mood: "Mocking",
+    };
+    const richCtx: SemanticMappingContext = {
+      viewer: "East",
+      seats,
+      wallRemaining: 22,
+    };
+
+    // AI actor Pon carries persona identity
+    const aiPon = mapPlayerEventToSemanticEvent(
+      {
+        seq: 60,
+        kind: {
+          MeldDeclared: {
+            seat: "South",
+            meld: { Pon: { tile: 4, from_seat: "East", seq: 60 } },
+            kong_score_deltas: null,
+          },
+        },
+      },
+      richCtx,
+    );
+    expect(aiPon).toMatchObject({
+      actor: {
+        seatKind: "Ai",
+        aiAssisted: false,
+        personaId: "QuickHothead",
+        mood: "Smug",
+      },
+    });
+
+    // Human actor under AI 托管 preserves kind="Human" and aiAssisted=true
+    const humanSelfKong = mapPlayerEventToSemanticEvent(
+      {
+        seq: 61,
+        kind: {
+          MeldDeclared: {
+            seat: "East",
+            meld: { ConcealedKong: { tile: 31, seq: 61 } },
+            kong_score_deltas: [6, -2, -2, -2],
+          },
+        },
+      },
+      richCtx,
+    );
+    expect(humanSelfKong).toMatchObject({
+      actor: {
+        seatKind: "Human",
+        aiAssisted: true,
+        personaId: null,
+        mood: null,
+      },
+      meldKind: "ConcealedKong",
+      tile: 31,
+    });
+
+    // Opponent ConcealedKong strips tile even if defensively non-null
+    const opponentKong = mapPlayerEventToSemanticEvent(
+      {
+        seq: 62,
+        kind: {
+          MeldDeclared: {
+            seat: "West",
+            meld: { ConcealedKong: { tile: 31, seq: 62 } },
+            kong_score_deltas: [-2, -2, 6, -2],
+          },
+        },
+      },
+      richCtx,
+    );
+    expect(opponentKong).toMatchObject({
+      actor: {
+        seatKind: "Ai",
+        personaId: "TeaSarcasm",
+        mood: "Mocking",
+      },
+      meldKind: "ConcealedKong",
+      tile: null,
+    });
+
+    // Spectator ConcealedKong also strips tile
+    const spectatorKong = mapPlayerEventToSemanticEvent(
+      {
+        seq: 63,
+        kind: {
+          MeldDeclared: {
+            seat: "East",
+            meld: { ConcealedKong: { tile: 31, seq: 63 } },
+            kong_score_deltas: [6, -2, -2, -2],
+          },
+        },
+      },
+      { viewer: null, seats, wallRemaining: 22 },
+    );
+    expect(spectatorKong.tile).toBeNull();
   });
 });
