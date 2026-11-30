@@ -234,6 +234,11 @@ chmod 755 "$app_dir/Contents/MacOS/Majjj"
 if command -v codesign >/dev/null 2>&1; then
   codesign --force --sign - "$app_dir"
 fi
+touch "$app_dir"
+lsregister_bin="${MAJJJ_LSREGISTER-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister}"
+if [ -n "$lsregister_bin" ] && [ -x "$lsregister_bin" ]; then
+  "$lsregister_bin" -f "$app_dir" >/dev/null 2>&1 || true
+fi
 echo "Installed Majjj.app -> $app_dir"
 if [ "$app_only" -eq 0 ]; then
   echo "Installed binary -> $HOME/Library/Application Support/majjj/bin/majjj"

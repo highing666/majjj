@@ -185,7 +185,7 @@ sync_remote_app() {
   local stage_dir
   stage_dir="$(mktemp -d)"
   trap 'rm -rf "$stage_dir"' RETURN
-  "$repo_root/scripts/install-local.sh" --app-only --app-dir "$stage_dir/Majjj.app" >/dev/null
+  MAJJJ_LSREGISTER="" "$repo_root/scripts/install-local.sh" --app-only --app-dir "$stage_dir/Majjj.app" >/dev/null
   ssh "$ssh_target" "mkdir -p \"\$HOME/Applications\" && rm -rf \"\$HOME/Applications/Majjj.app.tmp\""
   scp -rq "$stage_dir/Majjj.app" "${scp_target}:'Applications/Majjj.app.tmp'"
   ssh "$ssh_target" "

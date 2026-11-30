@@ -4,6 +4,10 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$repo_root"
 
+# Default to no-op LaunchServices registration across all tests so throwaway bundles
+# never pollute the host macOS LaunchServices DB unless a test passes a stub explicitly.
+export MAJJJ_LSREGISTER=""
+
 run_mac=1
 run_win=1
 while [ "$#" -gt 0 ]; do
@@ -152,6 +156,13 @@ exit 0
 EOF
   chmod +x "$bin_dir/codesign"
 
+  cat > "$bin_dir/lsregister" <<EOF
+#!/usr/bin/env bash
+printf 'lsregister %s\n' "\$*" >> "$log_dir/calls.log"
+exit "\${STUB_LSREGISTER_EXIT:-0}"
+EOF
+  chmod +x "$bin_dir/lsregister"
+
   cat > "$bin_dir/open" <<EOF
 #!/usr/bin/env bash
 printf 'open %s\n' "\$*" >> "$log_dir/calls.log"
@@ -288,6 +299,7 @@ EOF
 
   # 3a. install-local.sh layout & codesign
   HOME="$root/home" PATH="$root/bin:$PATH" \
+    MAJJJ_LSREGISTER="$root/bin/lsregister" \
     "$repo_root/scripts/install-local.sh" --bin "$root/stub-majjj"
 
   local installed_bin="$root/home/Library/Application Support/majjj/bin/majjj"
@@ -308,6 +320,18 @@ EOF
   assert_file_contains "$plist" "<string>Majjj</string>" "Info.plist CFBundleExecutable"
   assert_file_matches "$root/logs/calls.log" "^codesign --force --sign - --identifier com\\.majjj\\.launcher " "install-local must codesign binary with stable bundle identifier"
   assert_file_matches "$root/logs/calls.log" "^codesign --force --sign - ${app_dir}$" "install-local must codesign Majjj.app bundle"
+  assert_file_matches "$root/logs/calls.log" "^lsregister -f ${app_dir}$" "install-local must re-register Majjj.app with LaunchServices"
+
+  # 3a-2. Re-installing over an existing bundle refreshes outer .app mtime and stays non-fatal if lsregister fails
+  local stale_ref="$root/stale-ref"
+  touch -t 202001010000 "$stale_ref" "$app_dir"
+  : > "$root/logs/calls.log"
+  HOME="$root/home" PATH="$root/bin:$PATH" \
+    MAJJJ_LSREGISTER="$root/bin/lsregister" \
+    STUB_LSREGISTER_EXIT=1 \
+    "$repo_root/scripts/install-local.sh" --app-only
+  [ "$app_dir" -nt "$stale_ref" ] || fail "re-running install-local must touch outer Majjj.app directory to invalidate Finder/Dock icon cache"
+  assert_file_matches "$root/logs/calls.log" "^lsregister -f ${app_dir}$" "re-running install-local must call lsregister -f"
 
   # 3b. Cold start -> log rotation, --no-open, browser fallback
   mkdir -p "$root/home/Library/Logs/majjj"
@@ -598,6 +622,7 @@ EOF
   PATH="$root/bin:$PATH" \
     MAJJJ_DEPLOY_CONFIG="$root/deploy.local" \
     MAJJJ_BIN="$root/bin-v2" \
+    MAJJJ_LSREGISTER="$root/bin/lsregister" \
     STUB_CURL_MODE="healthy" \
     "$repo_root/scripts/deploy-partner.sh" --sync-app
 
@@ -607,6 +632,9 @@ EOF
   [ -f "$remote_app/Contents/Resources/Majjj.icns" ] || fail "--sync-app must deploy Majjj.icns"
   assert_file_contains "$remote_app/Contents/Info.plist" "<key>NSLocalNetworkUsageDescription</key>" "--sync-app Info.plist must include NSLocalNetworkUsageDescription"
   assert_file_matches "$root/logs/calls.log" "^codesign --force --sign - .*/Applications/Majjj\\.app\\.tmp$" "--sync-app must codesign Majjj.app remotely after scp"
+  if grep -Fq "lsregister" "$root/logs/calls.log"; then
+    fail "--sync-app local staging must not register throwaway Majjj.app with host LaunchServices"
+  fi
   cmp -s "$root/bin-v2" "$remote_bin_dir/majjj" || fail "--sync-app without --bin must deploy default binary"
   cmp -s "$root/bin-v1" "$remote_bin_dir/majjj.prev" || fail "--sync-app without --bin must backup previous binary"
 
