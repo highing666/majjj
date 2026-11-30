@@ -181,6 +181,7 @@ pwsh -File E:\majjj-llm\install-autostart.ps1 `
   - 2 路并发原生思考峰值：**`10,349 MiB / 12,288 MiB`**（GPU 利用率 `92%`，仍留约 `1.9 GiB` 安全余量，零 OOM）
 - **结构化合规与思考分离**：
   - 默认 `-ReasoningBudget 256` 全套冒烟 **9/9（`100%`）通过**（1 次热身 + 5 位真人化`牌友角色`顺序流式 + 1 次平淡巡沉默检查 + 2 路并发）：严格符合 `{ speak, mood, text }` `json_schema` 契约，**`100%`** 正常分离 `reasoning_content`（均长约 `867` 字），**`0` 例** `<think>` / `</think>` 泄漏至 `content` 或 `text`；平淡巡正确输出 `speak = false` 与空 `text`。
+  - **`ADR-0019` 多轮交替历史实测（2026-12-01，`--parallel 2 -c 16384 --reasoning-budget 256`）**：全套冒烟 **10/10（`100%`）通过**（5 角色顺序流式 avg TTFT `293.1 ms` / E2E `6,442.5 ms`；平淡巡沉默 `6,204.3 ms`；新增 `ADR-0019` 4 轮交替 `user`/`assistant` 防撞梗用例 `1/1` 合规——面对同桌已吐槽过的北风，小晚自主选择 `speak=false`、`mood=Nervous`，`think=1,027` 字，TTFT `556.4 ms`，JSON 首字 `6,017.4 ms`，E2E **`6,366.6 ms`**，零 `<think>` 泄漏且零复读；2 路并发 wall-clock **`7,679.8 ms`**）。
 - **延迟表现（`-ReasoningBudget 256`，`max_tokens = 512`）**：
   - 流式首字延迟（TTFT，5 角色）：avg **`286.4 ms`**（max `362.1 ms`）
   - JSON 正文首字（思考结束开始吐 JSON）：`5,410–5,723 ms`
