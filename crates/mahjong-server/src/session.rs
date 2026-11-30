@@ -22,10 +22,12 @@ use crate::ai_pool::{
     PendingAiJob, ScheduledWork,
 };
 use crate::banter::{
-    plan_banter_for_events, plan_delayed_followup_job, plan_quick_emote_reply,
-    plan_slow_think_nudge, schedule_chain_followup, BanterChainContext, BanterGuard,
-    BanterPlanContext, BanterSessionState, DelayedBanterFollowup, NudgeTurnKey, PendingBanterJob,
-    SlowThinkTicket, BANTER_CHAIN_REPLY_DELAY, STRONG_RECENCY_MAX_SEQ_DRIFT,
+    extract_banter_trigger_from_events, plan_ai_discard_checkin, plan_delayed_followup_job,
+    plan_hand_settled_banter, plan_human_meld_banter, plan_quick_emote_reply,
+    plan_slow_think_nudge, schedule_chain_followup, BanterChainContext, BanterEventTrigger,
+    BanterGuard, BanterPlanContext, BanterSessionState, DelayedBanterFollowup, DispatchedBanterJob,
+    NudgeTurnKey, PendingHighPriorityBanter, SlowThinkTicket, BANTER_CHAIN_REPLY_DELAY,
+    STRONG_RECENCY_MAX_SEQ_DRIFT,
 };
 use crate::banter_audio::{
     BanterAudioCache, BanterAudioSource, DispatchedTtsJob, PendingTtsJob, TtsGuard, TtsSessionState,
@@ -616,7 +618,6 @@ impl TableSession {
         active: &'a ActiveMatchState,
         seats: &'a [SeatInfo; 4],
         seat_generation: &'a [u64; 4],
-        in_flight_seats: [bool; 4],
         persona_memory: &'a PersonaMemoryStore,
     ) -> BanterPlanContext<'a> {
         BanterPlanContext {
@@ -625,7 +626,6 @@ impl TableSession {
             game: &active.game,
             seats,
             seat_generation,
-            in_flight_seats,
             persona_memory,
             banter_context: &active.banter_context,
         }
@@ -649,22 +649,107 @@ impl TableSession {
         }
         let seat_infos = self.seat_infos();
         let seat_generation = self.seat_generation;
-        let in_flight_seats = self.banter.in_flight_flags();
         let Some(active_mut) = self.active_match.as_mut() else {
             return;
         };
         active_mut
             .banter_context
             .observe_events(&active_mut.game, &seat_infos, emitted);
-        let ctx = Self::build_banter_plan_context(
-            active_mut,
-            &seat_infos,
-            &seat_generation,
-            in_flight_seats,
-            &self.persona_memory,
-        );
-        if let Some(job) = plan_banter_for_events(&ctx, emitted) {
-            let _ = self.banter.enqueue_banter_job(job);
+
+        let Some(trigger) =
+            extract_banter_trigger_from_events(&active_mut.game, &seat_infos, emitted)
+        else {
+            return;
+        };
+
+        match trigger {
+            BanterEventTrigger::HandSettled {
+                event_seq,
+                settlement,
+            } => {
+                // Immediately cancel any waiting 1s follow-up and abort any in-flight routine check-in
+                // so HandSettled claims the slot right away.
+                self.banter.clear_pending_followup();
+                let _ = self.banter.preempt_routine_in_flight();
+                if !self.banter.is_in_flight() {
+                    let ctx = Self::build_banter_plan_context(
+                        active_mut,
+                        &seat_infos,
+                        &seat_generation,
+                        &self.persona_memory,
+                    );
+                    if let Some(job) = plan_hand_settled_banter(&ctx, event_seq, *settlement) {
+                        let _ = self.banter.enqueue_banter_job(job);
+                    }
+                } else {
+                    let _ =
+                        self.banter
+                            .queue_high_priority(PendingHighPriorityBanter::HandSettled {
+                                match_id: active_mut.match_id,
+                                hand_generation: active_mut.hand_generation,
+                                event_seq,
+                                settlement,
+                            });
+                }
+            }
+            BanterEventTrigger::HumanMeld {
+                event_seq,
+                actor,
+                meld,
+                wall_remaining,
+            } => {
+                self.banter.clear_pending_followup();
+                if !self.banter.is_in_flight() {
+                    let ctx = Self::build_banter_plan_context(
+                        active_mut,
+                        &seat_infos,
+                        &seat_generation,
+                        &self.persona_memory,
+                    );
+                    if let Some(job) =
+                        plan_human_meld_banter(&ctx, event_seq, actor, meld, wall_remaining)
+                    {
+                        let _ = self.banter.enqueue_banter_job(job);
+                    }
+                } else {
+                    let _ = self
+                        .banter
+                        .queue_high_priority(PendingHighPriorityBanter::HumanMeld {
+                            match_id: active_mut.match_id,
+                            hand_generation: active_mut.hand_generation,
+                            event_seq,
+                            actor,
+                            meld,
+                            wall_remaining,
+                        });
+                }
+            }
+            BanterEventTrigger::RoutineAiDiscard {
+                event_seq,
+                speaker,
+                persona_id,
+                tile,
+                wall_remaining,
+            } => {
+                if self.banter.should_skip_routine_checkin() {
+                    return;
+                }
+                let ctx = Self::build_banter_plan_context(
+                    active_mut,
+                    &seat_infos,
+                    &seat_generation,
+                    &self.persona_memory,
+                );
+                let job = plan_ai_discard_checkin(
+                    &ctx,
+                    event_seq,
+                    speaker,
+                    persona_id,
+                    tile,
+                    wall_remaining,
+                );
+                let _ = self.banter.enqueue_banter_job(job);
+            }
         }
     }
 
@@ -1112,20 +1197,32 @@ impl TableSession {
         }
 
         if self.options.llm_client.is_some() {
-            let in_flight_seats = self.banter.in_flight_flags();
+            self.banter.clear_pending_followup();
             let active = self
                 .active_match
                 .as_ref()
                 .expect("active match checked above");
-            let ctx = Self::build_banter_plan_context(
-                active,
-                &seat_infos,
-                &self.seat_generation,
-                in_flight_seats,
-                &self.persona_memory,
-            );
-            if let Some(job) = plan_quick_emote_reply(&ctx, seat, emote) {
-                let _ = self.banter.enqueue_banter_job(job);
+            let event_seq = active.game.seq();
+            if !self.banter.is_in_flight() {
+                let ctx = Self::build_banter_plan_context(
+                    active,
+                    &seat_infos,
+                    &self.seat_generation,
+                    &self.persona_memory,
+                );
+                if let Some(job) = plan_quick_emote_reply(&ctx, event_seq, seat, emote) {
+                    let _ = self.banter.enqueue_banter_job(job);
+                }
+            } else {
+                let _ = self
+                    .banter
+                    .queue_high_priority(PendingHighPriorityBanter::QuickEmote {
+                        match_id: active.match_id,
+                        hand_generation: active.hand_generation,
+                        event_seq,
+                        sender: seat,
+                        emote,
+                    });
             }
         }
     }
@@ -1616,7 +1713,7 @@ impl TableSession {
         if let Some(attribution) = next_hand_attribution {
             active_mut.hand_attribution = attribution;
             active_mut.hand_generation += 1;
-            self.banter.clear_all_in_flight();
+            self.banter.cancel_all_in_flight();
         }
         let next_trigger = compute_ai_turn_trigger(&active_mut.game, &emitted);
         active_mut.ai_turn_trigger = next_trigger;
@@ -1921,7 +2018,7 @@ impl TableSession {
     pub(crate) fn fire_slow_think_nudge(
         &mut self,
         ticket: SlowThinkTicket,
-    ) -> Option<PendingBanterJob> {
+    ) -> Option<DispatchedBanterJob> {
         if !self.banter.consume_matching_nudge(ticket) {
             return None;
         }
@@ -1965,24 +2062,45 @@ impl TableSession {
             return None;
         }
 
-        let in_flight_seats = self.banter.in_flight_flags();
+        self.banter.clear_pending_followup();
+
+        if self.banter.is_in_flight() {
+            if self
+                .banter
+                .queue_high_priority(PendingHighPriorityBanter::SlowThinkNudge {
+                    match_id: ticket.match_id,
+                    hand_generation: ticket.hand_generation,
+                    event_seq: ticket.seq,
+                    target_seat: ticket.target_seat,
+                    target_seat_generation: ticket.target_seat_generation,
+                    random_pick,
+                })
+            {
+                self.banter.mark_turn_nudged(turn);
+            }
+            return None;
+        }
+
         let ctx = Self::build_banter_plan_context(
             active,
             &seat_infos,
             &self.seat_generation,
-            in_flight_seats,
             &self.persona_memory,
         );
-        let mut job = plan_slow_think_nudge(&ctx, ticket.target_seat, random_pick)?;
-        let job_id = self.banter.try_claim_seat(job.guard.seat)?;
-        job.guard.job_id = job_id;
+        let job = plan_slow_think_nudge(&ctx, ticket.target_seat, random_pick)?;
+        let dispatched = self.banter.dispatch_banter_job(job)?;
         self.banter.mark_turn_nudged(turn);
-        Some(job)
+        Some(dispatched)
     }
 
     fn collect_scheduled_work(&mut self) -> ScheduledWork {
         let pending_release = self.take_unscheduled_pending_release();
         let ai_jobs = self.collect_pending_ai_jobs();
+        if !self.banter.is_in_flight() && self.banter.has_pending_high_priority() {
+            if let Some(dispatched) = self.dequeue_pending_high_priority_banter() {
+                self.banter.pending_async.push(dispatched);
+            }
+        }
         let (async_banter, memory_notes) = self.banter.take_pending();
         let slow_think_nudge = self.collect_slow_think_nudge();
         ScheduledWork {
@@ -2067,14 +2185,145 @@ impl TableSession {
         })
     }
 
+    /// Validates and materializes the single pending high-priority banter trigger (if any) using
+    /// the LATEST `TableTranscript` and table state after the previous in-flight job releases the slot.
+    fn dequeue_pending_high_priority_banter(&mut self) -> Option<DispatchedBanterJob> {
+        let intent = self.banter.take_pending_high_priority()?;
+        self.options.llm_client.as_ref()?;
+        if self.banter.is_in_flight() {
+            return None;
+        }
+        let seat_infos = self.seat_infos();
+        let active = self.active_match.as_ref()?;
+
+        let job = match intent {
+            PendingHighPriorityBanter::HandSettled {
+                match_id,
+                hand_generation,
+                event_seq,
+                settlement,
+            } => {
+                let phase_ok =
+                    self.phase == TablePhase::InMatch || self.phase == TablePhase::Finished;
+                if !phase_ok
+                    || active.match_id != match_id
+                    || active.hand_generation != hand_generation
+                {
+                    return None;
+                }
+                let ctx = Self::build_banter_plan_context(
+                    active,
+                    &seat_infos,
+                    &self.seat_generation,
+                    &self.persona_memory,
+                );
+                plan_hand_settled_banter(&ctx, event_seq, *settlement)?
+            }
+            PendingHighPriorityBanter::HumanMeld {
+                match_id,
+                hand_generation,
+                event_seq,
+                actor,
+                meld,
+                wall_remaining,
+            } => {
+                if self.phase != TablePhase::InMatch
+                    || active.match_id != match_id
+                    || active.hand_generation != hand_generation
+                    || active.game.seq().saturating_sub(event_seq) > STRONG_RECENCY_MAX_SEQ_DRIFT
+                {
+                    return None;
+                }
+                let ctx = Self::build_banter_plan_context(
+                    active,
+                    &seat_infos,
+                    &self.seat_generation,
+                    &self.persona_memory,
+                );
+                plan_human_meld_banter(&ctx, event_seq, actor, meld, wall_remaining)?
+            }
+            PendingHighPriorityBanter::QuickEmote {
+                match_id,
+                hand_generation,
+                event_seq,
+                sender,
+                emote,
+            } => {
+                if self.phase != TablePhase::InMatch
+                    || active.match_id != match_id
+                    || active.hand_generation != hand_generation
+                    || active.game.seq().saturating_sub(event_seq) > STRONG_RECENCY_MAX_SEQ_DRIFT
+                {
+                    return None;
+                }
+                let ctx = Self::build_banter_plan_context(
+                    active,
+                    &seat_infos,
+                    &self.seat_generation,
+                    &self.persona_memory,
+                );
+                plan_quick_emote_reply(&ctx, event_seq, sender, emote)?
+            }
+            PendingHighPriorityBanter::SlowThinkNudge {
+                match_id,
+                hand_generation,
+                event_seq,
+                target_seat,
+                target_seat_generation,
+                random_pick,
+            } => {
+                if self.phase != TablePhase::InMatch
+                    || !self.banter.slow_think_nudge_enabled
+                    || active.match_id != match_id
+                    || active.hand_generation != hand_generation
+                    || active.game.seq() != event_seq
+                    || active.pending_release.is_some()
+                {
+                    return None;
+                }
+                let target_slot = &self.seats[target_seat.index()];
+                if target_slot.info.kind != SeatKind::Human
+                    || target_slot.info.ai_assisted
+                    || !target_slot.info.connected
+                    || self.seat_generation[target_seat.index()] != target_seat_generation
+                {
+                    return None;
+                }
+                let target_view = active.game.project_view(target_seat);
+                if target_view.phase != PublicPhase::Playing || target_view.legal_actions.is_empty()
+                {
+                    return None;
+                }
+                let ctx = Self::build_banter_plan_context(
+                    active,
+                    &seat_infos,
+                    &self.seat_generation,
+                    &self.persona_memory,
+                );
+                plan_slow_think_nudge(&ctx, target_seat, random_pick)?
+            }
+        };
+
+        self.banter.dispatch_banter_job(job)
+    }
+
     /// Materializes a deferred follow-up banter job AFTER the `~1s` delay elapses:
     /// verifies match/hand/seq freshness, selects 1 currently idle AI not yet in `spoken_seats`,
     /// claims its in-flight slot, and builds a fresh 6-block prompt from the latest table state.
     pub(crate) fn begin_delayed_followup(
         &mut self,
         followup: DelayedBanterFollowup,
-    ) -> Option<PendingBanterJob> {
+    ) -> Option<DispatchedBanterJob> {
+        if !self
+            .banter
+            .consume_matching_followup(followup.followup_generation)
+        {
+            return None;
+        }
         self.options.llm_client.as_ref()?;
+        if self.banter.is_in_flight() || self.banter.has_pending_high_priority() {
+            return None;
+        }
         let phase_ok = self.phase == TablePhase::InMatch
             || (followup.chain.hands_revealed && self.phase == TablePhase::Finished);
         if !phase_ok {
@@ -2100,7 +2349,6 @@ impl TableSession {
         }
 
         let seat_infos = self.seat_infos();
-        let in_flight_seats = self.banter.in_flight_flags();
         let active = self.active_match.as_ref()?;
         if active.match_id != followup.match_id
             || active.hand_generation != followup.hand_generation
@@ -2122,13 +2370,10 @@ impl TableSession {
             active,
             &seat_infos,
             &self.seat_generation,
-            in_flight_seats,
             &self.persona_memory,
         );
-        let mut job = plan_delayed_followup_job(&ctx, &followup)?;
-        let job_id = self.banter.try_claim_seat(job.guard.seat)?;
-        job.guard.job_id = job_id;
-        Some(job)
+        let job = plan_delayed_followup_job(&ctx, &followup)?;
+        self.banter.dispatch_banter_job(job)
     }
 
     pub(crate) fn commit_banter_result(
@@ -2137,8 +2382,19 @@ impl TableSession {
         chain: Option<BanterChainContext>,
         result: Result<BanterOutput, LlmError>,
     ) -> BanterCommitOutcome {
-        // Always release this job's in-flight slot (no-op if superseded by a newer hand/job).
-        self.banter.release_seat(guard.seat, guard.job_id);
+        // Release the table-wide slot ONLY if it still matches `guard.job_id`.
+        // If this job was already superseded/preempted/cancelled, drop its result without touching newer state.
+        if !self.banter.release_active_slot(guard.job_id) {
+            if let Ok(output) = result {
+                emit_banter_commit_debug_log(
+                    guard.seat,
+                    guard.persona_id,
+                    &output,
+                    "dropped_stale",
+                );
+            }
+            return BanterCommitOutcome::default();
+        }
 
         let phase_ok = self.phase == TablePhase::InMatch
             || (guard.allow_finished_phase && self.phase == TablePhase::Finished);
@@ -2147,6 +2403,9 @@ impl TableSession {
             .as_ref()
             .is_some_and(|active| active.match_id == guard.match_id);
 
+        let mut tts_job = None;
+        let mut spoken_for_followup = None;
+
         match result {
             Err(err) => {
                 if phase_ok && match_ok {
@@ -2154,7 +2413,6 @@ impl TableSession {
                         self.broadcast_all(notice);
                     }
                 }
-                BanterCommitOutcome::default()
             }
             Ok(output) => {
                 if let Some(notice) = self.banter.record_llm_recovery() {
@@ -2168,10 +2426,7 @@ impl TableSession {
                         &output,
                         "dropped_stale",
                     );
-                    return BanterCommitOutcome::default();
-                }
-
-                if !output.speak {
+                } else if !output.speak {
                     let seat_info = &mut self.seats[guard.seat.index()].info;
                     let outcome = if seat_info.mood != Some(output.mood) {
                         seat_info.mood = Some(output.mood);
@@ -2185,84 +2440,105 @@ impl TableSession {
                         "silent_noop"
                     };
                     emit_banter_commit_debug_log(guard.seat, guard.persona_id, &output, outcome);
-                    return BanterCommitOutcome::default();
-                }
+                } else {
+                    emit_banter_commit_debug_log(guard.seat, guard.persona_id, &output, "spoken");
 
-                emit_banter_commit_debug_log(guard.seat, guard.persona_id, &output, "spoken");
+                    let now = tokio::time::Instant::now();
+                    let (banter_id, seat_banter_generation) =
+                        self.tts.allocate_banter_id(guard.seat);
+                    self.cancel_in_flight_tts_for_seat(guard.seat, false);
+                    self.seats[guard.seat.index()].info.mood = Some(output.mood);
+                    self.broadcast_all(ServerMessage::TableBanter {
+                        banter_id: banter_id.clone(),
+                        seat: guard.seat,
+                        persona_id: guard.persona_id,
+                        mood: output.mood,
+                        text: output.text.clone(),
+                        event_seq: guard.event_seq,
+                        reply_to_seat: guard.reply_to_seat,
+                    });
 
-                let now = tokio::time::Instant::now();
-                let (banter_id, seat_banter_generation) = self.tts.allocate_banter_id(guard.seat);
-                self.cancel_in_flight_tts_for_seat(guard.seat, false);
-                self.seats[guard.seat.index()].info.mood = Some(output.mood);
-                self.broadcast_all(ServerMessage::TableBanter {
-                    banter_id: banter_id.clone(),
-                    seat: guard.seat,
-                    persona_id: guard.persona_id,
-                    mood: output.mood,
-                    text: output.text.clone(),
-                    event_seq: guard.event_seq,
-                    reply_to_seat: guard.reply_to_seat,
-                });
-
-                let seat_infos = self.seat_infos();
-                if let Some(active_mut) = self.active_match.as_mut() {
-                    let anchor = format_view_anchor(&active_mut.game.project_view(guard.seat));
-                    let speaker_name = seat_display_name(&seat_infos, guard.seat);
-                    active_mut.banter_context.record_banter(
-                        guard.seat,
-                        speaker_name,
-                        output.mood,
-                        output.text.clone(),
-                        anchor,
-                    );
-                }
-
-                let tts_job = if self.tts.should_dispatch(now) {
-                    let deadline_ms = if guard.allow_finished_phase {
-                        TTS_SETTLEMENT_DEADLINE_MS
-                    } else {
-                        TTS_IN_HAND_DEADLINE_MS
-                    };
-                    let job = PendingTtsJob {
-                        guard: TtsGuard {
-                            banter_id: banter_id.clone(),
-                            match_id: guard.match_id,
-                            hand_generation: guard.hand_generation,
-                            seat: guard.seat,
-                            seat_generation: guard.seat_generation,
-                            seat_banter_generation,
-                            persona_id: guard.persona_id,
-                            allow_finished_phase: guard.allow_finished_phase,
-                        },
-                        request: TtsSynthesisRequest::new_stream(
-                            banter_id,
-                            guard.persona_id,
+                    let seat_infos = self.seat_infos();
+                    if let Some(active_mut) = self.active_match.as_mut() {
+                        let anchor = format_view_anchor(&active_mut.game.project_view(guard.seat));
+                        let speaker_name = seat_display_name(&seat_infos, guard.seat);
+                        active_mut.banter_context.record_banter(
+                            guard.seat,
+                            speaker_name,
                             output.mood,
                             output.text.clone(),
+                            anchor,
+                        );
+                    }
+
+                    tts_job = if self.tts.should_dispatch(now) {
+                        let deadline_ms = if guard.allow_finished_phase {
+                            TTS_SETTLEMENT_DEADLINE_MS
+                        } else {
+                            TTS_IN_HAND_DEADLINE_MS
+                        };
+                        let job = PendingTtsJob {
+                            guard: TtsGuard {
+                                banter_id: banter_id.clone(),
+                                match_id: guard.match_id,
+                                hand_generation: guard.hand_generation,
+                                seat: guard.seat,
+                                seat_generation: guard.seat_generation,
+                                seat_banter_generation,
+                                persona_id: guard.persona_id,
+                                allow_finished_phase: guard.allow_finished_phase,
+                            },
+                            request: TtsSynthesisRequest::new_stream(
+                                banter_id,
+                                guard.persona_id,
+                                output.mood,
+                                output.text.clone(),
+                                deadline_ms,
+                            ),
+                            dispatched_at: now,
                             deadline_ms,
-                        ),
-                        dispatched_at: now,
-                        deadline_ms,
+                        };
+                        self.enqueue_tts_job(job, now)
+                    } else {
+                        None
                     };
-                    self.enqueue_tts_job(job, now)
-                } else {
-                    None
-                };
 
-                let followup = chain.and_then(|chain| {
-                    let current_seq = self.active_match.as_ref()?.game.seq();
-                    schedule_chain_followup(
-                        guard,
-                        output.mood,
-                        &output.text,
-                        chain,
-                        current_seq,
-                        BANTER_CHAIN_REPLY_DELAY,
-                    )
-                });
-
-                BanterCommitOutcome { followup, tts_job }
+                    spoken_for_followup = Some((output.mood, output.text));
+                }
             }
+        }
+
+        // Priority: drain pending high-priority trigger FIRST (using the just-updated transcript);
+        // only schedule a 1s delayed follow-up when no valid high-priority job takes the slot.
+        if let Some(next_job) = self.dequeue_pending_high_priority_banter() {
+            return BanterCommitOutcome {
+                next_job: Some(next_job),
+                followup: None,
+                tts_job,
+            };
+        }
+
+        let seat_infos = self.seat_infos();
+        let followup = spoken_for_followup.and_then(|(mood, text)| {
+            let chain = chain?;
+            let current_seq = self.active_match.as_ref()?.game.seq();
+            let mut scheduled = schedule_chain_followup(
+                &seat_infos,
+                guard,
+                mood,
+                &text,
+                chain,
+                current_seq,
+                BANTER_CHAIN_REPLY_DELAY,
+            )?;
+            scheduled.followup_generation = self.banter.arm_delayed_followup();
+            Some(scheduled)
+        });
+
+        BanterCommitOutcome {
+            next_job: None,
+            followup,
+            tts_job,
         }
     }
 
@@ -2554,6 +2830,7 @@ impl TableSession {
 
 #[derive(Default)]
 pub(crate) struct BanterCommitOutcome {
+    pub next_job: Option<DispatchedBanterJob>,
     pub followup: Option<DelayedBanterFollowup>,
     pub tts_job: Option<DispatchedTtsJob>,
 }

@@ -330,6 +330,8 @@ async fn banter_broadcasts_immediately_without_waiting_on_tts_and_synthesizes_on
             mood: PersonaMood::Plotting,
             text: "开局这牌有点东西！".to_string(),
         })),
+        // b-1 1s follow-up stays silent so the table returns idle before East discards 1m.
+        PlannedReply::Immediate(Ok(BanterOutput::silent(PersonaMood::Deadpan))),
         // 2. South post-Pon discard self-check-in (b-2)
         PlannedReply::Immediate(Ok(BanterOutput {
             speak: true,
@@ -402,6 +404,12 @@ async fn banter_broadcasts_immediately_without_waiting_on_tts_and_synthesizes_on
         runtime.get_banter_audio("b-1").as_deref(),
         Some(wav_emote.as_slice())
     );
+
+    // Let b-1's 1s delayed follow-up beat elapse (silent) so South's routine discard check-in is eligible.
+    tokio::time::advance(Duration::from_millis(1100)).await;
+    yield_tasks().await;
+    let _ = east.drain_all();
+    let _ = observer.drain_all();
 
     // East discards 1m -> South Pons 1m and immediately discards (b-2). LLM is immediate while TTS takes 1200ms.
     // TableBanter AND South's discard must proceed IMMEDIATELY at t=0 without waiting 1200ms!

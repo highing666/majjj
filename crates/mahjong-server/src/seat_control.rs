@@ -109,7 +109,7 @@ impl TableSession {
     pub(crate) fn bump_seat_generation(&mut self, seat: Seat) -> u64 {
         let idx = seat.index();
         self.seat_generation[idx] += 1;
-        self.banter.clear_in_flight_seat(seat);
+        self.banter.cancel_in_flight_for_seat(seat);
         self.banter.clear_nudge_for_seat(seat);
         self.cancel_in_flight_tts_for_seat(seat, true);
         self.seat_generation[idx]
