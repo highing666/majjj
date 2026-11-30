@@ -431,8 +431,12 @@ try {
         -ReqTimeoutSec $TimeoutSec `
         -ReqMaxTokens $MaxTokens `
         -HistoryMessages $MultiTurnCase.HistoryMessages
+    if ($MultiTurnRes.Speak -and $MultiTurnRes.Text -match '冻坏了') {
+        throw "多轮历史防撞梗验证失败：模型在 speak=true 时复读了前文旧梗「冻坏了」（text=「$($MultiTurnRes.Text)」）。"
+    }
     Write-Host ("[smoke] [PASS] {0} | speak={1} | [{2}] 「{3}」 (think={4}字, TTFT={5}ms, JSON={6}ms, E2E={7}ms)" -f $MultiTurnCase.Name, $MultiTurnRes.Speak, $MultiTurnRes.Mood, $MultiTurnRes.Text, $MultiTurnRes.ReasoningChars, $MultiTurnRes.TtftMs, $MultiTurnRes.ContentFirstMs, $MultiTurnRes.E2eMs)
 } catch {
+    $MultiTurnRes = $null
     $Failures++
     Write-Error "[smoke] [FAIL] $($MultiTurnCase.Name): $($_.Exception.Message)" -ErrorAction Continue
 }

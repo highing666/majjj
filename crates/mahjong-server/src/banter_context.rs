@@ -19,7 +19,7 @@ use crate::banter::{
     format_hand_facts_zh, format_meld_view_zh, format_mood_zh, format_own_hand, format_tile_zh,
     format_win_kind_zh, DEDUP_CURRENT_MATCH_WINDOW,
 };
-use crate::llm::{BanterHistoryMessage, BanterMessageRole, BanterOutput};
+use crate::llm::{normalize_alternating_history, BanterHistoryMessage, BanterOutput};
 use crate::persona::{PersonaId, PersonaMood};
 use crate::persona_memory::PersonaMemoryStore;
 use crate::protocol::{QuickEmote, SeatInfo, SeatKind};
@@ -30,10 +30,6 @@ pub const TABLE_TRANSCRIPT_CAPACITY: usize = 24;
 
 /// Maximum number of public spoken banter lines carried in memory across match boundaries (`ADR-0019`, 6–8 window).
 pub const CROSS_MATCH_TAIL_CAPACITY: usize = 8;
-
-/// Minimal bridge `user` turn inserted between consecutive own `assistant` turns (or before an
-/// opening `assistant` turn) so projected multi-turn history strictly alternates.
-const PROJECTED_MULTITURN_BRIDGE_USER: &str = "（牌局继续推进）";
 
 /// Maximum settled hands rendered verbatim in Block 1 chronicle to stay concise on long FreeTables.
 const MAX_CHRONICLE_HANDS_IN_PROMPT: usize = 12;
@@ -801,8 +797,7 @@ impl TableTranscript {
         speaker: Seat,
         speaker_persona_id: PersonaId,
     ) -> Vec<BanterHistoryMessage> {
-        let mut turns: Vec<BanterHistoryMessage> = Vec::new();
-        for entry in &self.entries {
+        let raw = self.entries.iter().map(|entry| {
             if let TranscriptEntryKind::Banter {
                 persona_id,
                 mood,
@@ -810,16 +805,9 @@ impl TableTranscript {
             } = &entry.kind
             {
                 if entry.seat == speaker && *persona_id == speaker_persona_id {
-                    let needs_bridge = turns
-                        .last()
-                        .is_none_or(|last| last.role == BanterMessageRole::Assistant);
-                    if needs_bridge {
-                        turns.push(BanterHistoryMessage::user(PROJECTED_MULTITURN_BRIDGE_USER));
-                    }
                     let json = serde_json::to_string(&BanterOutput::spoken(*mood, text.clone()))
                         .expect("BanterOutput serialization never fails");
-                    turns.push(BanterHistoryMessage::assistant(json));
-                    continue;
+                    return BanterHistoryMessage::assistant(json);
                 }
             }
 
@@ -839,16 +827,9 @@ impl TableTranscript {
                     format!("[{}] {rel} {name} 发了快捷互动：「{text}」", entry.anchor)
                 }
             };
-            if let Some(last) = turns.last_mut() {
-                if last.role == BanterMessageRole::User {
-                    last.content.push('\n');
-                    last.content.push_str(&line);
-                    continue;
-                }
-            }
-            turns.push(BanterHistoryMessage::user(line));
-        }
-        turns
+            BanterHistoryMessage::user(line)
+        });
+        normalize_alternating_history(raw)
     }
 
     /// Extracts the most recent `limit` public spoken `TableBanter` entries in chronological order

@@ -174,33 +174,29 @@ pub(crate) struct NudgeTurnKey {
 /// job is in-flight. Prompts are NOT pre-built here; they are materialized fresh from the latest
 /// `TableTranscript` and table state only when the active slot is released.
 #[derive(Debug, Clone)]
-pub(crate) enum PendingHighPriorityBanter {
+pub(crate) struct PendingHighPriorityBanter {
+    pub match_id: u64,
+    pub hand_generation: u64,
+    pub event_seq: u64,
+    pub kind: PendingHighPriorityBanterKind,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum PendingHighPriorityBanterKind {
     HandSettled {
-        match_id: u64,
-        hand_generation: u64,
-        event_seq: u64,
         settlement: Box<HandSettlement>,
     },
     HumanMeld {
-        match_id: u64,
-        hand_generation: u64,
-        event_seq: u64,
         actor: Seat,
         /// Privacy-sanitized meld view (`ConcealedKong.tile` is always `None`).
         meld: MeldView,
         wall_remaining: u8,
     },
     QuickEmote {
-        match_id: u64,
-        hand_generation: u64,
-        event_seq: u64,
         sender: Seat,
         emote: QuickEmote,
     },
     SlowThinkNudge {
-        match_id: u64,
-        hand_generation: u64,
-        event_seq: u64,
         target_seat: Seat,
         target_seat_generation: u64,
         random_pick: u64,
@@ -321,16 +317,25 @@ impl BanterSessionState {
     /// newer mid-hand high-priority events overwrite older mid-hand high-priority events.
     /// Returns `true` if stored, `false` if rejected because a `HandSettled` is already pending.
     pub(crate) fn queue_high_priority(&mut self, intent: PendingHighPriorityBanter) -> bool {
-        if !matches!(intent, PendingHighPriorityBanter::HandSettled { .. })
-            && matches!(
-                self.pending_high_priority,
-                Some(PendingHighPriorityBanter::HandSettled { .. })
+        if !matches!(
+            intent.kind,
+            PendingHighPriorityBanterKind::HandSettled { .. }
+        ) && self.pending_high_priority.as_ref().is_some_and(|pending| {
+            matches!(
+                pending.kind,
+                PendingHighPriorityBanterKind::HandSettled { .. }
             )
-        {
+        }) {
             return false;
         }
         self.pending_high_priority = Some(intent);
         true
+    }
+
+    /// Discards any queued pending high-priority intent (e.g. stale mid-hand triggers when
+    /// `HandSettled` preempts a routine check-in and dispatches immediately).
+    pub(crate) fn clear_pending_high_priority(&mut self) {
+        self.pending_high_priority = None;
     }
 
     pub(crate) fn take_pending_high_priority(&mut self) -> Option<PendingHighPriorityBanter> {
@@ -394,14 +399,8 @@ impl BanterSessionState {
         }
     }
 
-    /// If the currently in-flight job is a routine `AiDiscard` check-in, immediately invalidates
-    /// its slot and signals cancellation so `HandSettled` can claim the slot immediately.
-    pub(crate) fn preempt_routine_in_flight(&mut self) -> bool {
-        if self
-            .in_flight
-            .as_ref()
-            .is_some_and(|slot| slot.kind == BanterJobKind::RoutineCheckin)
-        {
+    fn cancel_in_flight_if(&mut self, predicate: impl FnOnce(&InFlightBanterSlot) -> bool) -> bool {
+        if self.in_flight.as_ref().is_some_and(predicate) {
             if let Some(slot) = self.in_flight.take() {
                 let _ = slot.cancel_tx.send(true);
                 self.pending_async
@@ -412,19 +411,15 @@ impl BanterSessionState {
         false
     }
 
+    /// If the currently in-flight job is a routine `AiDiscard` check-in, immediately invalidates
+    /// its slot and signals cancellation so `HandSettled` can claim the slot immediately.
+    pub(crate) fn preempt_routine_in_flight(&mut self) -> bool {
+        self.cancel_in_flight_if(|slot| slot.kind == BanterJobKind::RoutineCheckin)
+    }
+
     /// Cancels and clears the table-wide in-flight slot if it belongs to `seat`.
     pub(crate) fn cancel_in_flight_for_seat(&mut self, seat: Seat) {
-        if self
-            .in_flight
-            .as_ref()
-            .is_some_and(|slot| slot.seat == seat)
-        {
-            if let Some(slot) = self.in_flight.take() {
-                let _ = slot.cancel_tx.send(true);
-                self.pending_async
-                    .retain(|dispatched| dispatched.job.guard.job_id != slot.job_id);
-            }
-        }
+        let _ = self.cancel_in_flight_if(|slot| slot.seat == seat);
     }
 
     /// Cancels and clears any active in-flight banter task, unspawned jobs, pending high-priority intent,
@@ -442,10 +437,12 @@ impl BanterSessionState {
         self.slow_think_nudge_enabled = enabled;
         if !enabled {
             self.active_slow_think_nudge = None;
-            if matches!(
-                self.pending_high_priority,
-                Some(PendingHighPriorityBanter::SlowThinkNudge { .. })
-            ) {
+            if self.pending_high_priority.as_ref().is_some_and(|pending| {
+                matches!(
+                    pending.kind,
+                    PendingHighPriorityBanterKind::SlowThinkNudge { .. }
+                )
+            }) {
                 self.pending_high_priority = None;
             }
         }
@@ -462,11 +459,13 @@ impl BanterSessionState {
         {
             self.active_slow_think_nudge = None;
         }
-        if matches!(
-            self.pending_high_priority,
-            Some(PendingHighPriorityBanter::SlowThinkNudge { target_seat, .. })
-                if target_seat == seat
-        ) {
+        if self.pending_high_priority.as_ref().is_some_and(|pending| {
+            matches!(
+                pending.kind,
+                PendingHighPriorityBanterKind::SlowThinkNudge { target_seat, .. }
+                    if target_seat == seat
+            )
+        }) {
             self.pending_high_priority = None;
         }
     }

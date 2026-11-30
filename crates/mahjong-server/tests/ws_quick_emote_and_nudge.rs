@@ -4,63 +4,19 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 
 use common::{
-    connect_and_hello, http_get, no_reaction_wall, recv_msg, recv_snapshot, send_msg,
-    ScriptedLlmClient, TempDirGuard,
+    connect_and_hello, emote_nudge_responder, http_get, no_reaction_wall, recv_msg, recv_snapshot,
+    send_msg, ScriptedLlmClient, TempDirGuard,
 };
 use hyper::StatusCode;
 use mahjong_ai::AiDifficulty;
 use mahjong_core::{MatchMode, PresetWallProvider, Seat};
 use mahjong_server::history_dto::PreferencesData;
-use mahjong_server::llm::{BanterGenerationRequest, BanterOutput, LlmError};
 use mahjong_server::pacing::PacingMode;
-use mahjong_server::persona::PersonaMood;
 use mahjong_server::protocol::{
     ClientMessage, QuickEmote, SeatKind, SeatingRule, ServerMessage, TablePace, TablePhase,
 };
 use mahjong_server::session::{BoxedWallProvider, TableOptions, WallProviderFactory};
 use mahjong_server::ServerConfig;
-
-fn emote_nudge_responder(request: &BanterGenerationRequest) -> Result<BanterOutput, LlmError> {
-    let user_prompt = &request.user_prompt;
-    if user_prompt.contains("牌友接茬判断") {
-        return Ok(BanterOutput::silent(PersonaMood::Deadpan));
-    }
-    let (mood, text) = if user_prompt.contains("快捷互动回应") {
-        let header = user_prompt.lines().next().unwrap_or(user_prompt);
-        let matched = QuickEmote::ALL.iter().find(|e| header.contains(e.label()));
-        let reply = match matched {
-            Some(QuickEmote::HurryUp) => {
-                format!("喊「{}」也没用，容我想清楚！", QuickEmote::HurryUp.label())
-            }
-            Some(QuickEmote::GoingBig) => {
-                format!("「{}」？先把听口亮出来瞧瞧！", QuickEmote::GoingBig.label())
-            }
-            Some(QuickEmote::SpareMe) => format!(
-                "装可怜喊「{}」，手底肯定藏大牌！",
-                QuickEmote::SpareMe.label()
-            ),
-            Some(QuickEmote::IsThatIt) => {
-                format!("少来「{}」，待会儿教你做人！", QuickEmote::IsThatIt.label())
-            }
-            Some(QuickEmote::NicePlay) => {
-                format!("谢夸「{}」，这波纯属基本功！", QuickEmote::NicePlay.label())
-            }
-            Some(QuickEmote::DealerRigged) => format!(
-                "别冤枉「{}」，纯粹是你脸黑！",
-                QuickEmote::DealerRigged.label()
-            ),
-            None => "这波互动有点意思，接着打！".to_string(),
-        };
-        (PersonaMood::Smug, reply)
-    } else {
-        return Ok(BanterOutput::silent(PersonaMood::Deadpan));
-    };
-    Ok(BanterOutput {
-        speak: true,
-        mood,
-        text,
-    })
-}
 
 fn no_reaction_factory() -> WallProviderFactory {
     let wall = no_reaction_wall();

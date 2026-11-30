@@ -406,6 +406,11 @@ test('smoke-test.ps1 verifies /health, /props (8K/slot + thinking separation), s
   assert.match(content, /role\s*=\s*'assistant'/, 'must test multi-turn alternating assistant history turn');
   assert.ok(content.includes('北风'), 'multi-turn smoke case must simulate prior table chatter about a repeated tile');
   assert.ok(content.includes('话题翻篇'), 'smoke-test.ps1 must exercise topic-turn-page guidance');
+  assert.match(
+    content,
+    /\$MultiTurnRes\.Speak\s+-and\s+\$MultiTurnRes\.Text\s+-match\s+'[^']*冻坏了[^']*'/,
+    'smoke-test.ps1 section 4b must verify that $MultiTurnRes.Text does not repeat the prior "冻坏了" joke when Speak is true',
+  );
 });
 
 test('docs/windows-llm-deployment.md documents all scripts, 8K/slot native thinking flags, reasoning budget tuning, model swap, troubleshooting, and BENDER benchmark summary', () => {

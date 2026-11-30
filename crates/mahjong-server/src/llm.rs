@@ -92,9 +92,45 @@ impl BanterHistoryMessage {
     }
 }
 
-/// Minimal bridge turn inserted when defensive alternation normalization sees an opening or
+/// Minimal bridge turn inserted when alternation normalization sees an opening or
 /// consecutive `assistant` turn with no intervening `user` turn.
-const MULTITURN_BRIDGE_USER_CONTENT: &str = "（牌局继续推进）";
+pub(crate) const MULTITURN_BRIDGE_USER_CONTENT: &str = "（牌局继续推进）";
+
+/// Normalizes an ordered sequence of dialogue turns into strictly alternating `User` / `Assistant`
+/// history: drops blank entries, coalesces consecutive `User` turns with `'\n'`, and inserts
+/// [`MULTITURN_BRIDGE_USER_CONTENT`] before an opening or consecutive `Assistant` turn.
+pub(crate) fn normalize_alternating_history(
+    raw: impl IntoIterator<Item = BanterHistoryMessage>,
+) -> Vec<BanterHistoryMessage> {
+    let mut normalized: Vec<BanterHistoryMessage> = Vec::new();
+    for msg in raw {
+        if msg.content.trim().is_empty() {
+            continue;
+        }
+        match msg.role {
+            BanterMessageRole::User => {
+                if let Some(last) = normalized.last_mut() {
+                    if last.role == BanterMessageRole::User {
+                        last.content.push('\n');
+                        last.content.push_str(&msg.content);
+                        continue;
+                    }
+                }
+                normalized.push(msg);
+            }
+            BanterMessageRole::Assistant => {
+                let needs_bridge = normalized
+                    .last()
+                    .is_none_or(|last| last.role == BanterMessageRole::Assistant);
+                if needs_bridge {
+                    normalized.push(BanterHistoryMessage::user(MULTITURN_BRIDGE_USER_CONTENT));
+                }
+                normalized.push(msg);
+            }
+        }
+    }
+    normalized
+}
 
 /// Structured request for generating one persona banter line (`牌桌台词`).
 #[derive(Debug, Clone, PartialEq)]
@@ -538,33 +574,7 @@ fn clamp_banter_text_chars(text: String) -> String {
 }
 
 fn build_alternating_chat_messages(request: &BanterGenerationRequest) -> Vec<serde_json::Value> {
-    let mut normalized: Vec<BanterHistoryMessage> = Vec::with_capacity(request.history.len() + 2);
-    for msg in &request.history {
-        if msg.content.trim().is_empty() {
-            continue;
-        }
-        match msg.role {
-            BanterMessageRole::User => {
-                if let Some(last) = normalized.last_mut() {
-                    if last.role == BanterMessageRole::User {
-                        last.content.push('\n');
-                        last.content.push_str(&msg.content);
-                        continue;
-                    }
-                }
-                normalized.push(msg.clone());
-            }
-            BanterMessageRole::Assistant => {
-                let needs_bridge = normalized
-                    .last()
-                    .is_none_or(|last| last.role == BanterMessageRole::Assistant);
-                if needs_bridge {
-                    normalized.push(BanterHistoryMessage::user(MULTITURN_BRIDGE_USER_CONTENT));
-                }
-                normalized.push(msg.clone());
-            }
-        }
-    }
+    let mut normalized = normalize_alternating_history(request.history.iter().cloned());
 
     if let Some(last) = normalized.last_mut() {
         if last.role == BanterMessageRole::User {

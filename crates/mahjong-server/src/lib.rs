@@ -25,6 +25,7 @@ mod seat_control;
 pub mod security;
 pub mod server;
 pub mod session;
+mod session_banter;
 pub mod static_assets;
 pub mod storage;
 pub mod tts;

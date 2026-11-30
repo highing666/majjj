@@ -1,77 +1,21 @@
 mod common;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{no_reaction_wall, yield_tasks, ScriptedLlmClient, TempDirGuard, VirtualClient};
+use common::{
+    emote_nudge_responder, no_reaction_wall, yield_tasks, ScriptedLlmClient, TempDirGuard,
+    VirtualClient,
+};
 use mahjong_ai::AiDifficulty;
 use mahjong_core::{MatchMode, PlayerAction, PresetWallProvider, Seat};
 use mahjong_server::banter::{QUICK_EMOTE_COOLDOWN, SLOW_THINK_NUDGE_DELAY};
-use mahjong_server::llm::{BanterGenerationRequest, BanterOutput, LlmError};
 use mahjong_server::pacing::PacingMode;
-use mahjong_server::persona::PersonaMood;
 use mahjong_server::protocol::{
     ClientMessage, QuickEmote, SeatingRule, ServerMessage, TablePace, TablePhase,
 };
 use mahjong_server::session::{BoxedWallProvider, TableOptions, TableRuntime, WallProviderFactory};
 use tokio::sync::Notify;
-
-fn emote_nudge_responder(request: &BanterGenerationRequest) -> Result<BanterOutput, LlmError> {
-    static NUDGE_SEQ: AtomicUsize = AtomicUsize::new(0);
-    const NUDGE_LINES: [&str; 4] = [
-        "哟，这手牌是要算出花来吗？慢慢想别着急！",
-        "茶都泡凉两壶了，大佬这手到底出哪张呀？",
-        "盯着牌面瞅半天，莫非在暗搓清一色大招？",
-        "别纠结啦，随手拍张风牌出来透透气呗！",
-    ];
-
-    let user_prompt = &request.user_prompt;
-    if user_prompt.contains("牌友接茬判断") {
-        return Ok(BanterOutput::silent(PersonaMood::Deadpan));
-    }
-    let (mood, text) = if user_prompt.contains("慢思考催牌调侃") {
-        let idx = NUDGE_SEQ.fetch_add(1, Ordering::Relaxed);
-        (
-            PersonaMood::Mocking,
-            NUDGE_LINES[idx % NUDGE_LINES.len()].to_string(),
-        )
-    } else if user_prompt.contains("快捷互动回应") {
-        let header = user_prompt.lines().next().unwrap_or(user_prompt);
-        let matched = QuickEmote::ALL.iter().find(|e| header.contains(e.label()));
-        let reply = match matched {
-            Some(QuickEmote::HurryUp) => {
-                format!("喊「{}」也没用，容我想清楚！", QuickEmote::HurryUp.label())
-            }
-            Some(QuickEmote::GoingBig) => {
-                format!("「{}」？先把听口亮出来瞧瞧！", QuickEmote::GoingBig.label())
-            }
-            Some(QuickEmote::SpareMe) => format!(
-                "装可怜喊「{}」，手底肯定藏大牌！",
-                QuickEmote::SpareMe.label()
-            ),
-            Some(QuickEmote::IsThatIt) => {
-                format!("少来「{}」，待会儿教你做人！", QuickEmote::IsThatIt.label())
-            }
-            Some(QuickEmote::NicePlay) => {
-                format!("谢夸「{}」，这波纯属基本功！", QuickEmote::NicePlay.label())
-            }
-            Some(QuickEmote::DealerRigged) => format!(
-                "别冤枉「{}」，纯粹是你脸黑！",
-                QuickEmote::DealerRigged.label()
-            ),
-            None => "这波互动有点意思，接着打！".to_string(),
-        };
-        (PersonaMood::Smug, reply)
-    } else {
-        return Ok(BanterOutput::silent(PersonaMood::Deadpan));
-    };
-    Ok(BanterOutput {
-        speak: true,
-        mood,
-        text,
-    })
-}
 
 fn recording_emote_llm() -> Arc<ScriptedLlmClient> {
     ScriptedLlmClient::with_banter_fn(emote_nudge_responder)

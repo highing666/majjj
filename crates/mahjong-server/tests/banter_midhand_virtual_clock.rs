@@ -2806,3 +2806,202 @@ async fn dedup_allows_distinct_long_lines_and_downgrade_releases_slot_for_queued
         "queued high-priority #6 must broadcast after #5 dedup downgrade releases slot: {drained:?}"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn hand_settled_preempting_routine_clears_stale_pending_human_meld_and_preserves_followup_chain(
+) {
+    // Turn 1: East discards 9p -> South's routine AiDiscard check-in claims the table-wide slot (gated).
+    // Turn 2: East draws C, declares ConcealedKong(F) -> HumanMeld queues into pending_high_priority
+    //         while routine check-in is still in-flight -> kong draw gives East a second C -> East Tsumos!
+    // HandSettled preempts the routine check-in and dispatches immediately; stale mid-hand HumanMeld
+    // MUST NOT fire on BetweenHands and MUST NOT suppress the 1s HandSettled follow-up chain.
+    let east_14 = tiles("111m 222m 333m F F F F 9p");
+    let south_13 = tiles("4m 7m 1s 4s 7s 1p 4p 7p E S W N B");
+    let west_13 = tiles("5m 8m 2s 5s 8s 2p 5p 8p E S W N B");
+    let north_13 = tiles("6m 9m 3s 6s 9s 3p 6p 9p E S W N B");
+    let head_draws = tiles("4m 5m 6m C");
+    let tail_draws = tiles("C");
+    let wall = build_preset_wall(
+        &east_14,
+        &south_13,
+        &west_13,
+        &north_13,
+        &head_draws,
+        &tail_draws,
+    )
+    .expect("preset kong-tsumo wall");
+    let factory: WallProviderFactory = Arc::new(move || {
+        BoxedWallProvider(Box::new(PresetWallProvider::single(
+            Seat::East,
+            wall.clone(),
+        )))
+    });
+
+    let routine_gate = Arc::new(Notify::new());
+    let llm = ScriptedLlmClient::from_replies(vec![
+        // 1. South's routine AiDiscard check-in (gated; will be preempted by HandSettled).
+        PlannedReply::Gated(
+            Arc::clone(&routine_gate),
+            Ok(BanterOutput::spoken(
+                PersonaMood::Deadpan,
+                "被抢占的常态巡检不该落地！",
+            )),
+        ),
+        // 2. HandSettled opener (dispatches immediately after preempting routine check-in).
+        PlannedReply::Immediate(Ok(BanterOutput::spoken(
+            PersonaMood::Tilted,
+            "杠上开花自摸红中，这也太离谱了！",
+        ))),
+        // 3. HandSettled 1s follow-up (must NOT be suppressed by stale HumanMeld).
+        PlannedReply::Immediate(Ok(BanterOutput::spoken(
+            PersonaMood::Mocking,
+            "笑死，这把纯属天选之子！",
+        ))),
+        // 4. Stop chain on 2nd follow-up.
+        PlannedReply::Immediate(Ok(BanterOutput::silent(PersonaMood::Deadpan))),
+    ]);
+
+    let rt = TableRuntime::with_options(
+        8789,
+        None,
+        TableOptions::with_wall_factory(13801, factory)
+            .with_pacing(PacingMode::Immediate)
+            .with_llm_client(llm.clone()),
+    );
+    let mut east = VirtualClient::connect(&rt, "e1", "小王").await;
+    let mut cur_seq = start_solo_east_table(
+        &rt,
+        &mut east,
+        MatchMode::FreeTable,
+        DEFAULT_MIDHAND_PERSONAS,
+        false,
+    )
+    .await
+    .seq;
+
+    // Round 1: East discards 9p -> South's routine AiDiscard check-in enters routine_gate.
+    east.send(
+        &rt,
+        &ClientMessage::SubmitAction {
+            expected_seq: cur_seq,
+            client_action_id: "east-discard-9p".to_string(),
+            action: PlayerAction::Discard {
+                tile: tile("9p"),
+                from_drawn: false,
+            },
+        },
+    )
+    .await;
+    pump_ai_turn().await;
+    for msg in east.drain_all() {
+        if let ServerMessage::EventBatch { to_seq, .. } = msg {
+            cur_seq = to_seq;
+        }
+    }
+    assert_eq!(
+        llm.captured().len(),
+        1,
+        "South's routine check-in should occupy the sole in-flight slot"
+    );
+
+    // Round 2: East declares ConcealedKong(F) while routine check-in is STILL in-flight.
+    // HumanMeld queues in pending_high_priority (cannot preempt routine check-in).
+    east.send(
+        &rt,
+        &ClientMessage::SubmitAction {
+            expected_seq: cur_seq,
+            client_action_id: "east-concealed-kong".to_string(),
+            action: PlayerAction::ConcealedKong { tile: tile("F") },
+        },
+    )
+    .await;
+    yield_tasks().await;
+    for msg in east.drain_all() {
+        if let ServerMessage::EventBatch { to_seq, .. } = msg {
+            cur_seq = to_seq;
+        }
+    }
+    assert_eq!(
+        llm.captured().len(),
+        1,
+        "mid-hand HumanMeld must wait in pending_high_priority while routine check-in is in-flight"
+    );
+
+    // Immediately after ConcealedKong replacement draw (C), East declares Tsumo -> HandSettled!
+    east.send(
+        &rt,
+        &ClientMessage::SubmitAction {
+            expected_seq: cur_seq,
+            client_action_id: "east-tsumo".to_string(),
+            action: PlayerAction::Tsumo,
+        },
+    )
+    .await;
+    yield_tasks().await;
+    let settle_msgs = east.drain_all();
+
+    // HandSettled opener must broadcast immediately, and stale HumanMeld MUST NOT fire on BetweenHands.
+    assert!(
+        settle_msgs.iter().any(|m| matches!(
+            m,
+            ServerMessage::TableBanter { text, .. } if text == "杠上开花自摸红中，这也太离谱了！"
+        )),
+        "HandSettled opener must fire immediately after preempting routine check-in: {settle_msgs:?}"
+    );
+    let captured_at_settle = llm.captured();
+    assert_eq!(
+        captured_at_settle.len(),
+        2,
+        "only preempted routine check-in (#0) + HandSettled opener (#1) should have run before 1s beat; stale HumanMeld must NOT drain on BetweenHands. prompts={:?}",
+        captured_at_settle
+            .iter()
+            .map(|r| r.user_prompt.lines().next().unwrap_or(""))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        !captured_at_settle
+            .iter()
+            .any(|req| req.user_prompt.contains("【亮牌动态】")),
+        "stale mid-hand HumanMeld must never be materialized after HandSettled"
+    );
+
+    // Advance past 1s follow-up beat -> HandSettled follow-up chain MUST fire (not suppressed!).
+    tokio::time::advance(BANTER_CHAIN_REPLY_DELAY + Duration::from_millis(100)).await;
+    yield_tasks().await;
+    let followup_msgs = east.drain_all();
+    assert!(
+        followup_msgs.iter().any(|m| matches!(
+            m,
+            ServerMessage::TableBanter { text, .. } if text == "笑死，这把纯属天选之子！"
+        )),
+        "HandSettled 1s follow-up chain must NOT be suppressed: {followup_msgs:?}"
+    );
+    let captured_after_followup = llm.captured();
+    assert_eq!(
+        captured_after_followup.len(),
+        3,
+        "expected routine (#0) + HandSettled opener (#1) + HandSettled follow-up (#2)"
+    );
+    assert!(
+        captured_after_followup[2]
+            .user_prompt
+            .contains("牌友接茬判断")
+            && captured_after_followup[2]
+                .user_prompt
+                .contains("杠上开花自摸红中"),
+        "follow-up prompt must be the HandSettled chain reply, got: {}",
+        captured_after_followup[2].user_prompt
+    );
+
+    // Release the preempted routine check-in gate -> must stay completely dropped.
+    routine_gate.notify_waiters();
+    yield_tasks().await;
+    let after_release = east.drain_all();
+    assert!(
+        !after_release.iter().any(|m| matches!(
+            m,
+            ServerMessage::TableBanter { text, .. } if text.contains("被抢占")
+        )),
+        "preempted routine check-in must remain dropped: {after_release:?}"
+    );
+}
