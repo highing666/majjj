@@ -4,6 +4,10 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$repo_root"
 
+# Default to no-op LaunchServices registration across all tests so throwaway bundles
+# never pollute the host macOS LaunchServices DB unless a test passes a stub explicitly.
+export MAJJJ_LSREGISTER=""
+
 run_mac=1
 run_win=1
 while [ "$#" -gt 0 ]; do
@@ -427,7 +431,6 @@ EOF
   chmod +x "$root/stub-majjj"
 
   HOME="$root/home" PATH="$root/bin:$PATH" \
-    MAJJJ_LSREGISTER="$root/bin/lsregister" \
     "$repo_root/scripts/install-local.sh" --bin "$root/stub-majjj"
 
   local data_dir="$root/home/Library/Application Support/majjj"
@@ -701,7 +704,6 @@ test_real_darwin_codesign() {
   chmod 755 "$root/sample-macho"
 
   HOME="$root/home" \
-    MAJJJ_LSREGISTER="" \
     "$repo_root/scripts/install-local.sh" --bin "$root/sample-macho" >/dev/null
 
   local installed_bin="$root/home/Library/Application Support/majjj/bin/majjj"

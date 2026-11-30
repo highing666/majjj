@@ -122,34 +122,68 @@ export function checkPwaIcons(ctx, failures) {
     }
   }
 
-  function validateIndexHtmlIconLink(indexHtml, { rel, size, missingHint }) {
+  function extractIconLinkHref(html, { rel, sourceLabel, missingHint }) {
     const pattern = new RegExp(`<link\\b[^>]*\\brel=["']${rel}["'][^>]*>`, "i");
-    const linkMatch = indexHtml.match(pattern);
+    const linkMatch = html.match(pattern);
     if (!linkMatch) {
-      failures.push(`web/index.html: missing ${missingHint}`);
-      return;
+      failures.push(`${sourceLabel}: missing ${missingHint}`);
+      return null;
     }
     const hrefMatch = linkMatch[0].match(/\bhref=["']([^"']+)["']/i);
     if (!hrefMatch || !hrefMatch[1].trim()) {
-      failures.push(`web/index.html: ${rel} link missing href`);
-      return;
+      failures.push(`${sourceLabel}: ${rel} link missing href`);
+      return null;
     }
-    const relIconPath = hrefMatch[1].trim().replace(/^\/+/, "");
-    validatePwaIconFile(relIconPath, size, size, `web/index.html ${rel}`);
+    return hrefMatch[1].trim().replace(/^\/+/, "");
   }
+
+  const indexIconLinks = [
+    {
+      rel: "apple-touch-icon",
+      size: 180,
+      missingHint: '<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />',
+    },
+    {
+      rel: "icon",
+      size: 192,
+      missingHint: '<link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />',
+    },
+  ];
 
   const pwaIndexHtmlPath = path.join(webRoot, "index.html");
   if (fs.existsSync(pwaIndexHtmlPath)) {
     const indexHtml = fs.readFileSync(pwaIndexHtmlPath, "utf8");
-    validateIndexHtmlIconLink(indexHtml, {
-      rel: "apple-touch-icon",
-      size: 180,
-      missingHint: '<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />',
-    });
-    validateIndexHtmlIconLink(indexHtml, {
-      rel: "icon",
-      size: 192,
-      missingHint: '<link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />',
-    });
+    const srcHrefs = new Map();
+    for (const spec of indexIconLinks) {
+      const relIconPath = extractIconLinkHref(indexHtml, {
+        ...spec,
+        sourceLabel: "web/index.html",
+      });
+      if (relIconPath) {
+        srcHrefs.set(spec.rel, relIconPath);
+        validatePwaIconFile(relIconPath, spec.size, spec.size, `web/index.html ${spec.rel}`);
+      }
+    }
+
+    if (fs.existsSync(distDir)) {
+      const distIndexHtmlPath = path.join(distDir, "index.html");
+      if (!fs.existsSync(distIndexHtmlPath)) {
+        failures.push("web/dist: missing built index.html");
+      } else {
+        const distIndexHtml = fs.readFileSync(distIndexHtmlPath, "utf8");
+        for (const spec of indexIconLinks) {
+          const distHref = extractIconLinkHref(distIndexHtml, {
+            ...spec,
+            sourceLabel: "web/dist/index.html",
+          });
+          const srcHref = srcHrefs.get(spec.rel);
+          if (distHref && srcHref && distHref !== srcHref) {
+            failures.push(
+              `web/dist/index.html: ${spec.rel} href (${distHref}) differs from web/index.html (${srcHref}) (rebuild web/dist)`,
+            );
+          }
+        }
+      }
+    }
   }
 }
