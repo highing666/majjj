@@ -473,8 +473,10 @@ async fn fake_llama_server_end_to_end_json_schema_banter_timeout_and_recovery() 
     }
     let reqs_after_settle = fake.recorded_requests();
     let saw_revealed_prompt = reqs_after_settle.iter().any(|req| {
-        req["messages"][1]["content"]
-            .as_str()
+        req["messages"]
+            .as_array()
+            .and_then(|arr| arr.last())
+            .and_then(|msg| msg["content"].as_str())
             .is_some_and(|p| p.contains("四家摊开手牌") && p.contains("白板"))
     });
     assert!(
@@ -677,5 +679,157 @@ async fn fake_llama_server_end_to_end_json_schema_banter_timeout_and_recovery() 
 
     let _ = east.close(None).await;
     server.shutdown().await;
+    fake.shutdown();
+}
+
+#[tokio::test]
+async fn openai_client_serializes_strict_alternating_multiturn_messages_without_reasoning_content()
+{
+    let fake = FakeLlamaServer::start(FakeCompletionMode::Ok {
+        speak: true,
+        mood: "Mocking",
+        text: "换个新梗吧",
+        reasoning_content: Some("同桌已经吐槽过北风了，换个角度接茬"),
+    })
+    .await;
+
+    let client = mahjong_server::OpenAiLlmClient::new(&fake.base_url())
+        .expect("build client")
+        .with_request_timeout(Duration::from_secs(2));
+    client.health_check().await.expect("discover model");
+
+    // Case 1: First utterance with empty history -> [system, user]
+    client
+        .generate_banter(mahjong_server::BanterGenerationRequest::new(
+            "sys-rules",
+            "scene-1",
+        ))
+        .await
+        .expect("empty history request succeeds");
+
+    // Case 2: Prior other-seat chatter only (trailing user) -> merged into final user [system, user]
+    client
+        .generate_banter(
+            mahjong_server::BanterGenerationRequest::new("sys-rules", "scene-2").with_history(
+                vec![
+                    mahjong_server::BanterHistoryMessage::user(
+                        "[东一局·余50张] 上家 大川（得意欠揍）：「这北风刮得冻人」",
+                    ),
+                    mahjong_server::BanterHistoryMessage::user(
+                        "[东一局·余48张] 对门 小王 发了快捷互动：「这手我要做大的！」",
+                    ),
+                ],
+            ),
+        )
+        .await
+        .expect("trailing user history request succeeds");
+
+    // Case 3: Alternating other-seat chatter + own spoken JSON + latest other-seat chatter
+    // -> [system, user, assistant, user]
+    client
+        .generate_banter(
+            mahjong_server::BanterGenerationRequest::new("sys-rules", "scene-3").with_history(
+                vec![
+                    mahjong_server::BanterHistoryMessage::user(
+                        "[东一局·余50张] 上家 大川（得意欠揍）：「这北风刮得冻人」",
+                    ),
+                    mahjong_server::BanterHistoryMessage::assistant(
+                        r#"{"speak":true,"mood":"Mocking","text":"多穿点呗"}"#,
+                    ),
+                    mahjong_server::BanterHistoryMessage::user(
+                        "[东一局·余46张] 下家 老陈（无语装淡定）：「又摸一张风」",
+                    ),
+                ],
+            ),
+        )
+        .await
+        .expect("mixed alternating history request succeeds");
+
+    // Case 4: Consecutive own spoken JSON turns (including leading assistant) -> bridged cleanly
+    // -> [system, user, assistant, user, assistant, user]
+    client
+        .generate_banter(
+            mahjong_server::BanterGenerationRequest::new("sys-rules", "scene-4").with_history(
+                vec![
+                    mahjong_server::BanterHistoryMessage::assistant(
+                        r#"{"speak":true,"mood":"Smug","text":"起手真顺"}"#,
+                    ),
+                    mahjong_server::BanterHistoryMessage::assistant(
+                        r#"{"speak":true,"mood":"Plotting","text":"再憋一手"}"#,
+                    ),
+                ],
+            ),
+        )
+        .await
+        .expect("consecutive own assistant turns request succeeds");
+
+    let recorded = fake.recorded_requests();
+    assert_eq!(recorded.len(), 4, "expected 4 wire requests");
+
+    for (req_idx, body) in recorded.iter().enumerate() {
+        assert_eq!(body["chat_template_kwargs"]["enable_thinking"], true);
+        assert_eq!(body["response_format"]["type"], "json_schema");
+        assert_eq!(body["response_format"]["json_schema"]["strict"], true);
+        let messages = body["messages"].as_array().expect("messages array");
+        assert!(
+            messages.len() >= 2 && messages.len().is_multiple_of(2),
+            "req #{req_idx} must have even message count >= 2: {messages:?}"
+        );
+        assert_eq!(messages[0]["role"], "system");
+        for (i, msg) in messages.iter().enumerate() {
+            let obj = msg.as_object().expect("message object");
+            assert!(
+                !obj.contains_key("reasoning_content"),
+                "req #{req_idx} msg #{i} must not include reasoning_content: {msg:?}"
+            );
+            assert_eq!(
+                obj.len(),
+                2,
+                "req #{req_idx} msg #{i} unexpected fields: {msg:?}"
+            );
+            if i > 0 {
+                let expected_role = if i % 2 == 1 { "user" } else { "assistant" };
+                assert_eq!(
+                    msg["role"], expected_role,
+                    "req #{req_idx} msg #{i} violated strict alternation: {messages:?}"
+                );
+            }
+        }
+    }
+
+    // Check exact lengths & merged contents across all 4 boundary cases.
+    let m0 = recorded[0]["messages"].as_array().unwrap();
+    assert_eq!(m0.len(), 2);
+    assert_eq!(m0[1]["content"], "scene-1");
+
+    let m1 = recorded[1]["messages"].as_array().unwrap();
+    assert_eq!(m1.len(), 2);
+    let m1_user = m1[1]["content"].as_str().unwrap();
+    assert!(m1_user.contains("这北风刮得冻人"), "{m1_user}");
+    assert!(m1_user.contains("这手我要做大的！"), "{m1_user}");
+    assert!(m1_user.ends_with("scene-2"), "{m1_user}");
+
+    let m2 = recorded[2]["messages"].as_array().unwrap();
+    assert_eq!(m2.len(), 4);
+    assert_eq!(
+        m2[2]["content"],
+        r#"{"speak":true,"mood":"Mocking","text":"多穿点呗"}"#
+    );
+    let m2_last = m2[3]["content"].as_str().unwrap();
+    assert!(m2_last.contains("又摸一张风"), "{m2_last}");
+    assert!(m2_last.ends_with("scene-3"), "{m2_last}");
+
+    let m3 = recorded[3]["messages"].as_array().unwrap();
+    assert_eq!(m3.len(), 6);
+    assert_eq!(
+        m3[2]["content"],
+        r#"{"speak":true,"mood":"Smug","text":"起手真顺"}"#
+    );
+    assert_eq!(
+        m3[4]["content"],
+        r#"{"speak":true,"mood":"Plotting","text":"再憋一手"}"#
+    );
+    assert_eq!(m3[5]["content"], "scene-4");
+
     fake.shutdown();
 }

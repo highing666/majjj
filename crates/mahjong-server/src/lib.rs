@@ -36,8 +36,8 @@ pub use banter_audio::{
 };
 pub use lifecycle::IdleTimeouts;
 pub use llm::{
-    BanterGenerationRequest, BanterOutput, LlmClient, LlmError, LlmHealthStatus, MemoryNoteRequest,
-    OpenAiLlmClient, DEFAULT_LLM_BASE_URL,
+    BanterGenerationRequest, BanterHistoryMessage, BanterMessageRole, BanterOutput, LlmClient,
+    LlmError, LlmHealthStatus, MemoryNoteRequest, OpenAiLlmClient, DEFAULT_LLM_BASE_URL,
 };
 pub use pacing::PacingMode;
 pub use remote_access::{

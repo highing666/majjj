@@ -335,8 +335,12 @@ async fn key_table_moments_human_meld_concealed_kong_quick_emote_and_settlement_
         "expected exactly QuickEmote followed serially by queued ConcealedKong"
     );
     assert!(
-        after_kong[1].user_prompt.contains("先听听你这句大话"),
-        "queued high-priority prompt MUST be built fresh after previous banter committed to transcript:\n{}",
+        after_kong[1]
+            .history
+            .iter()
+            .any(|m| m.content.contains("先听听你这句大话")),
+        "queued high-priority request MUST be built fresh with previous committed banter in multi-turn history:\nhistory={:?}\nuser_prompt={}",
+        after_kong[1].history,
         after_kong[1].user_prompt
     );
     assert!(
@@ -1834,8 +1838,12 @@ async fn high_priority_pending_keeps_latest_midhand_and_never_overwrites_hand_se
         cap_a[1].user_prompt
     );
     assert!(
-        cap_a[1].user_prompt.contains("第一条互动刚说完"),
-        "dequeued ConcealedKong must see QuickEmote #1's newly committed banter:\n{}",
+        cap_a[1]
+            .history
+            .iter()
+            .any(|m| m.content.contains("第一条互动刚说完")),
+        "dequeued ConcealedKong must see QuickEmote #1's newly committed banter in multi-turn history:\nhistory={:?}\nuser_prompt={}",
+        cap_a[1].history,
         cap_a[1].user_prompt
     );
 
