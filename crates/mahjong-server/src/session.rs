@@ -2210,6 +2210,7 @@ impl TableSession {
                     let speaker_name = seat_display_name(&seat_infos, guard.seat);
                     active_mut.banter_context.record_banter(
                         guard.seat,
+                        guard.persona_id,
                         speaker_name,
                         output.mood,
                         output.text.clone(),

@@ -1451,16 +1451,19 @@ async fn delayed_followup_reselects_currently_idle_ai_and_sees_quick_emote_arriv
         "follow-up must skip the AI that became busy during the 1s delay"
     );
 
-    // Verify the follow-up AI's freshly built prompt contains the QuickEmote that arrived DURING the 1s delay!
+    // Verify the follow-up AI's freshly built prompt contains the QuickEmote that arrived DURING the 1s delay
+    // in its multi-turn history (with slimmed Block 4 in user_prompt)!
     let captured = llm.captured();
     assert_eq!(captured.len(), 3);
     assert_eq!(captured[2].seat, Some(followup_seat));
     assert!(
         captured[2].user_prompt.contains("【4. 跨小局牌桌对话流")
             && captured[2]
-                .user_prompt
-                .contains(QuickEmote::GoingBig.label()),
-        "follow-up prompt built AFTER 1s delay must contain QuickEmote arriving during delay:\n{}",
+                .history
+                .iter()
+                .any(|m| m.content.contains(QuickEmote::GoingBig.label())),
+        "follow-up request built AFTER 1s delay must carry QuickEmote arriving during delay in multi-turn history:\nhistory={:?}\nuser_prompt={}",
+        captured[2].history,
         captured[2].user_prompt
     );
 

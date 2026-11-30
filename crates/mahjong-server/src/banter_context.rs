@@ -19,13 +19,18 @@ use crate::banter::{
     format_hand_facts_zh, format_meld_view_zh, format_mood_zh, format_own_hand, format_tile_zh,
     format_win_kind_zh,
 };
+use crate::llm::{BanterHistoryMessage, BanterMessageRole, BanterOutput};
 use crate::persona::{PersonaId, PersonaMood};
 use crate::persona_memory::PersonaMemoryStore;
 use crate::protocol::{QuickEmote, SeatInfo, SeatKind};
 use crate::session::ActiveMatch;
 
-/// Rolling capacity for the cross-hand match transcript (`牌桌对话流`, spec target `15–20`).
-pub const TABLE_TRANSCRIPT_CAPACITY: usize = 20;
+/// Rolling capacity for the cross-hand match transcript (`牌桌对话流`, `ADR-0019` target `20–24`).
+pub const TABLE_TRANSCRIPT_CAPACITY: usize = 24;
+
+/// Minimal bridge `user` turn inserted between consecutive own `assistant` turns (or before an
+/// opening `assistant` turn) so projected multi-turn history strictly alternates.
+const PROJECTED_MULTITURN_BRIDGE_USER: &str = "（牌局继续推进）";
 
 /// Maximum settled hands rendered verbatim in Block 1 chronicle to stay concise on long FreeTables.
 const MAX_CHRONICLE_HANDS_IN_PROMPT: usize = 12;
@@ -483,22 +488,13 @@ pub fn format_public_table_portrait(
             }
         }
 
-        // Latest 1–2 discarded tiles without per-tile `(摸)/(手)` tags.
-        let recent_start = river.len().saturating_sub(2);
-        let recent_tiles: Vec<&str> = river[recent_start..]
-            .iter()
-            .map(|d| format_tile_zh(d.tile))
-            .collect();
+        // Latest 1 discarded tile without per-tile `(摸)/(手)` tags (`ADR-0019`: prevent 2-round stale hooks).
+        let latest_tile = format_tile_zh(river.last().expect("non-empty river checked above").tile);
 
         if cues.is_empty() {
-            let _ = write!(out, "\n- {who}：刚打出 {}", recent_tiles.join("、"));
+            let _ = write!(out, "\n- {who}：刚打出 {latest_tile}");
         } else {
-            let _ = write!(
-                out,
-                "\n- {who}：{}；刚打出 {}",
-                cues.join("，"),
-                recent_tiles.join("、")
-            );
+            let _ = write!(out, "\n- {who}：{}；刚打出 {latest_tile}", cues.join("，"),);
         }
     }
 
@@ -675,8 +671,15 @@ impl SeatHandTrajectory {
 /// Kind of public entry stored in [`TableTranscript`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TranscriptEntryKind {
-    Banter { mood: PersonaMood, text: String },
-    QuickEmote { emote: QuickEmote, text: String },
+    Banter {
+        persona_id: PersonaId,
+        mood: PersonaMood,
+        text: String,
+    },
+    QuickEmote {
+        emote: QuickEmote,
+        text: String,
+    },
 }
 
 /// One public banter line or quick emote recorded in the match-scoped [`TableTranscript`].
@@ -709,6 +712,7 @@ impl TableTranscript {
     pub fn record_banter(
         &mut self,
         seat: Seat,
+        persona_id: PersonaId,
         speaker_name: String,
         mood: PersonaMood,
         text: String,
@@ -717,7 +721,11 @@ impl TableTranscript {
         self.push_entry(TranscriptEntry {
             seat,
             speaker_name,
-            kind: TranscriptEntryKind::Banter { mood, text },
+            kind: TranscriptEntryKind::Banter {
+                persona_id,
+                mood,
+                text,
+            },
             anchor,
             global_discards: self.global_discards,
         });
@@ -763,9 +771,76 @@ impl TableTranscript {
         &self.entries
     }
 
-    /// Formats Block 4 (`跨小局牌桌对话流`) strictly from `speaker`'s first-person perspective.
+    /// Projects the rolling cross-hand transcript (`牌桌对话流`) into strictly alternating
+    /// `user` / `assistant` multi-turn history from `speaker`'s perspective (`ADR-0019`).
+    ///
+    /// - Only committed `speak: true` banter matching BOTH `entry.seat == speaker` and
+    ///   `persona_id == speaker_persona_id` becomes an `assistant` JSON turn.
+    /// - Other seats' banter, mismatched `PersonaId` entries, and any seat's `QuickEmote`
+    ///   are formatted as compact relative-direction lines and coalesced into `user` turns.
+    /// - Consecutive own `assistant` turns (or an opening `assistant` turn) are separated by a
+    ///   minimal `user` bridge turn.
     #[must_use]
-    pub fn format_block(&self, seats: &[SeatInfo; 4], speaker: Seat) -> String {
+    pub fn project_multiturn_history(
+        &self,
+        seats: &[SeatInfo; 4],
+        speaker: Seat,
+        speaker_persona_id: PersonaId,
+    ) -> Vec<BanterHistoryMessage> {
+        let mut turns: Vec<BanterHistoryMessage> = Vec::new();
+        for entry in &self.entries {
+            if let TranscriptEntryKind::Banter {
+                persona_id,
+                mood,
+                text,
+            } = &entry.kind
+            {
+                if entry.seat == speaker && *persona_id == speaker_persona_id {
+                    let needs_bridge = turns
+                        .last()
+                        .is_none_or(|last| last.role == BanterMessageRole::Assistant);
+                    if needs_bridge {
+                        turns.push(BanterHistoryMessage::user(PROJECTED_MULTITURN_BRIDGE_USER));
+                    }
+                    let json = serde_json::to_string(&BanterOutput::spoken(*mood, text.clone()))
+                        .expect("BanterOutput serialization never fails");
+                    turns.push(BanterHistoryMessage::assistant(json));
+                    continue;
+                }
+            }
+
+            let rel = relative_relation_zh(speaker, entry.seat);
+            let name = if entry.speaker_name.trim().is_empty() {
+                seat_display_name(seats, entry.seat)
+            } else {
+                entry.speaker_name.clone()
+            };
+            let line = match &entry.kind {
+                TranscriptEntryKind::Banter { mood, text, .. } => format!(
+                    "[{}] {rel} {name}（{}）：「{text}」",
+                    entry.anchor,
+                    format_mood_zh(*mood)
+                ),
+                TranscriptEntryKind::QuickEmote { text, .. } => {
+                    format!("[{}] {rel} {name} 发了快捷互动：「{text}」", entry.anchor)
+                }
+            };
+            if let Some(last) = turns.last_mut() {
+                if last.role == BanterMessageRole::User {
+                    last.content.push('\n');
+                    last.content.push_str(&line);
+                    continue;
+                }
+            }
+            turns.push(BanterHistoryMessage::user(line));
+        }
+        turns
+    }
+
+    /// Formats slimmed Block 4 (`跨小局牌桌对话流`): retains speaking-interval hint and concise
+    /// multi-turn pointer without duplicating the rolling transcript already sent in `messages`.
+    #[must_use]
+    pub fn format_block(&self, speaker: Seat) -> String {
         let mut out = String::from("【4. 跨小局牌桌对话流（近期公开台词与快捷互动）】");
         match self.turns_since_last_spoke(speaker) {
             None => out.push_str("\n发言间隔提示：你本场对局还没开过口。"),
@@ -781,42 +856,10 @@ impl TableTranscript {
 
         if self.entries.is_empty() {
             out.push_str("\n近期对话：本场暂无人发言或发送快捷互动。");
-            return out;
-        }
-
-        out.push_str("\n近期对话（按时间先后，别复读刚说过的梗，可顺茬接话或打脸之前的 Flag）：");
-        for entry in &self.entries {
-            let diff_discards = self.global_discards.saturating_sub(entry.global_discards);
-            let age = if diff_discards == 0 {
-                "刚才".to_string()
-            } else if diff_discards < 4 {
-                "不到1轮前".to_string()
-            } else {
-                format!("{}轮前", diff_discards / 4)
-            };
-            let rel = relative_relation_zh(speaker, entry.seat);
-            let name = if entry.speaker_name.trim().is_empty() {
-                seat_display_name(seats, entry.seat)
-            } else {
-                entry.speaker_name.clone()
-            };
-            match &entry.kind {
-                TranscriptEntryKind::Banter { mood, text } => {
-                    let _ = write!(
-                        out,
-                        "\n- [{}｜{age}] {rel} {name}（{}）：「{text}」",
-                        entry.anchor,
-                        format_mood_zh(*mood)
-                    );
-                }
-                TranscriptEntryKind::QuickEmote { text, .. } => {
-                    let _ = write!(
-                        out,
-                        "\n- [{}｜{age}] {rel} {name} 发了快捷互动：「{text}」",
-                        entry.anchor
-                    );
-                }
-            }
+        } else {
+            out.push_str(
+                "\n近期对话：本场近期公开对话已按多轮历史附于上方，请勿复读同桌或自家刚提过的梗。",
+            );
         }
 
         out
@@ -908,13 +951,27 @@ impl MatchBanterContext {
     pub fn record_banter(
         &mut self,
         seat: Seat,
+        persona_id: PersonaId,
         speaker_name: String,
         mood: PersonaMood,
         text: String,
         anchor: String,
     ) {
         self.transcript
-            .record_banter(seat, speaker_name, mood, text, anchor);
+            .record_banter(seat, persona_id, speaker_name, mood, text, anchor);
+    }
+
+    /// Projects the current match's rolling transcript into strictly alternating multi-turn
+    /// `messages` history from `speaker`'s perspective (`ADR-0019`).
+    #[must_use]
+    pub fn project_multiturn_history(
+        &self,
+        seats: &[SeatInfo; 4],
+        speaker: Seat,
+        speaker_persona_id: PersonaId,
+    ) -> Vec<BanterHistoryMessage> {
+        self.transcript
+            .project_multiturn_history(seats, speaker, speaker_persona_id)
     }
 
     /// Records a `QuickEmoteBroadcast` into the rolling match transcript.
@@ -985,7 +1042,7 @@ impl MatchBanterContext {
             current_mood,
             input.hands_revealed,
         );
-        let block4 = self.transcript.format_block(input.seats, input.speaker);
+        let block4 = self.transcript.format_block(input.speaker);
 
         let seated_humans: Vec<String> = input
             .seats
@@ -1259,7 +1316,11 @@ mod tests {
         );
         assert!(portrait.contains("一直摸啥打啥"), "{portrait}");
         assert!(portrait.contains("一直在扔万子"), "{portrait}");
-        assert!(portrait.contains("刚打出 三万、四万"), "{portrait}");
+        assert!(portrait.contains("刚打出 四万"), "{portrait}");
+        assert!(
+            !portrait.contains("三万"),
+            "Block 2 must only show each seat's latest 1 discard (not older 三万):\n{portrait}"
+        );
         for forbidden in [
             "(摸)",
             "(手)",
@@ -1278,24 +1339,108 @@ mod tests {
     }
 
     #[test]
-    fn table_transcript_enforces_rolling_cap_and_tracks_turns_since_last_spoke() {
+    fn table_transcript_enforces_24_entry_rolling_cap_projects_multiturn_history_and_slims_block4()
+    {
+        use crate::llm::BanterMessageRole;
+
         let seats = sample_seats();
         let mut transcript = TableTranscript::default();
+        assert_eq!(TABLE_TRANSCRIPT_CAPACITY, 24);
 
         // Initially South has never spoken.
-        let before = transcript.format_block(&seats, Seat::South);
+        let before = transcript.format_block(Seat::South);
         assert!(before.contains("本场对局还没开过口"));
+        assert!(before.contains("本场暂无人发言或发送快捷互动"));
+        assert!(transcript
+            .project_multiturn_history(&seats, Seat::South, PersonaId::QuickHothead)
+            .is_empty());
 
+        // South speaks first as QuickHothead, then speaks again consecutively -> bridged cleanly.
         transcript.record_banter(
             Seat::South,
+            PersonaId::QuickHothead,
             "大川".to_string(),
             PersonaMood::Smug,
             "第一句台词".to_string(),
             "东一局·余60张".to_string(),
         );
-        assert_eq!(transcript.turns_since_last_spoke(Seat::South), Some(0));
+        transcript.record_banter(
+            Seat::South,
+            PersonaId::QuickHothead,
+            "大川".to_string(),
+            PersonaMood::Plotting,
+            "第二句连说".to_string(),
+            "东一局·余56张".to_string(),
+        );
+        // Same seat with DIFFERENT PersonaId (e.g. persona swap) must project as User, NOT Assistant!
+        transcript.record_banter(
+            Seat::South,
+            PersonaId::StubbornBlamer,
+            "大鹏".to_string(),
+            PersonaMood::Deadpan,
+            "换人后说的话".to_string(),
+            "东一局·余54张".to_string(),
+        );
+        // Another seat speaks + human sends QuickEmote -> coalesced into User turn.
+        transcript.record_banter(
+            Seat::West,
+            PersonaId::TeaSarcasm,
+            "小晚".to_string(),
+            PersonaMood::Mocking,
+            "北风真冷呀".to_string(),
+            "东一局·余52张".to_string(),
+        );
+        transcript.record_quick_emote(
+            Seat::East,
+            "小王".to_string(),
+            QuickEmote::GoingBig,
+            QuickEmote::GoingBig.label().to_string(),
+            "东一局·余50张".to_string(),
+        );
+        // South speaks again as QuickHothead -> Assistant turn after User turn.
+        transcript.record_banter(
+            Seat::South,
+            PersonaId::QuickHothead,
+            "大川".to_string(),
+            PersonaMood::Tilted,
+            "别催嘛".to_string(),
+            "东一局·余48张".to_string(),
+        );
+
+        let history =
+            transcript.project_multiturn_history(&seats, Seat::South, PersonaId::QuickHothead);
+        assert_eq!(history.len(), 6, "expected strict alternation: {history:?}");
+        for (idx, turn) in history.iter().enumerate() {
+            let expected = if idx.is_multiple_of(2) {
+                BanterMessageRole::User
+            } else {
+                BanterMessageRole::Assistant
+            };
+            assert_eq!(turn.role, expected, "turn #{idx}: {history:?}");
+        }
+        assert_eq!(
+            history[1].content,
+            r#"{"speak":true,"mood":"Smug","text":"第一句台词"}"#
+        );
+        assert_eq!(
+            history[3].content,
+            r#"{"speak":true,"mood":"Plotting","text":"第二句连说"}"#
+        );
+        // history[4] coalesced mismatched-persona South + West banter + East QuickEmote into one User turn.
+        assert!(history[4].content.contains("换人后说的话"), "{history:?}");
+        assert!(history[4].content.contains("下家 小晚"), "{history:?}");
+        assert!(history[4].content.contains("北风真冷呀"), "{history:?}");
+        assert!(
+            history[4].content.contains("上家 小王 发了快捷互动"),
+            "{history:?}"
+        );
+        assert_eq!(
+            history[5].content,
+            r#"{"speak":true,"mood":"Tilted","text":"别催嘛"}"#
+        );
 
         // Advance 3 turns for South (and 12 discards total = 3 rounds).
+        assert_eq!(transcript.turns_since_last_spoke(Seat::South), Some(0));
         for _ in 0..3 {
             for s in Seat::ALL {
                 transcript.record_discard(s);
@@ -1303,7 +1448,7 @@ mod tests {
         }
         assert_eq!(transcript.turns_since_last_spoke(Seat::South), Some(3));
 
-        // Push 22 more quick emotes -> rolling window caps at 20, evicting oldest entries.
+        // Push 22 more quick emotes -> total 28 pushed, rolling window caps at 24 (evicting oldest 4).
         for idx in 1..=22u32 {
             transcript.record_quick_emote(
                 Seat::East,
@@ -1313,17 +1458,41 @@ mod tests {
                 "东二局·余40张".to_string(),
             );
         }
-        assert_eq!(transcript.entries().len(), TABLE_TRANSCRIPT_CAPACITY);
+        assert_eq!(transcript.entries().len(), 24);
 
-        let formatted = transcript.format_block(&seats, Seat::South);
+        let after_cap_history =
+            transcript.project_multiturn_history(&seats, Seat::South, PersonaId::QuickHothead);
+        let joined: String = after_cap_history
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !joined.contains("第一句台词"),
+            "oldest entry should be evicted"
+        );
+        assert!(
+            !joined.contains("北风真冷呀"),
+            "4th entry should be evicted"
+        );
+        assert!(
+            joined.contains(QuickEmote::GoingBig.label()),
+            "5th entry should remain inside 24-entry window"
+        );
+        assert!(joined.contains("别催嘛"), "6th entry should remain");
+        assert!(joined.contains("快捷第22句"), "newest entry should remain");
+
+        // Block 4 is slimmed: keeps turn-interval hint and concise multi-turn pointer, does NOT dump transcript lines!
+        let formatted = transcript.format_block(Seat::South);
+        assert!(formatted.contains("【4. 跨小局牌桌对话流"), "{formatted}");
         assert!(formatted.contains("你距离上次开口已过 3 轮"), "{formatted}");
         assert!(!formatted.contains("3 巡"), "{formatted}");
         assert!(!formatted.contains("巡前"), "{formatted}");
-        assert!(!formatted.contains("第一句台词"));
-        assert!(!formatted.contains("快捷第2句"));
-        assert!(formatted.contains("快捷第3句"));
-        assert!(formatted.contains("快捷第22句"));
-        assert!(formatted.contains("上家 小王 发了快捷互动"));
+        assert!(formatted.contains("多轮历史"), "{formatted}");
+        assert!(
+            !formatted.contains("快捷第22句") && !formatted.contains("别催嘛"),
+            "slimmed Block 4 must not duplicate transcript lines:\n{formatted}"
+        );
     }
 
     #[test]
