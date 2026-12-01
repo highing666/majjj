@@ -1,4 +1,5 @@
 /target
+/.cargo-target-dir
 .DS_Store
 .deploy.local
 /node_modules

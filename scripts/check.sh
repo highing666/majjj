@@ -48,6 +48,13 @@ if [ "$(uname -s)" = "Darwin" ] && [ -z "${DEVELOPER_DIR:-}" ] && [ -d "/Library
   export DEVELOPER_DIR="/Library/Developer/CommandLineTools"
 fi
 
+if [ -z "${CARGO_TARGET_DIR:-}" ] && [ -f "$repo_root/.cargo-target-dir" ]; then
+  cargo_target_dir="$(head -n 1 "$repo_root/.cargo-target-dir" | tr -d '[:space:]')"
+  if [ -n "$cargo_target_dir" ]; then
+    export CARGO_TARGET_DIR="$cargo_target_dir"
+  fi
+fi
+
 run_web=1
 run_rust=1
 run_ai_heavy=1
