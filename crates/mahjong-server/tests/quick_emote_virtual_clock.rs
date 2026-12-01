@@ -3,48 +3,19 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{no_reaction_wall, yield_tasks, ScriptedLlmClient, TempDirGuard, VirtualClient};
+use common::{
+    emote_nudge_responder, no_reaction_wall, yield_tasks, ScriptedLlmClient, TempDirGuard,
+    VirtualClient,
+};
 use mahjong_ai::AiDifficulty;
 use mahjong_core::{MatchMode, PlayerAction, PresetWallProvider, Seat};
 use mahjong_server::banter::{QUICK_EMOTE_COOLDOWN, SLOW_THINK_NUDGE_DELAY};
-use mahjong_server::llm::{BanterGenerationRequest, BanterOutput, LlmError};
 use mahjong_server::pacing::PacingMode;
-use mahjong_server::persona::PersonaMood;
 use mahjong_server::protocol::{
     ClientMessage, QuickEmote, SeatingRule, ServerMessage, TablePace, TablePhase,
 };
 use mahjong_server::session::{BoxedWallProvider, TableOptions, TableRuntime, WallProviderFactory};
 use tokio::sync::Notify;
-
-fn emote_nudge_responder(request: &BanterGenerationRequest) -> Result<BanterOutput, LlmError> {
-    let user_prompt = &request.user_prompt;
-    if user_prompt.contains("牌友接茬判断") {
-        return Ok(BanterOutput::silent(PersonaMood::Deadpan));
-    }
-    let (mood, text) = if user_prompt.contains("慢思考催牌调侃") {
-        (
-            PersonaMood::Mocking,
-            "哟，这手牌是要算出花来吗？慢慢想别着急！".to_string(),
-        )
-    } else if user_prompt.contains("快捷互动回应") {
-        let header = user_prompt.lines().next().unwrap_or(user_prompt);
-        let matched_label = QuickEmote::ALL
-            .iter()
-            .find(|e| header.contains(e.label()))
-            .map_or("快捷互动", |e| e.label());
-        (
-            PersonaMood::Smug,
-            format!("还「{matched_label}」呢？有本事下巡别点炮！"),
-        )
-    } else {
-        return Ok(BanterOutput::silent(PersonaMood::Deadpan));
-    };
-    Ok(BanterOutput {
-        speak: true,
-        mood,
-        text,
-    })
-}
 
 fn recording_emote_llm() -> Arc<ScriptedLlmClient> {
     ScriptedLlmClient::with_banter_fn(emote_nudge_responder)

@@ -25,6 +25,7 @@ mod seat_control;
 pub mod security;
 pub mod server;
 pub mod session;
+mod session_banter;
 pub mod static_assets;
 pub mod storage;
 pub mod tts;
@@ -36,8 +37,8 @@ pub use banter_audio::{
 };
 pub use lifecycle::IdleTimeouts;
 pub use llm::{
-    BanterGenerationRequest, BanterOutput, LlmClient, LlmError, LlmHealthStatus, MemoryNoteRequest,
-    OpenAiLlmClient, DEFAULT_LLM_BASE_URL,
+    BanterGenerationRequest, BanterHistoryMessage, BanterMessageRole, BanterOutput, LlmClient,
+    LlmError, LlmHealthStatus, MemoryNoteRequest, OpenAiLlmClient, DEFAULT_LLM_BASE_URL,
 };
 pub use pacing::PacingMode;
 pub use remote_access::{

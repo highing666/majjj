@@ -9,8 +9,8 @@ use common::{
     ScriptedLlmClient, TempDirGuard, VirtualClient,
 };
 use mahjong_core::{build_preset_wall, MatchMode, PlayerAction, PresetWallProvider, Seat};
-use mahjong_server::banter::{build_system_prompt, BANTER_CHAIN_REPLY_DELAY};
-use mahjong_server::llm::BanterOutput;
+use mahjong_server::banter::{build_system_prompt, BANTER_CHAIN_REPLY_DELAY, QUICK_EMOTE_COOLDOWN};
+use mahjong_server::llm::{BanterHistoryMessage, BanterMessageRole, BanterOutput};
 use mahjong_server::pacing::PacingMode;
 use mahjong_server::persona::{PersonaId, PersonaMood};
 use mahjong_server::persona_memory::{PersonaMemoryNoteTrigger, PersonaMemoryStore};
@@ -40,6 +40,26 @@ fn assert_system_prompt_contract(prompt: &str, persona_name: &str) {
     assert!(prompt.contains("10 到 14 字"));
     assert!(prompt.contains("情绪和直觉反应"));
     assert!(prompt.contains("换着花样来"));
+    assert!(
+        prompt.contains("话题翻篇"),
+        "system prompt must state the topic-turn-page principle:\n{prompt}"
+    );
+    assert!(
+        prompt.contains("口头禅"),
+        "system prompt must explicitly allow natural catchphrases while banning topic repetition:\n{prompt}"
+    );
+    for removed_template in [
+        "哎哟！",
+        "嘶，悬了",
+        "哈哈稳了",
+        "诶？这就碰了？",
+        "啧，卡死了",
+    ] {
+        assert!(
+            !prompt.contains(removed_template),
+            "hardcoded example template `{removed_template}` must be removed from system prompt:\n{prompt}"
+        );
+    }
     assert!(!prompt.contains("2 到 18 字"));
     assert!(!prompt.contains("4 到 14 字"));
     assert!(!prompt.contains("10 到 26 字"));
@@ -332,7 +352,8 @@ async fn six_block_context_persists_across_hands_with_chronicle_river_trajectory
     );
     assert!(up.contains("庄家连庄"), "missing dealer streak note:\n{up}");
 
-    // Block 2: Plain-language coarse table dynamics (no per-tile tags or exact suit counts).
+    // Block 2: Plain-language coarse table dynamics (no per-tile tags or exact suit counts),
+    // tightened to only the latest 1 discard per seat (`ADR-0019`).
     assert!(
         up.contains("【2. 本小局场上动态】"),
         "missing Block 2:\n{up}"
@@ -346,6 +367,13 @@ async fn six_block_context_persists_across_hands_with_chronicle_river_trajectory
         up.contains("各家出牌动向：") && up.contains("刚打出 "),
         "missing coarse table discard atmosphere in Block 2:\n{up}"
     );
+    for line in up.lines().filter(|l| l.contains("刚打出 ")) {
+        let after = line.split("刚打出 ").nth(1).unwrap_or("");
+        assert!(
+            !after.contains('、'),
+            "Block 2 must show only 1 latest discard per seat, got line: {line}"
+        );
+    }
 
     // Block 3: Plain-language own hand & feel (no shanten/ukeire/wait jargon or numeric steps).
     assert!(
@@ -371,36 +399,69 @@ async fn six_block_context_persists_across_hands_with_chronicle_river_trajectory
         "missing current PersonaMood in Block 3:\n{up}"
     );
 
-    // Block 4: Cross-hand TableTranscript containing Hand 1 QuickEmote + Hand 1 banter + Hand 2 banter
-    // + exact turns-since-last-spoke in plain `轮`!
+    // Block 4 is slimmed: keeps turn-interval hint & multi-turn pointer without duplicating transcript.
     assert!(
         up.contains("【4. 跨小局牌桌对话流"),
         "missing Block 4:\n{up}"
-    );
-    assert!(
-        up.contains(QuickEmote::GoingBig.label()),
-        "Hand 1 QuickEmote must persist into Hand 2 transcript:\n{up}"
-    );
-    assert!(
-        up.contains("清一色起手自摸，离谱！"),
-        "Hand 1 settlement banter must persist into Hand 2 transcript:\n{up}"
-    );
-    assert!(
-        up.contains("这手牌顺得很"),
-        "Hand 2 Round 1 banter must appear in Round 2 transcript:\n{up}"
     );
     assert!(
         up.contains("你距离上次开口已过 1 轮"),
         "turns-since-last-spoke must equal 1 round after speaking in Round 1:\n{up}"
     );
     assert!(
+        up.contains("多轮历史"),
+        "slimmed Block 4 must point to multi-turn history above:\n{up}"
+    );
+    assert!(
         !up.contains("1 巡") && !up.contains("巡前"),
         "Block 4 must use `轮` instead of `巡`:\n{up}"
+    );
+    assert!(
+        !up.contains(QuickEmote::GoingBig.label())
+            && !up.contains("清一色起手自摸，离谱！")
+            && !up.contains("这手牌顺得很"),
+        "slimmed Block 4 must not duplicate rolling transcript lines:\n{up}"
     );
     assert!(
         !up.contains("下家 小晚（心虚紧绷）"),
         "silent speak:false mood update must never be recorded into TableTranscript:\n{up}"
     );
+
+    // Multi-turn history carries cross-hand transcript with strict User/Assistant alternation!
+    assert_strict_history_alternation(&r2_req.history);
+    assert!(
+        r2_req.history.iter().any(|m| {
+            m.role == BanterMessageRole::User && m.content.contains(QuickEmote::GoingBig.label())
+        }),
+        "Hand 1 QuickEmote must appear in a User history turn: {:?}",
+        r2_req.history
+    );
+    assert!(
+        r2_req
+            .history
+            .iter()
+            .any(|m| m.content.contains("清一色起手自摸，离谱！")),
+        "Hand 1 settlement banter must persist into Hand 2 multi-turn history: {:?}",
+        r2_req.history
+    );
+    assert!(
+        r2_req.history.iter().any(|m| {
+            m.role == BanterMessageRole::Assistant
+                && m.content == r#"{"speak":true,"mood":"Plotting","text":"这手牌顺得很"}"#
+        }),
+        "South's own Hand 2 R1 spoken banter must appear as structured Assistant JSON: {:?}",
+        r2_req.history
+    );
+    for hist in &r2_req.history {
+        assert!(
+            !hist.content.contains("心虚紧绷") && !hist.content.contains(r#""speak":false"#),
+            "silent speak:false decisions must never enter multi-turn history: {hist:?}"
+        );
+        assert!(
+            !hist.content.contains("红中") && !hist.content.contains("发财"),
+            "opponent concealed tiles leaked into multi-turn history: {hist:?}"
+        );
+    }
 
     // Block 5: Scoped cross-match PersonaMemory (小王 included, unseated 老李 excluded).
     assert!(up.contains("【5. 跨对局牌友记忆"), "missing Block 5:\n{up}");
@@ -549,8 +610,21 @@ async fn privacy_redline_never_leaks_opponent_concealed_hand_or_concealed_kong_a
         "ConcealedKong follow-up must use 【牌友接茬判断】 header:\n{}",
         captured[1].user_prompt
     );
+    let chain_scene = captured[1]
+        .user_prompt
+        .split("【1. 本场对局战况编年史】")
+        .next()
+        .unwrap_or("");
+    assert!(
+        chain_scene.contains("拆台")
+            && chain_scene.contains("补刀")
+            && chain_scene.contains("转出新梗")
+            && chain_scene.contains("严禁换个说法附和或复读"),
+        "chain reply prompt must instruct fresh angles and forbid parroting:\n{chain_scene}"
+    );
 
-    // EVERY mid-hand prompt must stay jargon-free, mask East's ConcealedKong (发财), and hide East's concealed 红中!
+    // EVERY mid-hand prompt (including multi-turn history!) must stay jargon-free, mask East's
+    // ConcealedKong (发财), and hide East's concealed 红中!
     for (idx, req) in captured.iter().enumerate() {
         assert_plain_language_banter_prompt(&req.user_prompt);
         assert!(
@@ -568,6 +642,12 @@ async fn privacy_redline_never_leaks_opponent_concealed_hand_or_concealed_kong_a
             "prompt #{idx} missing masked ConcealedKong notice:\n{}",
             req.user_prompt
         );
+        for hist in &req.history {
+            assert!(
+                !hist.content.contains("发财") && !hist.content.contains("红中"),
+                "prompt #{idx} multi-turn history leaked opponent concealed tiles: {hist:?}"
+            );
+        }
     }
 
     // Speaker's own concealed tiles DO appear in South's check-in prompt.
@@ -685,8 +765,15 @@ async fn chronicle_and_table_transcript_reset_cleanly_on_disband_and_new_match()
         "Match 2 last-spoken tracker must start clean:\n{up}"
     );
     assert!(
-        !up.contains("第一场专属暗语"),
-        "Match 1 transcript leaked into Match 2:\n{up}"
+        up.contains("上一场对局刚聊过的话题") && up.contains("第一场专属暗语绝不能带进下一场"),
+        "Match 2 Block 4 must carry Match 1 public banter tail as anti-repetition cue:\n{up}"
+    );
+    assert!(
+        m2_reqs[0].history.iter().all(
+            |m| m.role != BanterMessageRole::Assistant && !m.content.contains("第一场专属暗语")
+        ),
+        "Match 1 banter tail must NEVER enter Match 2 multi-turn history or Assistant turns: {:?}",
+        m2_reqs[0].history
     );
 }
 
@@ -1057,5 +1144,471 @@ async fn public_pon_meld_emits_plain_language_liangpai_and_chain_reply_prompts()
             && chain_prompt.contains("碰发财")
             && chain_prompt.contains("刚打就被碰！"),
         "Pon follow-up chain reply must include 【牌友接茬判断】, meld summary, and prior line:\n{chain_prompt}"
+    );
+}
+
+fn assert_strict_history_alternation(history: &[BanterHistoryMessage]) {
+    for (idx, msg) in history.iter().enumerate() {
+        let expected = if idx.is_multiple_of(2) {
+            BanterMessageRole::User
+        } else {
+            BanterMessageRole::Assistant
+        };
+        assert_eq!(
+            msg.role, expected,
+            "multi-turn history violated strict User/Assistant alternation at #{idx}: {history:?}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn multiturn_history_retains_24_entries_and_excludes_silent_decisions_end_to_end() {
+    // 3 humans (East, West, North) + 1 AI (South = 大川) so every QuickEmote wakes South cleanly.
+    let wall = no_reaction_wall();
+    let factory: WallProviderFactory = Arc::new(move || {
+        BoxedWallProvider(Box::new(PresetWallProvider::single(
+            Seat::East,
+            wall.clone(),
+        )))
+    });
+
+    // 14 rounds of QuickEmote + South reply (13 distinct spoken + 1 silent -> 14 emotes + 13 spoken = 27 entries;
+    // rolling 24-entry cap evicts the oldest 3 entries!).
+    let distinct_tails = [
+        "开场试水",
+        "筒子先探",
+        "条子铺路",
+        "万字跟进",
+        "沉默占位",
+        "东南起风",
+        "红中藏锋",
+        "白板稳住",
+        "手气渐热",
+        "暗搓憋招",
+        "听口逼近",
+        "防炮紧盯",
+        "节奏拉满",
+        "收尾反击",
+    ];
+    let mut replies = Vec::new();
+    for (i, tail) in distinct_tails.iter().enumerate() {
+        let idx = i + 1;
+        if idx == 5 {
+            replies.push(PlannedReply::Immediate(Ok(BanterOutput::silent(
+                PersonaMood::Nervous,
+            ))));
+        } else {
+            replies.push(PlannedReply::Immediate(Ok(BanterOutput::spoken(
+                PersonaMood::Mocking,
+                format!("第{idx}轮{tail}"),
+            ))));
+        }
+    }
+    // 15th QuickEmote captures the full 24-entry projected history.
+    replies.push(PlannedReply::Immediate(Ok(BanterOutput::silent(
+        PersonaMood::Deadpan,
+    ))));
+
+    let llm = ScriptedLlmClient::from_replies(replies);
+    let options = TableOptions::with_wall_factory(4141, factory)
+        .with_pacing(PacingMode::Immediate)
+        .with_llm_client(llm.clone());
+    let runtime = TableRuntime::with_options(8789, None, options);
+    let mut east = VirtualClient::connect(&runtime, "e1", "小王").await;
+    let mut west = VirtualClient::connect(&runtime, "w1", "阿哲").await;
+    let mut north = VirtualClient::connect(&runtime, "n1", "小美").await;
+    for (client, seat) in [
+        (&mut east, Seat::East),
+        (&mut west, Seat::West),
+        (&mut north, Seat::North),
+    ] {
+        client
+            .send(&runtime, &ClientMessage::JoinSeat { seat: Some(seat) })
+            .await;
+        let _ = client.recv_snapshot().await;
+    }
+    east.send(
+        &runtime,
+        &ClientMessage::SetSeatPersona {
+            seat: Seat::South,
+            persona_id: Some(PersonaId::QuickHothead),
+        },
+    )
+    .await;
+    east.send(
+        &runtime,
+        &ClientMessage::SetSlowThinkNudge { enabled: false },
+    )
+    .await;
+    east.send(&runtime, &ClientMessage::StartMatch).await;
+    let _ = east.recv_snapshot().await;
+    let _ = west.recv_snapshot().await;
+    let _ = north.recv_snapshot().await;
+    let _ = east.drain_all();
+    let _ = west.drain_all();
+    let _ = north.drain_all();
+
+    let emotes = [QuickEmote::GoingBig, QuickEmote::IsThatIt];
+    for idx in 0..15usize {
+        if idx > 0 {
+            tokio::time::advance(QUICK_EMOTE_COOLDOWN + Duration::from_secs(1)).await;
+        }
+        let emote = emotes[idx % emotes.len()];
+        match idx % 3 {
+            0 => {
+                east.send(&runtime, &ClientMessage::SendQuickEmote { emote })
+                    .await
+            }
+            1 => {
+                west.send(&runtime, &ClientMessage::SendQuickEmote { emote })
+                    .await
+            }
+            _ => {
+                north
+                    .send(&runtime, &ClientMessage::SendQuickEmote { emote })
+                    .await
+            }
+        }
+        yield_tasks().await;
+        let _ = east.drain_all();
+    }
+
+    let captured = llm.captured();
+    assert_eq!(captured.len(), 15);
+    let final_req = &captured[14];
+    assert_strict_history_alternation(&final_req.history);
+
+    let joined: String = final_req
+        .history
+        .iter()
+        .map(|m| m.content.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    // Entry #1 (emote #1), #2 (第1轮接茬), #3 (emote #2), #4 (第2轮接茬) -> Wait:
+    // Before 15th request's banter is committed, 15 emotes + 13 spoken = 28 entries were pushed!
+    // Rolling cap 24 evicts the oldest 4 entries: emote #1, 第1轮接茬, emote #2, 第2轮接茬.
+    assert!(
+        !joined.contains("第1轮开场试水") && !joined.contains("第2轮筒子先探"),
+        "entries older than 24-entry rolling window must be evicted:\n{joined}"
+    );
+    assert!(
+        joined.contains("第3轮条子铺路") && joined.contains("第14轮收尾反击"),
+        "recent entries within 24-entry window must be retained:\n{joined}"
+    );
+    assert!(
+        !joined.contains("第5轮沉默占位") && !joined.contains(r#""speak":false"#),
+        "silent speak:false decision on round 5 must never enter multi-turn history:\n{joined}"
+    );
+
+    // Every own spoken reply in history is formatted as valid compact BanterOutput JSON in Assistant role.
+    let assistant_turns: Vec<_> = final_req
+        .history
+        .iter()
+        .filter(|m| m.role == BanterMessageRole::Assistant)
+        .collect();
+    // Rounds 3..=14 minus silent round 5 = 11 spoken replies inside the 24-entry window!
+    assert_eq!(
+        assistant_turns.len(),
+        11,
+        "expected 11 spoken Assistant turns inside 24-entry rolling window, got {}: {assistant_turns:?}",
+        assistant_turns.len()
+    );
+    for turn in &assistant_turns {
+        let parsed: BanterOutput = serde_json::from_str(&turn.content)
+            .expect("Assistant history turn must be valid BanterOutput JSON");
+        assert!(parsed.speak, "Assistant turn must only contain speak:true");
+    }
+
+    // Slimmed Block 4 does not duplicate the transcript entries.
+    assert!(final_req.user_prompt.contains("【4. 跨小局牌桌对话流"));
+    assert!(final_req.user_prompt.contains("多轮历史"));
+    assert!(!final_req.user_prompt.contains("第14轮收尾反击"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn cross_match_tail_injected_in_block4_never_assistant_and_never_persisted_to_disk() {
+    let temp = TempDirGuard::new("majjj_cross_match_tail_no_disk");
+    let east_win = tiles("111m 222m 333m 444m CC");
+    let other_13 = tiles("58m 147s 147p E S W N B");
+    let wall_win =
+        build_preset_wall(&east_win, &other_13, &other_13, &other_13, &[], &[]).expect("win wall");
+    let wall_plain = no_reaction_wall();
+
+    let match_num = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let factory: WallProviderFactory = Arc::new(move || {
+        let idx = match_num.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let wall = if idx == 1 {
+            wall_win.clone()
+        } else {
+            wall_plain.clone()
+        };
+        BoxedWallProvider(Box::new(PresetWallProvider::single(Seat::East, wall)))
+    });
+
+    // 10 completely distinct spoken lines in Match 1 (the 8-line cross-match tail keeps lines 3..=10).
+    let match1_lines = [
+        "甲号暖场开局试水",
+        "乙号清风吹过筒子",
+        "丙号条子堆成小山",
+        "丁号万字悄悄冒头",
+        "戊号东南西北齐聚",
+        "己号红中白板躲着",
+        "庚号摸牌手气发烫",
+        "辛号暗搓搓憋大招",
+        "壬号听牌气息逼人",
+        "癸号收尾吐槽留念",
+    ];
+    // Match 1: 4 QuickEmotes across 3 AI personas -> 3 + 3 + 3 + 1 = 10 spoken lines,
+    // followed by 1 silent follow-up on Emote 4.
+    let mut replies: Vec<PlannedReply> = match1_lines
+        .iter()
+        .map(|text| {
+            PlannedReply::Immediate(Ok(BanterOutput::spoken(
+                PersonaMood::Mocking,
+                (*text).to_string(),
+            )))
+        })
+        .collect();
+    replies.push(PlannedReply::Immediate(Ok(BanterOutput::silent(
+        PersonaMood::Deadpan,
+    ))));
+    // Match 2:
+    // - QuickEmote #1 -> silent (lets us inspect Match 1's 8-line tail in Match 2's first prompt)
+    // - Hand 1 settlement (East instant Tsumo) -> speaks a unique Match 2 settlement line
+    // - Settlement follow-up -> silent
+    // Match 3 (direct StartMatch from Finished without ReturnToLobby):
+    // - QuickEmote #1 -> silent (lets us inspect Match 2's tail carried over directly!)
+    replies.push(PlannedReply::Immediate(Ok(BanterOutput::silent(
+        PersonaMood::Deadpan,
+    ))));
+    replies.push(PlannedReply::Immediate(Ok(BanterOutput::spoken(
+        PersonaMood::Tilted,
+        "第二场终局结算专属冷笑话".to_string(),
+    ))));
+    replies.push(PlannedReply::Immediate(Ok(BanterOutput::silent(
+        PersonaMood::Deadpan,
+    ))));
+    replies.push(PlannedReply::Immediate(Ok(BanterOutput::silent(
+        PersonaMood::Deadpan,
+    ))));
+
+    let llm = ScriptedLlmClient::from_replies(replies);
+    let options = TableOptions::with_wall_factory(5252, factory)
+        .with_pacing(PacingMode::Immediate)
+        .with_data_dir(temp.path().to_path_buf())
+        .with_llm_client(llm.clone());
+    let runtime = TableRuntime::with_options(8789, None, options);
+
+    let mut east = VirtualClient::connect(&runtime, "e1", "小王").await;
+    let _m1_snap = start_solo_east_table(
+        &runtime,
+        &mut east,
+        MatchMode::FreeTable,
+        DEFAULT_CONTEXT_PERSONAS,
+        false,
+    )
+    .await;
+
+    // Emit 4 QuickEmotes; each triggers opener + up to 2 follow-ups (3 + 3 + 3 + 1 spoken = 10 spoken + 1 silent).
+    let emotes = [QuickEmote::GoingBig, QuickEmote::IsThatIt];
+    for idx in 0..4usize {
+        if idx > 0 {
+            tokio::time::advance(QUICK_EMOTE_COOLDOWN + Duration::from_secs(1)).await;
+            yield_tasks().await;
+        }
+        east.send(
+            &runtime,
+            &ClientMessage::SendQuickEmote {
+                emote: emotes[idx % emotes.len()],
+            },
+        )
+        .await;
+        yield_tasks().await;
+        // Let both serial 1s delayed follow-ups complete.
+        for _ in 0..2 {
+            tokio::time::advance(BANTER_CHAIN_REPLY_DELAY + Duration::from_millis(100)).await;
+            yield_tasks().await;
+        }
+        let _ = east.drain_all();
+    }
+    let m1_captured = llm.captured();
+    assert_eq!(
+        m1_captured.len(),
+        11,
+        "expected 10 spoken + 1 silent follow-up in Match 1, got {}",
+        m1_captured.len()
+    );
+
+    // 1) Disband Match 1 back to Lobby -> Start Match 2.
+    east.send(&runtime, &ClientMessage::RequestDisbandMatch)
+        .await;
+    let lobby_snap = east.recv_snapshot().await;
+    assert_eq!(lobby_snap.phase, TablePhase::Lobby);
+    let _ = east.drain_all();
+
+    llm.clear_captured();
+    east.send(&runtime, &ClientMessage::StartMatch).await;
+    let m2_snap = east.recv_snapshot().await;
+    assert_eq!(m2_snap.phase, TablePhase::InMatch);
+    let _ = east.drain_all();
+
+    // Trigger first banter in Match 2.
+    east.send(
+        &runtime,
+        &ClientMessage::SendQuickEmote {
+            emote: QuickEmote::GoingBig,
+        },
+    )
+    .await;
+    yield_tasks().await;
+    let _ = east.drain_all();
+
+    let m2_reqs = llm.captured();
+    assert_eq!(m2_reqs.len(), 1, "expected 1 QuickEmote request in Match 2");
+    let m2_prompt = &m2_reqs[0].user_prompt;
+    assert!(
+        m2_prompt.contains("上一场对局刚聊过的话题"),
+        "Match 2 Block 4 must contain cross-match tail section:\n{m2_prompt}"
+    );
+    // Lines 1..=2 evicted by 8-line cap; lines 3..=10 retained with speaker persona names!
+    for evicted in &match1_lines[0..2] {
+        assert!(
+            !m2_prompt.contains(evicted),
+            "line '{evicted}' older than 8-line cross-match tail must not appear:\n{m2_prompt}"
+        );
+    }
+    for kept in &match1_lines[2..10] {
+        assert!(
+            m2_prompt.contains(kept),
+            "line '{kept}' inside 8-line cross-match tail must appear in Block 4:\n{m2_prompt}"
+        );
+    }
+    // Speaker persona names must accompany the cross-match tail lines (and QuickEmote labels excluded).
+    let tail_section = m2_prompt
+        .split("上一场对局刚聊过的话题")
+        .nth(1)
+        .unwrap_or("")
+        .split("【5. 跨对局牌友记忆】")
+        .next()
+        .unwrap_or("");
+    assert!(
+        tail_section.contains("大川")
+            || tail_section.contains("小晚")
+            || tail_section.contains("大鹏"),
+        "cross-match tail lines must include speaker persona names:\n{tail_section}"
+    );
+    assert!(
+        !tail_section.contains(QuickEmote::GoingBig.label())
+            && !tail_section.contains(QuickEmote::IsThatIt.label()),
+        "cross-match tail must exclude QuickEmote entries:\n{tail_section}"
+    );
+    // Cross-match tail must NEVER be injected into Assistant turns or multi-turn history!
+    assert!(
+        m2_reqs[0]
+            .history
+            .iter()
+            .all(|msg| msg.role != BanterMessageRole::Assistant),
+        "Match 2 opening request must have zero Assistant history turns: {:?}",
+        m2_reqs[0].history
+    );
+    for line in &match1_lines {
+        assert!(
+            m2_reqs[0]
+                .history
+                .iter()
+                .all(|msg| !msg.content.contains(line)),
+            "Match 1 line '{line}' leaked into Match 2 multi-turn history: {:?}",
+            m2_reqs[0].history
+        );
+    }
+
+    // Verify ZERO disk writes of cross-match banter tail in data_dir!
+    for entry in std::fs::read_dir(temp.path()).expect("read temp data_dir") {
+        let path = entry.expect("dir entry").path();
+        if path.is_file() {
+            let content = std::fs::read_to_string(&path).unwrap_or_default();
+            for line in &match1_lines {
+                assert!(
+                    !content.contains(line),
+                    "cross-match banter tail line '{line}' must NEVER be persisted to disk ({path:?})"
+                );
+            }
+        }
+    }
+
+    // 2) Finish Match 2 normally (East instant Tsumo -> settlement banter -> EndFreeTable -> Finished),
+    // then start Match 3 DIRECTLY from TablePhase::Finished (without ReturnToLobby).
+    east.send(
+        &runtime,
+        &ClientMessage::SubmitAction {
+            expected_seq: m2_snap.seq,
+            client_action_id: "m2-win".to_string(),
+            action: PlayerAction::Tsumo,
+        },
+    )
+    .await;
+    yield_tasks().await;
+    tokio::time::advance(BANTER_CHAIN_REPLY_DELAY + Duration::from_millis(100)).await;
+    yield_tasks().await;
+    let _ = east.drain_all();
+
+    east.send(&runtime, &ClientMessage::RequestEndFreeTable)
+        .await;
+    yield_tasks().await;
+    let end_msgs = east.drain_all();
+    assert!(
+        end_msgs.iter().any(|msg| matches!(
+            msg,
+            ServerMessage::TableSnapshot(snap) if snap.phase == TablePhase::Finished
+        )),
+        "expected TableSnapshot(Finished) after RequestEndFreeTable, got: {end_msgs:?}"
+    );
+
+    // Direct StartMatch from TablePhase::Finished!
+    llm.clear_captured();
+    east.send(&runtime, &ClientMessage::StartMatch).await;
+    let m3_snap = east.recv_snapshot().await;
+    assert_eq!(m3_snap.phase, TablePhase::InMatch);
+    let _ = east.drain_all();
+
+    east.send(
+        &runtime,
+        &ClientMessage::SendQuickEmote {
+            emote: QuickEmote::IsThatIt,
+        },
+    )
+    .await;
+    yield_tasks().await;
+    let _ = east.drain_all();
+
+    let m3_reqs = llm.captured();
+    assert_eq!(m3_reqs.len(), 1, "expected 1 QuickEmote request in Match 3");
+    assert!(
+        m3_reqs[0].user_prompt.contains("上一场对局刚聊过的话题")
+            && m3_reqs[0]
+                .user_prompt
+                .contains("第二场终局结算专属冷笑话"),
+        "direct StartMatch from Finished must carry Match 2's settlement banter tail into Match 3 Block 4:\n{}",
+        m3_reqs[0].user_prompt
+    );
+    assert!(
+        m3_reqs[0]
+            .history
+            .iter()
+            .all(|msg| msg.role != BanterMessageRole::Assistant
+                && !msg.content.contains("第二场终局结算专属冷笑话")),
+        "Match 2 tail must never enter Match 3 multi-turn history: {:?}",
+        m3_reqs[0].history
+    );
+    // Double-check disk again after persona_memory.json IS written by HandSettled!
+    let persona_mem_path = temp.path().join("persona_memory.json");
+    assert!(
+        persona_mem_path.exists(),
+        "persona_memory.json should exist after HandSettled so disk check is meaningful"
+    );
+    let mem_content = std::fs::read_to_string(&persona_mem_path).expect("read persona_memory.json");
+    assert!(
+        !mem_content.contains("第二场终局结算专属冷笑话"),
+        "cross-match banter tail must NEVER be persisted into persona_memory.json"
     );
 }

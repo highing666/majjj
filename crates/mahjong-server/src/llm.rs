@@ -41,11 +41,104 @@ pub const MAX_BANTER_TEXT_CHARS: usize = 20;
 /// Boxed `Send` future returned by [`LlmClient`] methods.
 pub type LlmFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+/// Chat role for an ordered historical turn attached to [`BanterGenerationRequest`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BanterMessageRole {
+    /// Other seats' public banter, any seat's quick emote, or a minimal scene bridge.
+    User,
+    /// Current speaker's own committed `speak: true` structured JSON output (`ADR-0019`).
+    Assistant,
+}
+
+impl BanterMessageRole {
+    /// Returns the OpenAI `/v1/chat/completions` wire role string (`"user"` or `"assistant"`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Assistant => "assistant",
+        }
+    }
+}
+
+/// One historical dialogue message attached to [`BanterGenerationRequest`].
+///
+/// Intentionally carries only `role` and `content` (never `reasoning_content`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BanterHistoryMessage {
+    /// Chat role (`User` or `Assistant`).
+    pub role: BanterMessageRole,
+    /// Message content (compact public table chatter for `User`, or compact JSON for `Assistant`).
+    pub content: String,
+}
+
+impl BanterHistoryMessage {
+    /// Creates a historical `user` message.
+    #[must_use]
+    pub fn user(content: impl Into<String>) -> Self {
+        Self {
+            role: BanterMessageRole::User,
+            content: content.into(),
+        }
+    }
+
+    /// Creates a historical `assistant` message.
+    #[must_use]
+    pub fn assistant(content: impl Into<String>) -> Self {
+        Self {
+            role: BanterMessageRole::Assistant,
+            content: content.into(),
+        }
+    }
+}
+
+/// Minimal bridge turn inserted when alternation normalization sees an opening or
+/// consecutive `assistant` turn with no intervening `user` turn.
+pub(crate) const MULTITURN_BRIDGE_USER_CONTENT: &str = "（牌局继续推进）";
+
+/// Normalizes an ordered sequence of dialogue turns into strictly alternating `User` / `Assistant`
+/// history: drops blank entries, coalesces consecutive `User` turns with `'\n'`, and inserts
+/// [`MULTITURN_BRIDGE_USER_CONTENT`] before an opening or consecutive `Assistant` turn.
+pub(crate) fn normalize_alternating_history(
+    raw: impl IntoIterator<Item = BanterHistoryMessage>,
+) -> Vec<BanterHistoryMessage> {
+    let mut normalized: Vec<BanterHistoryMessage> = Vec::new();
+    for msg in raw {
+        if msg.content.trim().is_empty() {
+            continue;
+        }
+        match msg.role {
+            BanterMessageRole::User => {
+                if let Some(last) = normalized.last_mut() {
+                    if last.role == BanterMessageRole::User {
+                        last.content.push('\n');
+                        last.content.push_str(&msg.content);
+                        continue;
+                    }
+                }
+                normalized.push(msg);
+            }
+            BanterMessageRole::Assistant => {
+                let needs_bridge = normalized
+                    .last()
+                    .is_none_or(|last| last.role == BanterMessageRole::Assistant);
+                if needs_bridge {
+                    normalized.push(BanterHistoryMessage::user(MULTITURN_BRIDGE_USER_CONTENT));
+                }
+                normalized.push(msg);
+            }
+        }
+    }
+    normalized
+}
+
 /// Structured request for generating one persona banter line (`牌桌台词`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct BanterGenerationRequest {
     /// System prompt establishing persona identity, 6 mood anchors, and output rules.
     pub system_prompt: String,
+    /// Ordered prior dialogue turns (`User` / `Assistant`, never containing `reasoning_content`).
+    pub history: Vec<BanterHistoryMessage>,
     /// User prompt describing the current highlight event and privacy-safe table facts.
     pub user_prompt: String,
     /// Sampling temperature (`#65` default: `0.9`).
@@ -70,6 +163,7 @@ impl BanterGenerationRequest {
     pub fn new(system_prompt: impl Into<String>, user_prompt: impl Into<String>) -> Self {
         Self {
             system_prompt: system_prompt.into(),
+            history: Vec::new(),
             user_prompt: user_prompt.into(),
             temperature: DEFAULT_TEMPERATURE,
             top_p: DEFAULT_TOP_P,
@@ -79,6 +173,13 @@ impl BanterGenerationRequest {
             seat: None,
             persona_id: None,
         }
+    }
+
+    /// Attaches ordered prior multi-turn dialogue history for `/v1/chat/completions`.
+    #[must_use]
+    pub fn with_history(mut self, history: Vec<BanterHistoryMessage>) -> Self {
+        self.history = history;
+        self
     }
 
     /// Attaches speaker seat & persona metadata for runtime debug logs (`MAJJJ_LLM_DEBUG=1`).
@@ -472,16 +573,42 @@ fn clamp_banter_text_chars(text: String) -> String {
         .to_string()
 }
 
+fn build_alternating_chat_messages(request: &BanterGenerationRequest) -> Vec<serde_json::Value> {
+    let mut normalized = normalize_alternating_history(request.history.iter().cloned());
+
+    if let Some(last) = normalized.last_mut() {
+        if last.role == BanterMessageRole::User {
+            last.content.push_str("\n\n");
+            last.content.push_str(&request.user_prompt);
+        } else {
+            normalized.push(BanterHistoryMessage::user(request.user_prompt.clone()));
+        }
+    } else {
+        normalized.push(BanterHistoryMessage::user(request.user_prompt.clone()));
+    }
+
+    let mut messages = Vec::with_capacity(normalized.len() + 1);
+    messages.push(serde_json::json!({
+        "role": "system",
+        "content": request.system_prompt,
+    }));
+    for turn in normalized {
+        messages.push(serde_json::json!({
+            "role": turn.role.as_str(),
+            "content": turn.content,
+        }));
+    }
+    messages
+}
+
 fn build_chat_completions_payload(
     model: &str,
     request: &BanterGenerationRequest,
 ) -> serde_json::Value {
+    let messages = build_alternating_chat_messages(request);
     serde_json::json!({
         "model": model,
-        "messages": [
-            { "role": "system", "content": request.system_prompt },
-            { "role": "user", "content": request.user_prompt }
-        ],
+        "messages": messages,
         "temperature": request.temperature,
         "top_p": request.top_p,
         "presence_penalty": request.presence_penalty,
@@ -730,8 +857,9 @@ impl LlmClient for OpenAiLlmClient {
 mod tests {
     use super::{
         build_chat_completions_payload, build_memory_note_payload, parse_chat_completion_response,
-        parse_memory_note_response, resolve_llm_base_url, BanterGenerationRequest, BanterOutput,
-        LlmError, MemoryNoteRequest, OpenAiLlmClient, DEFAULT_LLM_BASE_URL,
+        parse_memory_note_response, resolve_llm_base_url, BanterGenerationRequest,
+        BanterHistoryMessage, BanterOutput, LlmError, MemoryNoteRequest, OpenAiLlmClient,
+        DEFAULT_LLM_BASE_URL,
     };
     use crate::persona::PersonaMood;
 
@@ -814,6 +942,106 @@ mod tests {
         assert!((json["top_p"].as_f64().unwrap() - 0.9).abs() < 1e-4);
         assert!((json["presence_penalty"].as_f64().unwrap() - 0.4).abs() < 1e-4);
         assert!((json["repeat_penalty"].as_f64().unwrap() - 1.1).abs() < 1e-4);
+    }
+
+    #[test]
+    fn request_payload_enforces_strict_multiturn_alternation_and_merges_trailing_user() {
+        fn assert_strict_alternation(payload: &serde_json::Value) -> &Vec<serde_json::Value> {
+            let messages = payload["messages"].as_array().expect("messages array");
+            assert!(
+                messages.len() >= 2 && messages.len().is_multiple_of(2),
+                "{messages:?}"
+            );
+            assert_eq!(messages[0]["role"], "system");
+            for (idx, msg) in messages.iter().enumerate() {
+                let obj = msg.as_object().expect("message object");
+                assert!(
+                    !obj.contains_key("reasoning_content"),
+                    "history must never carry reasoning_content: {msg:?}"
+                );
+                assert_eq!(
+                    obj.len(),
+                    2,
+                    "message must only carry role & content: {msg:?}"
+                );
+                if idx > 0 {
+                    let expected_role = if idx % 2 == 1 { "user" } else { "assistant" };
+                    assert_eq!(
+                        msg["role"], expected_role,
+                        "bad role at {idx}: {messages:?}"
+                    );
+                }
+            }
+            messages
+        }
+
+        // 1. Empty history -> [system, user]
+        let empty_req = BanterGenerationRequest::new("sys", "now-prompt");
+        let empty_payload = build_chat_completions_payload("Qwen3.5-9B", &empty_req);
+        let msgs = assert_strict_alternation(&empty_payload);
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[1]["content"], "now-prompt");
+
+        // 2. Trailing user history (e.g. other seats spoke, self never spoke) -> merged into final user
+        let trailing_user_req =
+            BanterGenerationRequest::new("sys", "current-scene").with_history(vec![
+                BanterHistoryMessage::user("上家 小王：「发财来了」"),
+                BanterHistoryMessage::user("对门 小晚：「这北风真冷」"),
+            ]);
+        let trailing_payload = build_chat_completions_payload("Qwen3.5-9B", &trailing_user_req);
+        let msgs = assert_strict_alternation(&trailing_payload);
+        assert_eq!(msgs.len(), 2);
+        let merged = msgs[1]["content"].as_str().expect("merged user string");
+        assert!(merged.contains("上家 小王：「发财来了」"), "{merged}");
+        assert!(merged.contains("对门 小晚：「这北风真冷」"), "{merged}");
+        assert!(merged.ends_with("current-scene"), "{merged}");
+
+        // 3. Alternating user -> assistant + trailing user -> [system, user, assistant, user]
+        let mixed_req = BanterGenerationRequest::new("sys", "current-scene").with_history(vec![
+            BanterHistoryMessage::user("上家 小王：「起手顺」"),
+            BanterHistoryMessage::assistant(r#"{"speak":true,"mood":"Mocking","text":"别吹早了"}"#),
+            BanterHistoryMessage::user("下家 老陈：「我也听牌了」"),
+        ]);
+        let mixed_payload = build_chat_completions_payload("Qwen3.5-9B", &mixed_req);
+        let msgs = assert_strict_alternation(&mixed_payload);
+        assert_eq!(msgs.len(), 4);
+        assert_eq!(msgs[1]["content"], "上家 小王：「起手顺」");
+        assert_eq!(
+            msgs[2]["content"],
+            r#"{"speak":true,"mood":"Mocking","text":"别吹早了"}"#
+        );
+        assert!(msgs[3]["content"]
+            .as_str()
+            .unwrap()
+            .contains("下家 老陈：「我也听牌了」"));
+        assert!(msgs[3]["content"]
+            .as_str()
+            .unwrap()
+            .ends_with("current-scene"));
+
+        // 4. Leading assistant and consecutive assistants -> bridged with minimal user turns
+        let consecutive_assistant_req = BanterGenerationRequest::new("sys", "current-scene")
+            .with_history(vec![
+                BanterHistoryMessage::assistant(
+                    r#"{"speak":true,"mood":"Smug","text":"先声夺人"}"#,
+                ),
+                BanterHistoryMessage::assistant(
+                    r#"{"speak":true,"mood":"Plotting","text":"再补一句"}"#,
+                ),
+            ]);
+        let bridged_payload =
+            build_chat_completions_payload("Qwen3.5-9B", &consecutive_assistant_req);
+        let msgs = assert_strict_alternation(&bridged_payload);
+        assert_eq!(msgs.len(), 6);
+        assert_eq!(
+            msgs[2]["content"],
+            r#"{"speak":true,"mood":"Smug","text":"先声夺人"}"#
+        );
+        assert_eq!(
+            msgs[4]["content"],
+            r#"{"speak":true,"mood":"Plotting","text":"再补一句"}"#
+        );
+        assert_eq!(msgs[5]["content"], "current-scene");
     }
 
     #[test]

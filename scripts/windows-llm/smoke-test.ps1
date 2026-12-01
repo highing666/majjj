@@ -75,7 +75,8 @@ $CommonSystemRules = @'
 - Nervous：心虚紧绷（做大牌怕点炮、手牌危险）
 - Plotting：阴险憋大招（暗中算计、起哄拱火）
 - Deadpan：无语装淡定（故作冷静嘴硬、面无表情吐槽）
-3. 当 speak 为 true 时，text 必须是 2 到 18 字（常态 4 到 14 字）的鲜活中文口语短句；默认不带人名直接开口，禁止说教与客服腔。
+3. 当 speak 为 true 时，text 必须是 1 到 12 字（常态 1 到 8 字）的鲜活中文口语短句；默认不带人名直接开口，禁止说教与客服腔。
+4. 话题翻篇原则：人设短口头禅与语气词可以自然复用，但同一牌面事件、某张牌的吐槽点或刚聊过的梗，全桌只要有人（含上方多轮历史）提过一次即翻篇，绝不换词附和复读；没新角度就安静返回 speak=false。
 '@
 
 $PersonaCases = @(
@@ -110,6 +111,30 @@ $SilentTurnCase = @{
     Name       = '老陈（平淡巡沉默检查）'
     SystemNote = '角色：老陈（防守做大牌牌风）。平时沉得住气，没啥波澜的普通回合不会乱插话。'
     UserPrompt = '小局常态巡检：东一局刚第 2 巡，四家都没亮牌，牌墙余 78 张，大家都在安静整理起手。你刚摸打了一张无用边张，距上次开口仅 1 巡，目前毫无波澜。若觉得没必要说话请将 speak 设为 false 并留空 text，仅按当前心境给出 mood。'
+}
+
+$MultiTurnCase = @{
+    Name            = '小晚（多轮交替历史防撞梗验证）'
+    SystemNote      = '角色：小晚（温婉腹黑、笑里藏刀的姐妹，防守做大牌牌风）。说话轻声细语带点反话语气词（如“哟”“哎呀”“嗯哼”“没事呀”），遵循话题翻篇原则，绝不复读同桌刚说过的梗。'
+    HistoryMessages = @(
+        @{
+            role    = 'user'
+            content = "[东一局·余54张] 上家 大川（得意欠揍）：「这北风刮得把人冻坏了！」`n[东一局·余52张] 对门 小王 发了快捷互动：「这手我要做大的！」"
+        },
+        @{
+            role    = 'assistant'
+            content = '{"speak":true,"mood":"Mocking","text":"多穿点呗"}'
+        },
+        @{
+            role    = 'user'
+            content = '[东一局·余48张] 下家 老陈（无语装淡定）：「又摸一张风，先扔了」'
+        },
+        @{
+            role    = 'assistant'
+            content = '{"speak":true,"mood":"Deadpan","text":"嗯哼，挺好的"}'
+        }
+    )
+    UserPrompt      = '【自家出牌巡检】你刚刚打出 北风。牌墙还剩 44 张（中盘阶段），全桌暂无人亮牌。你本小局起手一般、近几手平平淡淡，刚在上方多轮历史里已经说过话。同桌大川先前已经吐槽过北风冷，请遵守话题翻篇原则：绝不复读北风冷的老梗，若无新角度直接返回 speak=false 并留空 text。'
 }
 
 Write-Host "[smoke] 目标推理服务：$NormalizedBaseUrl"
@@ -190,8 +215,16 @@ function Invoke-StreamingBanterCheck {
         [hashtable]$SchemaFormat,
         [string[]]$ValidMoods,
         [int]$ReqTimeoutSec,
-        [int]$ReqMaxTokens
+        [int]$ReqMaxTokens,
+        [object[]]$HistoryMessages = @()
     )
+
+    $Messages = [System.Collections.Generic.List[object]]::new()
+    $Messages.Add(@{ role = 'system'; content = $SystemPrompt })
+    foreach ($Hist in $HistoryMessages) {
+        $Messages.Add($Hist)
+    }
+    $Messages.Add(@{ role = 'user'; content = $UserPrompt })
 
     $PayloadObj = @{
         model                = $ModelId
@@ -203,10 +236,7 @@ function Invoke-StreamingBanterCheck {
         max_tokens           = $ReqMaxTokens
         chat_template_kwargs = @{ enable_thinking = $true }
         response_format      = $SchemaFormat
-        messages             = @(
-            @{ role = 'system'; content = $SystemPrompt },
-            @{ role = 'user'; content = $UserPrompt }
-        )
+        messages             = $Messages.ToArray()
     }
     $JsonBody = $PayloadObj | ConvertTo-Json -Depth 12 -Compress
 
@@ -386,6 +416,31 @@ try {
     Write-Error "[smoke] [FAIL] $($SilentTurnCase.Name): $($_.Exception.Message)" -ErrorAction Continue
 }
 
+Write-Host ''
+Write-Host '[smoke] === 多轮交替历史 + 原生思考 + json_schema 严约束验证（ADR-0019）==='
+$MultiTurnRes = $null
+try {
+    $MultiTurnSys = "$CommonSystemRules`n$($MultiTurnCase.SystemNote)"
+    $MultiTurnRes = Invoke-StreamingBanterCheck `
+        -Endpoint $NormalizedBaseUrl `
+        -ModelId $ActiveModel `
+        -SystemPrompt $MultiTurnSys `
+        -UserPrompt $MultiTurnCase.UserPrompt `
+        -SchemaFormat $ResponseFormat `
+        -ValidMoods $AllowedMoods `
+        -ReqTimeoutSec $TimeoutSec `
+        -ReqMaxTokens $MaxTokens `
+        -HistoryMessages $MultiTurnCase.HistoryMessages
+    if ($MultiTurnRes.Speak -and $MultiTurnRes.Text -match '冻坏了') {
+        throw "多轮历史防撞梗验证失败：模型在 speak=true 时复读了前文旧梗「冻坏了」（text=「$($MultiTurnRes.Text)」）。"
+    }
+    Write-Host ("[smoke] [PASS] {0} | speak={1} | [{2}] 「{3}」 (think={4}字, TTFT={5}ms, JSON={6}ms, E2E={7}ms)" -f $MultiTurnCase.Name, $MultiTurnRes.Speak, $MultiTurnRes.Mood, $MultiTurnRes.Text, $MultiTurnRes.ReasoningChars, $MultiTurnRes.TtftMs, $MultiTurnRes.ContentFirstMs, $MultiTurnRes.E2eMs)
+} catch {
+    $MultiTurnRes = $null
+    $Failures++
+    Write-Error "[smoke] [FAIL] $($MultiTurnCase.Name): $($_.Exception.Message)" -ErrorAction Continue
+}
+
 # 5. 可选 2 路并发验收
 $ConcurrentWallMs = $null
 $ConcurrentResults = @()
@@ -513,6 +568,9 @@ if ($PersonaResults.Count -gt 0) {
 }
 if ($null -ne $SilentRes) {
     Write-Host "  平淡巡沉默检查 : 1/1 合规 | speak=$($SilentRes.Speak) | mood=$($SilentRes.Mood) | E2E=$($SilentRes.E2eMs)ms"
+}
+if ($null -ne $MultiTurnRes) {
+    Write-Host "  多轮交替历史   : 1/1 合规 | speak=$($MultiTurnRes.Speak) | mood=$($MultiTurnRes.Mood) | text=「$($MultiTurnRes.Text)」 | E2E=$($MultiTurnRes.E2eMs)ms"
 }
 if ($null -ne $ConcurrentWallMs) {
     $ConcPass = @($ConcurrentResults | Where-Object { $_.Ok }).Count

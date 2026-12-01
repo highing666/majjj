@@ -1,6 +1,7 @@
 //! Cohesive autonomous banter director (`牌桌台词`) covering natural wake-up boundaries,
-//! single-in-flight-per-seat deduplication, serial capped AI follow-up chains, and tiered staleness guards.
+//! table-wide single-in-flight serial scheduling, serial capped AI follow-up chains, and tiered staleness guards.
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::time::Duration;
 
@@ -11,7 +12,8 @@ use mahjong_core::{
 };
 
 use crate::banter_context::{
-    current_local_time_zh, seat_direction_and_name, MatchBanterContext, SixBlockInput,
+    current_local_time_zh, seat_direction_and_name, CrossMatchBanterLine, MatchBanterContext,
+    SixBlockInput,
 };
 use crate::llm::BanterGenerationRequest;
 use crate::persona::{PersonaId, PersonaMood};
@@ -38,11 +40,89 @@ pub const QUICK_EMOTE_COOLDOWN: Duration = Duration::from_secs(4);
 /// Waiting threshold before a single playful AI slow-think nudge fires (`15–20s` per Spec #63).
 pub const SLOW_THINK_NUDGE_DELAY: Duration = Duration::from_secs(16);
 
+/// Maximum normalized effective character length treated as a short catchphrase / interjection
+/// that always bypasses deduplication (`<= 4` chars, `ADR-0019`).
+pub const DEDUP_SHORT_CATCHPHRASE_MAX_CHARS: usize = 4;
+
+/// Number of most recent public spoken `TableBanter` lines from the current match checked by
+/// the commit-time deduplication guard (`ADR-0019`).
+pub const DEDUP_CURRENT_MATCH_WINDOW: usize = 12;
+
+/// Character-bigram Dice similarity threshold (`>= 0.55`) above which a `>= 5`-char banter
+/// line is treated as a near-duplicate and silently downgraded (`ADR-0019`).
+pub const DEDUP_BIGRAM_SIMILARITY_THRESHOLD: f64 = 0.55;
+
+/// Normalizes banter text for deduplication by stripping whitespace, punctuation, and symbols,
+/// keeping only lowercase alphanumeric / CJK ideograph characters.
+fn normalize_banter_chars(raw: &str) -> Vec<char> {
+    raw.chars()
+        .filter(|ch| ch.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Computes the character-bigram Dice coefficient (`2 * |A ∩ B| / (|A| + |B|)`) between two
+/// normalized character sequences.
+fn bigram_dice_similarity(a: &[char], b: &[char]) -> f64 {
+    if a.len() < 2 || b.len() < 2 {
+        return 0.0;
+    }
+    let set_a: HashSet<(char, char)> = a.windows(2).map(|w| (w[0], w[1])).collect();
+    let set_b: HashSet<(char, char)> = b.windows(2).map(|w| (w[0], w[1])).collect();
+    let denom = set_a.len() + set_b.len();
+    if denom == 0 {
+        return 0.0;
+    }
+    let intersection = set_a.intersection(&set_b).count();
+    (2 * intersection) as f64 / denom as f64
+}
+
+/// Synchronous pre-commit tiered deduplication guard (`ADR-0019`):
+/// - Normalized effective length `<= DEDUP_SHORT_CATCHPHRASE_MAX_CHARS` (4) is ALWAYS allowed.
+/// - Normalized effective length `>= 5` is flagged as duplicate if any `>= 5`-char prior line
+///   in `comparison_window` is an exact normalized match or has character-bigram Dice similarity
+///   `>= DEDUP_BIGRAM_SIMILARITY_THRESHOLD` (`0.55`).
+pub(crate) fn is_banter_duplicate<'a>(
+    candidate: &str,
+    comparison_window: impl IntoIterator<Item = &'a str>,
+) -> bool {
+    let cand_chars = normalize_banter_chars(candidate);
+    if cand_chars.len() <= DEDUP_SHORT_CATCHPHRASE_MAX_CHARS {
+        return false;
+    }
+    for prior in comparison_window {
+        let prior_chars = normalize_banter_chars(prior);
+        if prior_chars.len() <= DEDUP_SHORT_CATCHPHRASE_MAX_CHARS {
+            continue;
+        }
+        if cand_chars == prior_chars {
+            return true;
+        }
+        if bigram_dice_similarity(&cand_chars, &prior_chars) >= DEDUP_BIGRAM_SIMILARITY_THRESHOLD {
+            return true;
+        }
+    }
+    false
+}
+
+/// Priority and preemption category of a table-wide in-flight banter job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BanterJobKind {
+    /// Routine AI discard self-check-in (`AiDiscard`). Can be preempted/aborted by `HandSettled`.
+    RoutineCheckin,
+    /// High-priority mid-hand reaction (`QuickEmote`, human `MeldDeclared`, `SlowThinkNudge`, or delayed follow-up).
+    HighPriority,
+    /// Hand settlement recap (`HandSettled`). Highest priority.
+    HandSettled,
+}
+
 /// Monotonic validity guard attached to every in-flight LLM banter task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct BanterGuard {
-    /// Monotonic job identifier matching `BanterSessionState::in_flight_seats[seat]` (`0` until claimed).
+    /// Monotonic job identifier matching `BanterSessionState`'s active table-wide slot (`0` until claimed).
     pub job_id: u64,
+    /// Priority/preemption class of this banter job.
+    pub kind: BanterJobKind,
     /// Active server match identifier.
     pub match_id: u64,
     /// Speaking AI seat.
@@ -90,13 +170,56 @@ pub(crate) struct NudgeTurnKey {
     pub seat: Seat,
 }
 
-/// Cohesive banter, single-in-flight tracking, quick-emote, slow-think nudge, and LLM outage state
+/// Lightweight high-priority trigger metadata queued in the single pending slot while another banter
+/// job is in-flight. Prompts are NOT pre-built here; they are materialized fresh from the latest
+/// `TableTranscript` and table state only when the active slot is released.
+#[derive(Debug, Clone)]
+pub(crate) struct PendingHighPriorityBanter {
+    pub match_id: u64,
+    pub hand_generation: u64,
+    pub event_seq: u64,
+    pub kind: PendingHighPriorityBanterKind,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum PendingHighPriorityBanterKind {
+    HandSettled {
+        settlement: Box<HandSettlement>,
+    },
+    HumanMeld {
+        actor: Seat,
+        /// Privacy-sanitized meld view (`ConcealedKong.tile` is always `None`).
+        meld: MeldView,
+        wall_remaining: u8,
+    },
+    QuickEmote {
+        sender: Seat,
+        emote: QuickEmote,
+    },
+    SlowThinkNudge {
+        target_seat: Seat,
+        target_seat_generation: u64,
+        random_pick: u64,
+    },
+}
+
+struct InFlightBanterSlot {
+    job_id: u64,
+    seat: Seat,
+    kind: BanterJobKind,
+    cancel_tx: tokio::sync::watch::Sender<bool>,
+}
+
+/// Cohesive banter, table-wide single-in-flight tracking, quick-emote, slow-think nudge, and LLM outage state
 /// owned by `TableSession`.
 pub(crate) struct BanterSessionState {
-    pub pending_async: Vec<PendingBanterJob>,
+    pub pending_async: Vec<DispatchedBanterJob>,
     pub pending_memory_notes: Vec<MemoryNoteJob>,
-    in_flight_seats: [Option<u64>; 4],
+    in_flight: Option<InFlightBanterSlot>,
+    pending_high_priority: Option<PendingHighPriorityBanter>,
     next_job_id: u64,
+    active_followup_generation: Option<u64>,
+    next_followup_generation: u64,
     pub llm_available: bool,
     pub last_llm_error: Option<String>,
     pub slow_think_nudge_enabled: bool,
@@ -104,6 +227,9 @@ pub(crate) struct BanterSessionState {
     active_slow_think_nudge: Option<SlowThinkTicket>,
     last_nudged_turn: Option<NudgeTurnKey>,
     next_nudge_generation: u64,
+    /// In-memory-only public banter tail carried from the previous match (`ADR-0019`, 6–8 lines).
+    /// Intentionally preserved across `reset_for_match_transition()` and never persisted to disk.
+    previous_match_banter_tail: Vec<CrossMatchBanterLine>,
 }
 
 impl BanterSessionState {
@@ -111,8 +237,11 @@ impl BanterSessionState {
         Self {
             pending_async: Vec::new(),
             pending_memory_notes: Vec::new(),
-            in_flight_seats: [None; 4],
+            in_flight: None,
+            pending_high_priority: None,
             next_job_id: 1,
+            active_followup_generation: None,
+            next_followup_generation: 1,
             llm_available: true,
             last_llm_error: None,
             slow_think_nudge_enabled,
@@ -120,63 +249,202 @@ impl BanterSessionState {
             active_slow_think_nudge: None,
             last_nudged_turn: None,
             next_nudge_generation: 1,
+            previous_match_banter_tail: Vec::new(),
         }
     }
 
     pub(crate) fn reset_for_match_transition(&mut self) {
-        self.pending_async.clear();
-        self.in_flight_seats = [None; 4];
+        self.cancel_all_in_flight();
         self.quick_emote_last_sent = [None; 4];
         self.active_slow_think_nudge = None;
         self.last_nudged_turn = None;
     }
 
-    pub(crate) fn in_flight_flags(&self) -> [bool; 4] {
-        self.in_flight_seats.map(|slot| slot.is_some())
+    /// Saves the outgoing match's public spoken banter tail in memory for the next match.
+    /// Empty tails do not overwrite a previously captured tail (e.g. aborted 0-banter match).
+    pub(crate) fn capture_previous_match_tail(&mut self, tail: Vec<CrossMatchBanterLine>) {
+        if !tail.is_empty() {
+            self.previous_match_banter_tail = tail;
+        }
     }
 
-    /// Claims the single in-flight banter slot for `seat`, returning a monotonic `job_id`,
-    /// or `None` if `seat` already has an active in-flight task.
-    pub(crate) fn try_claim_seat(&mut self, seat: Seat) -> Option<u64> {
-        let slot = &mut self.in_flight_seats[seat.index()];
-        if slot.is_some() {
+    /// Returns the in-memory previous-match public banter tail (empty on fresh server boot).
+    pub(crate) fn previous_match_tail(&self) -> &[CrossMatchBanterLine] {
+        &self.previous_match_banter_tail
+    }
+
+    pub(crate) fn is_in_flight(&self) -> bool {
+        self.in_flight.is_some()
+    }
+
+    pub(crate) fn has_pending_high_priority(&self) -> bool {
+        self.pending_high_priority.is_some()
+    }
+
+    /// Returns `true` when routine `AiDiscard` check-ins must skip:
+    /// table has an active in-flight job, a queued high-priority intent, or an active 1s follow-up beat window.
+    pub(crate) fn should_skip_routine_checkin(&self) -> bool {
+        self.in_flight.is_some()
+            || self.pending_high_priority.is_some()
+            || self.active_followup_generation.is_some()
+    }
+
+    /// Arms a monotonic 1s delayed follow-up beat window and returns its generation token.
+    pub(crate) fn arm_delayed_followup(&mut self) -> u64 {
+        let gen = self.next_followup_generation;
+        self.next_followup_generation += 1;
+        self.active_followup_generation = Some(gen);
+        gen
+    }
+
+    /// Cancels any waiting 1s delayed follow-up beat window (e.g. preempted by a high-priority event).
+    pub(crate) fn clear_pending_followup(&mut self) {
+        self.active_followup_generation = None;
+    }
+
+    /// Consumes the waiting 1s delayed follow-up window ONLY if its generation still matches.
+    pub(crate) fn consume_matching_followup(&mut self, generation: u64) -> bool {
+        if generation != 0 && self.active_followup_generation == Some(generation) {
+            self.active_followup_generation = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Registers a high-priority banter trigger in the single-slot pending queue.
+    /// `HandSettled` has strictly highest priority and is NEVER overwritten by mid-hand events;
+    /// newer mid-hand high-priority events overwrite older mid-hand high-priority events.
+    /// Returns `true` if stored, `false` if rejected because a `HandSettled` is already pending.
+    pub(crate) fn queue_high_priority(&mut self, intent: PendingHighPriorityBanter) -> bool {
+        if !matches!(
+            intent.kind,
+            PendingHighPriorityBanterKind::HandSettled { .. }
+        ) && self.pending_high_priority.as_ref().is_some_and(|pending| {
+            matches!(
+                pending.kind,
+                PendingHighPriorityBanterKind::HandSettled { .. }
+            )
+        }) {
+            return false;
+        }
+        self.pending_high_priority = Some(intent);
+        true
+    }
+
+    /// Discards any queued pending high-priority intent (e.g. stale mid-hand triggers when
+    /// `HandSettled` preempts a routine check-in and dispatches immediately).
+    pub(crate) fn clear_pending_high_priority(&mut self) {
+        self.pending_high_priority = None;
+    }
+
+    pub(crate) fn take_pending_high_priority(&mut self) -> Option<PendingHighPriorityBanter> {
+        self.pending_high_priority.take()
+    }
+
+    /// Claims the single table-wide in-flight banter slot, returning `(job_id, cancel_rx)`,
+    /// or `None` if any banter task is already in-flight at the table.
+    pub(crate) fn try_claim_table_slot(
+        &mut self,
+        seat: Seat,
+        kind: BanterJobKind,
+    ) -> Option<(u64, tokio::sync::watch::Receiver<bool>)> {
+        if self.in_flight.is_some() {
             return None;
         }
         let job_id = self.next_job_id;
         self.next_job_id += 1;
-        *slot = Some(job_id);
-        Some(job_id)
+        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        self.in_flight = Some(InFlightBanterSlot {
+            job_id,
+            seat,
+            kind,
+            cancel_tx,
+        });
+        Some((job_id, cancel_rx))
     }
 
-    /// Claims `job.guard.seat` and queues `job` for async execution; silently skips if already busy.
-    pub(crate) fn enqueue_banter_job(&mut self, mut job: PendingBanterJob) -> bool {
-        let Some(job_id) = self.try_claim_seat(job.guard.seat) else {
+    /// Claims the table-wide in-flight slot for `job` and returns a cancellation-aware dispatch handle.
+    pub(crate) fn dispatch_banter_job(
+        &mut self,
+        mut job: PendingBanterJob,
+    ) -> Option<DispatchedBanterJob> {
+        let (job_id, cancel_rx) = self.try_claim_table_slot(job.guard.seat, job.guard.kind)?;
+        job.guard.job_id = job_id;
+        Some(DispatchedBanterJob { job, cancel_rx })
+    }
+
+    /// Claims the table-wide slot and queues `job` for async execution; silently skips if busy.
+    pub(crate) fn enqueue_banter_job(&mut self, job: PendingBanterJob) -> bool {
+        let Some(dispatched) = self.dispatch_banter_job(job) else {
             return false;
         };
-        job.guard.job_id = job_id;
-        self.pending_async.push(job);
+        self.pending_async.push(dispatched);
         true
     }
 
-    /// Releases `seat`'s in-flight slot only if it still matches `job_id` (stale jobs never clear newer slots).
-    pub(crate) fn release_seat(&mut self, seat: Seat, job_id: u64) {
-        if job_id != 0 && self.in_flight_seats[seat.index()] == Some(job_id) {
-            self.in_flight_seats[seat.index()] = None;
+    /// Releases the table-wide in-flight slot ONLY if it still matches `job_id`.
+    /// Returns `true` when `job_id` was the active slot, or `false` if already superseded/cancelled.
+    pub(crate) fn release_active_slot(&mut self, job_id: u64) -> bool {
+        if job_id != 0
+            && self
+                .in_flight
+                .as_ref()
+                .is_some_and(|slot| slot.job_id == job_id)
+        {
+            self.in_flight = None;
+            true
+        } else {
+            false
         }
     }
 
-    pub(crate) fn clear_in_flight_seat(&mut self, seat: Seat) {
-        self.in_flight_seats[seat.index()] = None;
+    fn cancel_in_flight_if(&mut self, predicate: impl FnOnce(&InFlightBanterSlot) -> bool) -> bool {
+        if self.in_flight.as_ref().is_some_and(predicate) {
+            if let Some(slot) = self.in_flight.take() {
+                let _ = slot.cancel_tx.send(true);
+                self.pending_async
+                    .retain(|dispatched| dispatched.job.guard.job_id != slot.job_id);
+            }
+            return true;
+        }
+        false
     }
 
-    pub(crate) fn clear_all_in_flight(&mut self) {
-        self.in_flight_seats = [None; 4];
+    /// If the currently in-flight job is a routine `AiDiscard` check-in, immediately invalidates
+    /// its slot and signals cancellation so `HandSettled` can claim the slot immediately.
+    pub(crate) fn preempt_routine_in_flight(&mut self) -> bool {
+        self.cancel_in_flight_if(|slot| slot.kind == BanterJobKind::RoutineCheckin)
+    }
+
+    /// Cancels and clears the table-wide in-flight slot if it belongs to `seat`.
+    pub(crate) fn cancel_in_flight_for_seat(&mut self, seat: Seat) {
+        let _ = self.cancel_in_flight_if(|slot| slot.seat == seat);
+    }
+
+    /// Cancels and clears any active in-flight banter task, unspawned jobs, pending high-priority intent,
+    /// and any waiting 1s delayed follow-up beat window.
+    pub(crate) fn cancel_all_in_flight(&mut self) {
+        if let Some(slot) = self.in_flight.take() {
+            let _ = slot.cancel_tx.send(true);
+        }
+        self.pending_async.clear();
+        self.pending_high_priority = None;
+        self.active_followup_generation = None;
     }
 
     pub(crate) fn set_slow_think_nudge_enabled(&mut self, enabled: bool) {
         self.slow_think_nudge_enabled = enabled;
         if !enabled {
             self.active_slow_think_nudge = None;
+            if self.pending_high_priority.as_ref().is_some_and(|pending| {
+                matches!(
+                    pending.kind,
+                    PendingHighPriorityBanterKind::SlowThinkNudge { .. }
+                )
+            }) {
+                self.pending_high_priority = None;
+            }
         }
     }
 
@@ -190,6 +458,15 @@ impl BanterSessionState {
             .is_some_and(|ticket| ticket.target_seat == seat)
         {
             self.active_slow_think_nudge = None;
+        }
+        if self.pending_high_priority.as_ref().is_some_and(|pending| {
+            matches!(
+                pending.kind,
+                PendingHighPriorityBanterKind::SlowThinkNudge { target_seat, .. }
+                    if target_seat == seat
+            )
+        }) {
+            self.pending_high_priority = None;
         }
     }
 
@@ -291,7 +568,7 @@ impl BanterSessionState {
         self.last_nudged_turn = Some(turn);
     }
 
-    pub(crate) fn take_pending(&mut self) -> (Vec<PendingBanterJob>, Vec<MemoryNoteJob>) {
+    pub(crate) fn take_pending(&mut self) -> (Vec<DispatchedBanterJob>, Vec<MemoryNoteJob>) {
         (
             std::mem::take(&mut self.pending_async),
             std::mem::take(&mut self.pending_memory_notes),
@@ -356,6 +633,7 @@ pub(crate) struct BanterChainContext {
 /// seats and see the freshest `TableTranscript` and table state.
 #[derive(Debug, Clone)]
 pub(crate) struct DelayedBanterFollowup {
+    pub followup_generation: u64,
     pub delay: Duration,
     pub match_id: u64,
     pub hand_generation: u64,
@@ -366,12 +644,18 @@ pub(crate) struct DelayedBanterFollowup {
     pub chain: BanterChainContext,
 }
 
-/// Scheduled non-blocking LLM banter job ready for immediate asynchronous execution.
+/// Scheduled non-blocking LLM banter job ready for asynchronous execution.
 #[derive(Debug, Clone)]
 pub(crate) struct PendingBanterJob {
     pub guard: BanterGuard,
     pub request: BanterGenerationRequest,
     pub chain: Option<BanterChainContext>,
+}
+
+/// Claimed table-wide banter job paired with its cancellation signal for immediate abort on preemption.
+pub(crate) struct DispatchedBanterJob {
+    pub job: PendingBanterJob,
+    pub cancel_rx: tokio::sync::watch::Receiver<bool>,
 }
 
 /// Snapshot of table identity needed to plan autonomous banter without holding `TableSession` mutably.
@@ -381,9 +665,9 @@ pub(crate) struct BanterPlanContext<'a> {
     pub game: &'a ActiveMatch,
     pub seats: &'a [SeatInfo; 4],
     pub seat_generation: &'a [u64; 4],
-    pub in_flight_seats: [bool; 4],
     pub persona_memory: &'a PersonaMemoryStore,
     pub banter_context: &'a MatchBanterContext,
+    pub previous_match_tail: &'a [CrossMatchBanterLine],
 }
 
 /// Formats a `Tile` into its canonical Chinese tile name.
@@ -653,22 +937,19 @@ pub fn build_system_prompt(persona: PersonaId) -> String {
 - Nervous：心虚紧绷（场面危险、被逼紧、怕点炮、等牌悬乎）\n\
 - Plotting：阴险憋大招（暗自算计、坐山观虎斗、憋大番准备阴人）\n\
 - Deadpan：无语装淡定（荒庄无语、强行嘴硬挽尊、冷眼旁观）\n\
-4. 极简情绪短句与自然语气词：text 常态为 1 到 8 字的自然中文口语（明确允许单字感叹，如“哇！”“嘶…”“啧！”“哈！”），常规上限 12 字，仅在小局结算复盘或难得接大梗时偶尔放宽到 10 到 14 字。像真人打牌一样先脱口抛出情绪和直觉反应，不必解释前因后果，也不用报具体牌名、张数或复盘谁打了什么（比如“哎哟！”“嘶，悬了”“哈哈稳了”“诶？这就碰了？”“啧，卡死了”）；多用自然语气词、叹词和句尾助词直接带出情绪，每次开口换着花样来，别老用同一个词起头；直接对牌桌说话，不换行、不书面腔、不客服腔。\n\
+4. 极简情绪短句与自然语气词：text 常态为 1 到 8 字的自然中文口语（明确允许单字感叹），常规上限 12 字，仅在小局结算复盘或难得接大梗时偶尔放宽到 10 到 14 字。像真人打牌一样先脱口抛出情绪和直觉反应，不必解释前因后果，也不用报具体牌名、张数或复盘谁打了什么；多用符合人设的自然语气词、叹词和句尾助词直接带出情绪，每次开口换着花样来，别老用同一个词起头；直接对牌桌说话，不换行、不书面腔、不客服腔。\n\
 5. 称呼自然不点名：默认直接开口，不要在句首硬加对方姓名！像真人打牌一样直接感叹、自言自语，或自然用“你”“上家”“老哥”“姐们”等称呼；只在真需要点名调侃、算旧账或点炮追责时，才顺口提到对方昵称，别照抄“方位+姓名”标签。\n\
-6. 熟人日常闲聊：约 15% 到 25% 的开口可以结合「现实时间语境」（饭点、夜宵、加班摸鱼、熬夜、周末安排）或手气玄学聊点轻松的牌外闲话与接地气玩梗，也欢迎顺着「牌桌对话流」里别人刚起的话头接茬互逗，别复读刚说过的梗；严禁低俗脏话、敏感时政与客套客服腔。\n\
+6. 话题翻篇与熟人日常闲聊：人设自带的短口头禅与语气词可以自然复用，但同一牌面事件、同一张牌的吐槽点或刚聊过的梗，全桌只要有人（含自家或上方多轮历史里的他家）提过一次即遵循话题翻篇原则——不再换词重复或顺嘴附和，没新角度就安静返回 speak: false。约 15% 到 25% 的开口可以结合「现实时间语境」（饭点、夜宵、加班摸鱼、熬夜、周末安排）或手气玄学聊点轻松的牌外闲话与接地气玩梗，接茬时须顺着拆台、补刀或转出新梗；严禁低俗脏话、敏感时政与客套客服腔。\n\
 7. 事实与隐私红线：仅可引用输入事实中明确出现的牌名、玩家昵称与番型，未给出具体牌名时只能泛指，严禁捏造未出现的牌名或臆测他家暗牌（含他家暗杠）；必须严格以「自家手牌与手感」中的真实手牌、进展与牌型苗头为准，绝不胡算牌，结合自身性格找丰富真实的牌桌吐槽或找补角度。",
         voice = persona_voice_guide(persona),
     )
 }
 
-fn idle_ai_persona_seats(
-    seats: &[SeatInfo; 4],
-    in_flight_seats: &[bool; 4],
-) -> Vec<(Seat, PersonaId)> {
+fn ai_persona_seats(seats: &[SeatInfo; 4]) -> Vec<(Seat, PersonaId)> {
     seats
         .iter()
         .filter_map(|info| {
-            (info.kind == SeatKind::Ai && !in_flight_seats[info.seat.index()])
+            (info.kind == SeatKind::Ai)
                 .then_some(info.persona_id)
                 .flatten()
                 .map(|pid| (info.seat, pid))
@@ -691,17 +972,6 @@ fn find_ai_persona(seats: &[SeatInfo; 4], seat: Seat) -> Option<(Seat, PersonaId
     } else {
         None
     }
-}
-
-fn find_idle_ai_persona(
-    seats: &[SeatInfo; 4],
-    in_flight_seats: &[bool; 4],
-    seat: Seat,
-) -> Option<(Seat, PersonaId)> {
-    if in_flight_seats[seat.index()] {
-        return None;
-    }
-    find_ai_persona(seats, seat)
 }
 
 fn format_public_meld_summary(
@@ -809,7 +1079,7 @@ fn build_chain_reply_prompt(
         );
     }
     prompt.push_str(
-        "请结合下方 6 块牌桌上下文自主决定要不要顺着刚才的话接茬回喷、拆台、补刀或接住日常闲聊（speak: true/false）；没梗可接就安静返回 speak: false，若开口严禁捏造未给出的牌名。",
+        "请结合上方多轮历史与下方 6 块牌桌上下文自主决定要不要接茬（speak: true/false）：接茬必须顺着拆台、补刀或转出新梗，严禁换个说法附和或复读刚说过的内容；若没有新角度就安静返回 speak: false，开口严禁捏造未给出的牌名。",
     );
     prompt
 }
@@ -957,6 +1227,7 @@ fn build_slow_think_nudge_prompt(
 }
 
 struct BanterJobSpec {
+    kind: BanterJobKind,
     speaker: Seat,
     persona_id: PersonaId,
     event_seq: u64,
@@ -989,13 +1260,19 @@ fn build_banter_job(ctx: &BanterPlanContext<'_>, spec: BanterJobSpec) -> Pending
             hands_revealed: spec.hands_revealed,
             persona_memory: ctx.persona_memory,
             local_time_zh: &local_time,
+            previous_match_tail: ctx.previous_match_tail,
         },
     );
+    let history =
+        ctx.banter_context
+            .project_multiturn_history(ctx.seats, spec.speaker, spec.persona_id);
     let request = BanterGenerationRequest::new(build_system_prompt(spec.persona_id), user_prompt)
+        .with_history(history)
         .with_speaker(spec.speaker, spec.persona_id);
     PendingBanterJob {
         guard: BanterGuard {
             job_id: 0,
+            kind: spec.kind,
             match_id: ctx.match_id,
             seat: spec.speaker,
             seat_generation: ctx.seat_generation[spec.speaker.index()],
@@ -1013,26 +1290,27 @@ fn build_banter_job(ctx: &BanterPlanContext<'_>, spec: BanterJobSpec) -> Pending
     }
 }
 
-/// Plans 1 asynchronous autonomous banter check-in for an idle AI reacting to a human `QuickEmote`.
+/// Plans 1 asynchronous autonomous banter check-in for an AI reacting to a human `QuickEmote`.
 pub(crate) fn plan_quick_emote_reply(
     ctx: &BanterPlanContext<'_>,
+    event_seq: u64,
     sender: Seat,
     emote: QuickEmote,
 ) -> Option<PendingBanterJob> {
-    let idle_ai = idle_ai_persona_seats(ctx.seats, &ctx.in_flight_seats);
-    let seq = ctx.game.seq();
+    let ai_seats = ai_persona_seats(ctx.seats);
     let seed = ctx
         .match_id
         .wrapping_mul(17)
-        .wrapping_add(seq)
+        .wrapping_add(event_seq)
         .wrapping_add(emote.index() as u64);
-    let (speaker, persona_id) = pick_deterministic_ai(&idle_ai, seed)?;
+    let (speaker, persona_id) = pick_deterministic_ai(&ai_seats, seed)?;
     Some(build_banter_job(
         ctx,
         BanterJobSpec {
+            kind: BanterJobKind::HighPriority,
             speaker,
             persona_id,
-            event_seq: seq,
+            event_seq,
             max_seq_drift: Some(STRONG_RECENCY_MAX_SEQ_DRIFT),
             allow_finished_phase: false,
             hands_revealed: false,
@@ -1052,18 +1330,19 @@ pub(crate) fn plan_quick_emote_reply(
     ))
 }
 
-/// Plans 1 playful asynchronous autonomous nudge check-in for an idle AI when a human thinks past threshold.
+/// Plans 1 playful asynchronous autonomous nudge check-in for an AI when a human thinks past threshold.
 pub(crate) fn plan_slow_think_nudge(
     ctx: &BanterPlanContext<'_>,
     target_seat: Seat,
     random_pick: u64,
 ) -> Option<PendingBanterJob> {
-    let idle_ai = idle_ai_persona_seats(ctx.seats, &ctx.in_flight_seats);
-    let (speaker, persona_id) = pick_deterministic_ai(&idle_ai, random_pick)?;
+    let ai_seats = ai_persona_seats(ctx.seats);
+    let (speaker, persona_id) = pick_deterministic_ai(&ai_seats, random_pick)?;
     let seq = ctx.game.seq();
     Some(build_banter_job(
         ctx,
         BanterJobSpec {
+            kind: BanterJobKind::HighPriority,
             speaker,
             persona_id,
             event_seq: seq,
@@ -1086,175 +1365,99 @@ pub(crate) fn plan_slow_think_nudge(
     ))
 }
 
-/// Plans at most 1 non-blocking autonomous banter check-in for an emitted event batch:
-/// - `HandStarted`: no forced opening banter (trajectories already reset by `MatchBanterContext::observe_events`).
-/// - `HandSettled`: wakes 1 most relevant idle AI (`max_seq_drift: None`, `allow_finished_phase: true`).
-/// - Human `MeldDeclared` (`Pon`/`ExposedKong`/`AddedKong`/`ConcealedKong`): wakes 1 most relevant idle AI
-///   (`max_seq_drift: Some(STRONG_RECENCY_MAX_SEQ_DRIFT)`).
-/// - AI `TileDiscarded`: wakes that AI if idle and the hand is still `Playing` (`max_seq_drift: None`).
-/// - `TileDrawn`, human `TileDiscarded`, AI `MeldDeclared`, etc.: never wake banter.
-pub(crate) fn plan_banter_for_events(
-    ctx: &BanterPlanContext<'_>,
+/// Classified banter wake-up trigger extracted from a single emitted event batch BEFORE building any prompt.
+#[derive(Debug, Clone)]
+pub(crate) enum BanterEventTrigger {
+    HandSettled {
+        event_seq: u64,
+        settlement: Box<HandSettlement>,
+    },
+    HumanMeld {
+        event_seq: u64,
+        actor: Seat,
+        /// Privacy-sanitized meld view (`ConcealedKong.tile` is always `None`).
+        meld: MeldView,
+        wall_remaining: u8,
+    },
+    RoutineAiDiscard {
+        event_seq: u64,
+        speaker: Seat,
+        persona_id: PersonaId,
+        tile: Tile,
+        wall_remaining: u8,
+    },
+}
+
+/// Classifies the single highest-priority banter trigger in `emitted` without building prompts:
+/// - `HandStarted`: returns `None` (never forces opening banter).
+/// - `HandSettled`: highest priority.
+/// - Human `MeldDeclared`: mid-hand high priority (privacy-sanitized `ConcealedKong`).
+/// - AI `TileDiscarded` while `PublicPhase::Playing`: routine self-check-in.
+pub(crate) fn extract_banter_trigger_from_events(
+    game: &ActiveMatch,
+    seats: &[SeatInfo; 4],
     emitted: &[RecordedEvent],
-) -> Option<PendingBanterJob> {
+) -> Option<BanterEventTrigger> {
     if emitted.is_empty() {
         return None;
     }
 
-    // 1. HandStarted: never force opening banter.
     for event in emitted {
-        let projected = ctx.game.project_event(event, Seat::East);
+        let projected = game.project_event(event, Seat::East);
         if matches!(projected.kind, PlayerEventKind::HandStarted { .. }) {
             return None;
         }
     }
 
-    let idle_ai = idle_ai_persona_seats(ctx.seats, &ctx.in_flight_seats);
-
-    // 2. HandSettled (Tsumo / Ron / RobKongHu / DrawGame): non-blocking async wake-up of 1 idle AI.
     for event in emitted {
-        let projected = ctx.game.project_event(event, Seat::East);
+        let projected = game.project_event(event, Seat::East);
         if let PlayerEventKind::HandSettled { settlement } = projected.kind {
-            let (seat, persona_id) = pick_settlement_speaker(
-                ctx.seats,
-                &ctx.in_flight_seats,
-                &idle_ai,
-                &settlement,
-                event.seq(),
-            )?;
-            let scene_prompt = build_hand_settled_prompt(ctx.seats, seat, &settlement);
-            return Some(build_banter_job(
-                ctx,
-                BanterJobSpec {
-                    speaker: seat,
-                    persona_id,
-                    event_seq: event.seq(),
-                    max_seq_drift: None,
-                    allow_finished_phase: true,
-                    hands_revealed: true,
-                    reply_to_seat: None,
-                    target_seat_generation: None,
-                    require_nudge_enabled: false,
-                    scene_prompt,
-                    chain: BanterChainContext {
-                        trigger: BanterChainTrigger::HandSettled(Box::new(settlement)),
-                        hands_revealed: true,
-                        replies_emitted: 0,
-                        max_replies: MAX_BANTER_CHAIN_REPLIES,
-                        spoken_seats: vec![seat],
-                        history: Vec::new(),
-                    },
-                },
-            ));
+            return Some(BanterEventTrigger::HandSettled {
+                event_seq: event.seq(),
+                settlement: Box::new(settlement),
+            });
         }
     }
 
-    // 3. Human MeldDeclared: wake 1 relevant idle AI ONLY for human melds/kongs.
     for event in emitted {
-        let projected = ctx.game.project_event(event, Seat::East);
+        let projected = game.project_event(event, Seat::East);
         if let PlayerEventKind::MeldDeclared {
             seat: actor, meld, ..
         } = projected.kind
         {
-            if ctx.seats[actor.index()].kind != SeatKind::Human {
+            if seats[actor.index()].kind != SeatKind::Human {
                 continue;
             }
-            let (speaker, persona_id) = pick_human_meld_speaker(
-                ctx.seats,
-                &ctx.in_flight_seats,
-                &idle_ai,
-                &meld,
-                event.seq(),
-            )?;
-            // Project strictly for the speaking seat so opponent ConcealedKong tiles stay hidden.
-            let speaker_event = ctx.game.project_event(event, speaker);
-            let speaker_meld = match speaker_event.kind {
-                PlayerEventKind::MeldDeclared { meld, .. } => meld,
-                _ => meld,
-            };
-            let wall_remaining = ctx.game.project_view(speaker).wall_remaining;
-            let scene_prompt = build_meld_declared_prompt(
-                ctx.seats,
-                speaker,
-                actor,
-                &speaker_meld,
-                wall_remaining,
-            );
-            // Privacy-sanitized meld for follow-up AI speakers (never exposes ConcealedKong tile!).
-            let public_meld = match speaker_meld {
+            // Sanitize ConcealedKong immediately so no AI speaker or deferred intent can ever see the tile.
+            let public_meld = match meld {
                 MeldView::ConcealedKong { seq, .. } => MeldView::ConcealedKong { tile: None, seq },
                 other => other,
             };
-            return Some(build_banter_job(
-                ctx,
-                BanterJobSpec {
-                    speaker,
-                    persona_id,
-                    event_seq: event.seq(),
-                    max_seq_drift: Some(STRONG_RECENCY_MAX_SEQ_DRIFT),
-                    allow_finished_phase: false,
-                    hands_revealed: false,
-                    reply_to_seat: None,
-                    target_seat_generation: None,
-                    require_nudge_enabled: false,
-                    scene_prompt,
-                    chain: BanterChainContext {
-                        trigger: BanterChainTrigger::MeldDeclared {
-                            actor,
-                            meld: public_meld,
-                            wall_remaining,
-                        },
-                        hands_revealed: false,
-                        replies_emitted: 0,
-                        max_replies: MAX_BANTER_CHAIN_REPLIES,
-                        spoken_seats: vec![speaker],
-                        history: Vec::new(),
-                    },
-                },
-            ));
+            let wall_remaining = game.project_view(Seat::East).wall_remaining;
+            return Some(BanterEventTrigger::HumanMeld {
+                event_seq: event.seq(),
+                actor,
+                meld: public_meld,
+                wall_remaining,
+            });
         }
     }
 
-    // 4. Routine self-check-in: 1 async check-in after an AI completes its own discard (never on draw,
-    // and never when the hand has already transitioned out of Playing such as a final-tile DrawGame).
     for event in emitted {
-        let projected = ctx.game.project_event(event, Seat::East);
+        let projected = game.project_event(event, Seat::East);
         if let PlayerEventKind::TileDiscarded { seat, tile, .. } = projected.kind {
-            if let Some((speaker, persona_id)) = find_ai_persona(ctx.seats, seat) {
-                if ctx.in_flight_seats[speaker.index()] {
-                    return None;
-                }
-                let view = ctx.game.project_view(speaker);
+            if let Some((speaker, persona_id)) = find_ai_persona(seats, seat) {
+                let view = game.project_view(speaker);
                 if view.phase != PublicPhase::Playing {
                     return None;
                 }
-                return Some(build_banter_job(
-                    ctx,
-                    BanterJobSpec {
-                        speaker,
-                        persona_id,
-                        event_seq: event.seq(),
-                        max_seq_drift: None,
-                        allow_finished_phase: false,
-                        hands_revealed: false,
-                        reply_to_seat: None,
-                        target_seat_generation: None,
-                        require_nudge_enabled: false,
-                        scene_prompt: build_ai_discard_checkin_prompt(tile),
-                        chain: BanterChainContext {
-                            trigger: BanterChainTrigger::AiDiscard {
-                                actor: speaker,
-                                tile,
-                                wall_remaining: view.wall_remaining,
-                            },
-                            hands_revealed: false,
-                            replies_emitted: 0,
-                            max_replies: MAX_BANTER_CHAIN_REPLIES,
-                            spoken_seats: vec![speaker],
-                            history: Vec::new(),
-                        },
-                    },
-                ));
+                return Some(BanterEventTrigger::RoutineAiDiscard {
+                    event_seq: event.seq(),
+                    speaker,
+                    persona_id,
+                    tile,
+                    wall_remaining: view.wall_remaining,
+                });
             }
         }
     }
@@ -1262,9 +1465,130 @@ pub(crate) fn plan_banter_for_events(
     None
 }
 
+/// Plans 1 `HandSettled` recap banter job (`max_seq_drift: None`, `allow_finished_phase: true`).
+pub(crate) fn plan_hand_settled_banter(
+    ctx: &BanterPlanContext<'_>,
+    event_seq: u64,
+    settlement: HandSettlement,
+) -> Option<PendingBanterJob> {
+    let ai_seats = ai_persona_seats(ctx.seats);
+    let (seat, persona_id) = pick_settlement_speaker(ctx.seats, &ai_seats, &settlement, event_seq)?;
+    let scene_prompt = build_hand_settled_prompt(ctx.seats, seat, &settlement);
+    Some(build_banter_job(
+        ctx,
+        BanterJobSpec {
+            kind: BanterJobKind::HandSettled,
+            speaker: seat,
+            persona_id,
+            event_seq,
+            max_seq_drift: None,
+            allow_finished_phase: true,
+            hands_revealed: true,
+            reply_to_seat: None,
+            target_seat_generation: None,
+            require_nudge_enabled: false,
+            scene_prompt,
+            chain: BanterChainContext {
+                trigger: BanterChainTrigger::HandSettled(Box::new(settlement)),
+                hands_revealed: true,
+                replies_emitted: 0,
+                max_replies: MAX_BANTER_CHAIN_REPLIES,
+                spoken_seats: vec![seat],
+                history: Vec::new(),
+            },
+        },
+    ))
+}
+
+/// Plans 1 reaction banter job for a human `MeldDeclared` (expects privacy-sanitized `meld`).
+pub(crate) fn plan_human_meld_banter(
+    ctx: &BanterPlanContext<'_>,
+    event_seq: u64,
+    actor: Seat,
+    meld: MeldView,
+    wall_remaining: u8,
+) -> Option<PendingBanterJob> {
+    let ai_seats = ai_persona_seats(ctx.seats);
+    let (speaker, persona_id) = pick_human_meld_speaker(ctx.seats, &ai_seats, &meld, event_seq)?;
+    let public_meld = match meld {
+        MeldView::ConcealedKong { seq, .. } => MeldView::ConcealedKong { tile: None, seq },
+        other => other,
+    };
+    let scene_prompt =
+        build_meld_declared_prompt(ctx.seats, speaker, actor, &public_meld, wall_remaining);
+    Some(build_banter_job(
+        ctx,
+        BanterJobSpec {
+            kind: BanterJobKind::HighPriority,
+            speaker,
+            persona_id,
+            event_seq,
+            max_seq_drift: Some(STRONG_RECENCY_MAX_SEQ_DRIFT),
+            allow_finished_phase: false,
+            hands_revealed: false,
+            reply_to_seat: None,
+            target_seat_generation: None,
+            require_nudge_enabled: false,
+            scene_prompt,
+            chain: BanterChainContext {
+                trigger: BanterChainTrigger::MeldDeclared {
+                    actor,
+                    meld: public_meld,
+                    wall_remaining,
+                },
+                hands_revealed: false,
+                replies_emitted: 0,
+                max_replies: MAX_BANTER_CHAIN_REPLIES,
+                spoken_seats: vec![speaker],
+                history: Vec::new(),
+            },
+        },
+    ))
+}
+
+/// Plans 1 routine AI discard self-check-in job (`max_seq_drift: None`).
+pub(crate) fn plan_ai_discard_checkin(
+    ctx: &BanterPlanContext<'_>,
+    event_seq: u64,
+    speaker: Seat,
+    persona_id: PersonaId,
+    tile: Tile,
+    wall_remaining: u8,
+) -> PendingBanterJob {
+    build_banter_job(
+        ctx,
+        BanterJobSpec {
+            kind: BanterJobKind::RoutineCheckin,
+            speaker,
+            persona_id,
+            event_seq,
+            max_seq_drift: None,
+            allow_finished_phase: false,
+            hands_revealed: false,
+            reply_to_seat: None,
+            target_seat_generation: None,
+            require_nudge_enabled: false,
+            scene_prompt: build_ai_discard_checkin_prompt(tile),
+            chain: BanterChainContext {
+                trigger: BanterChainTrigger::AiDiscard {
+                    actor: speaker,
+                    tile,
+                    wall_remaining,
+                },
+                hands_revealed: false,
+                replies_emitted: 0,
+                max_replies: MAX_BANTER_CHAIN_REPLIES,
+                spoken_seats: vec![speaker],
+                history: Vec::new(),
+            },
+        },
+    )
+}
+
 /// Schedules a lightweight delayed follow-up trigger after a committed `TableBanter` (`speak: true`),
 /// deferring speaker selection, slot claiming, and 6-block prompt building until after `delay`.
 pub(crate) fn schedule_chain_followup(
+    seats: &[SeatInfo; 4],
     guard: BanterGuard,
     mood: PersonaMood,
     text: &str,
@@ -1279,6 +1603,12 @@ pub(crate) fn schedule_chain_followup(
     if !chain.spoken_seats.contains(&guard.seat) {
         chain.spoken_seats.push(guard.seat);
     }
+    let has_candidate = ai_persona_seats(seats)
+        .into_iter()
+        .any(|(seat, _)| seat != guard.seat && !chain.spoken_seats.contains(&seat));
+    if !has_candidate {
+        return None;
+    }
     chain.max_replies = hard_cap;
     chain.history.push(ChainUtterance {
         seat: guard.seat,
@@ -1286,6 +1616,7 @@ pub(crate) fn schedule_chain_followup(
         text: text.to_string(),
     });
     Some(DelayedBanterFollowup {
+        followup_generation: 0,
         delay,
         match_id: guard.match_id,
         hand_generation: guard.hand_generation,
@@ -1298,7 +1629,7 @@ pub(crate) fn schedule_chain_followup(
 }
 
 /// Materializes the next serial follow-up banter job AFTER the `~1s` beat elapses,
-/// picking 1 currently idle AI not yet in `spoken_seats` and building its fresh 6-block prompt.
+/// picking 1 AI not yet in `spoken_seats` and building its fresh 6-block prompt.
 pub(crate) fn plan_delayed_followup_job(
     ctx: &BanterPlanContext<'_>,
     followup: &DelayedBanterFollowup,
@@ -1308,7 +1639,7 @@ pub(crate) fn plan_delayed_followup_job(
         return None;
     }
 
-    let eligible: Vec<(Seat, PersonaId)> = idle_ai_persona_seats(ctx.seats, &ctx.in_flight_seats)
+    let eligible: Vec<(Seat, PersonaId)> = ai_persona_seats(ctx.seats)
         .into_iter()
         .filter(|&(seat, _)| {
             seat != followup.reply_to_seat && !followup.chain.spoken_seats.contains(&seat)
@@ -1342,9 +1673,16 @@ pub(crate) fn plan_delayed_followup_job(
         &followup.chain,
     );
 
+    let kind = if followup.chain.hands_revealed {
+        BanterJobKind::HandSettled
+    } else {
+        BanterJobKind::HighPriority
+    };
+
     Some(build_banter_job(
         ctx,
         BanterJobSpec {
+            kind,
             speaker: next_seat,
             persona_id: next_persona,
             event_seq: followup.event_seq,
@@ -1369,12 +1707,11 @@ pub(crate) fn plan_delayed_followup_job(
 
 fn pick_human_meld_speaker(
     seats: &[SeatInfo; 4],
-    in_flight_seats: &[bool; 4],
-    idle_ai: &[(Seat, PersonaId)],
+    ai_seats: &[(Seat, PersonaId)],
     meld: &MeldView,
     event_seq: u64,
 ) -> Option<(Seat, PersonaId)> {
-    // Prefer the idle AI victim whose discard was claimed by the human's Pon/ExposedKong/Chi.
+    // Prefer the AI victim whose discard was claimed by the human's Pon/ExposedKong/Chi.
     let from_seat = match meld {
         MeldView::Pon { from_seat, .. }
         | MeldView::ExposedKong { from_seat, .. }
@@ -1382,17 +1719,16 @@ fn pick_human_meld_speaker(
         MeldView::AddedKong { .. } | MeldView::ConcealedKong { .. } => None,
     };
     if let Some(victim) = from_seat {
-        if let Some(found) = find_idle_ai_persona(seats, in_flight_seats, victim) {
+        if let Some(found) = find_ai_persona(seats, victim) {
             return Some(found);
         }
     }
-    pick_deterministic_ai(idle_ai, event_seq)
+    pick_deterministic_ai(ai_seats, event_seq)
 }
 
 fn pick_settlement_speaker(
     seats: &[SeatInfo; 4],
-    in_flight_seats: &[bool; 4],
-    idle_ai: &[(Seat, PersonaId)],
+    ai_seats: &[(Seat, PersonaId)],
     settlement: &HandSettlement,
     event_seq: u64,
 ) -> Option<(Seat, PersonaId)> {
@@ -1400,24 +1736,22 @@ fn pick_settlement_speaker(
         winners, discarder, ..
     } = &settlement.outcome
     {
-        // 1. Prioritize an idle AI winner (especially RobKongHu / highest fan).
+        // 1. Prioritize an AI winner (especially RobKongHu / highest fan).
         if let Some(best_ai_winner) = winners
             .iter()
-            .filter_map(|w| {
-                find_idle_ai_persona(seats, in_flight_seats, w.seat).map(|pair| (pair, w.total_fan))
-            })
+            .filter_map(|w| find_ai_persona(seats, w.seat).map(|pair| (pair, w.total_fan)))
             .max_by_key(|&(_, fan)| fan)
         {
             return Some(best_ai_winner.0);
         }
-        // 2. Next prioritize an idle AI that dealt in (or got robbed of a kong).
+        // 2. Next prioritize an AI that dealt in (or got robbed of a kong).
         if let Some(disc) = discarder {
-            if let Some(found) = find_idle_ai_persona(seats, in_flight_seats, *disc) {
+            if let Some(found) = find_ai_persona(seats, *disc) {
                 return Some(found);
             }
         }
     }
-    pick_deterministic_ai(idle_ai, event_seq)
+    pick_deterministic_ai(ai_seats, event_seq)
 }
 
 #[cfg(test)]
@@ -1575,6 +1909,7 @@ mod tests {
                 hands_revealed: false,
                 persona_memory: &memory,
                 local_time_zh: "周六深夜（周末）",
+                previous_match_tail: &[],
             },
         );
         assert!(checkin_prompt.contains("自家出牌巡检"));
@@ -1625,6 +1960,7 @@ mod tests {
                 hands_revealed: false,
                 persona_memory: &memory,
                 local_time_zh: "周六深夜（周末）",
+                previous_match_tail: &[],
             },
         );
         assert!(meld_prompt.contains("暗杠一手（牌面保密未知）"));
@@ -1665,6 +2001,7 @@ mod tests {
                 hands_revealed: false,
                 persona_memory: &memory,
                 local_time_zh: "周六深夜（周末）",
+                previous_match_tail: &[],
             },
         );
         assert!(reply_prompt.contains("这碰下来稳赢了！"));
@@ -1818,24 +2155,79 @@ mod tests {
     #[test]
     fn single_in_flight_slot_prevents_overlap_and_ignores_stale_job_release() {
         let mut state = BanterSessionState::new(true);
-        let id1 = state
-            .try_claim_seat(Seat::South)
+        let (id1, rx1) = state
+            .try_claim_table_slot(Seat::South, super::BanterJobKind::RoutineCheckin)
             .expect("first claim succeeds");
-        assert!(state.in_flight_flags()[Seat::South.index()]);
-        assert_eq!(state.try_claim_seat(Seat::South), None);
+        assert!(state.is_in_flight());
+        assert!(!*rx1.borrow());
+        // Table-wide slot blocks BOTH the same seat and any other seat.
+        assert!(state
+            .try_claim_table_slot(Seat::South, super::BanterJobKind::RoutineCheckin)
+            .is_none());
+        assert!(state
+            .try_claim_table_slot(Seat::West, super::BanterJobKind::RoutineCheckin)
+            .is_none());
 
-        // Clearing seat (e.g. next hand) lets a new job claim the slot; stale id1 release must not clear id2.
-        state.clear_all_in_flight();
-        let id2 = state
-            .try_claim_seat(Seat::South)
+        // Cancelling all (e.g. next hand) notifies old cancel_rx and lets a new job claim the slot;
+        // stale id1 release must NEVER clear id2.
+        state.cancel_all_in_flight();
+        assert!(*rx1.borrow());
+        let (id2, _rx2) = state
+            .try_claim_table_slot(Seat::West, super::BanterJobKind::HighPriority)
             .expect("new claim after hand transition succeeds");
         assert_ne!(id1, id2);
-        state.release_seat(Seat::South, id1);
         assert!(
-            state.in_flight_flags()[Seat::South.index()],
-            "stale release must never clear newer in-flight slot"
+            !state.release_active_slot(id1),
+            "stale release must return false and never clear newer in-flight slot"
         );
-        state.release_seat(Seat::South, id2);
-        assert!(!state.in_flight_flags()[Seat::South.index()]);
+        assert!(state.is_in_flight());
+        assert!(state.release_active_slot(id2));
+        assert!(!state.is_in_flight());
+    }
+
+    #[test]
+    fn tiered_dedup_guard_allows_short_catchphrases_catches_near_dupes_and_preserves_distinct_lines(
+    ) {
+        use super::is_banter_duplicate;
+
+        // Short catchphrases (<= 4 effective chars after stripping punctuation/spaces) always pass.
+        for short in [
+            "稳咯！",
+            "哇！",
+            "啧",
+            "没毛病",
+            "挺好的！",
+            "切，行吧！",
+            "哈哈哈哈！",
+        ] {
+            assert!(
+                !is_banter_duplicate(short, [short]),
+                "short catchphrase '{short}' must never be blocked"
+            );
+        }
+
+        // Exact normalized repeat (>= 5 chars) across punctuation variants is caught.
+        assert!(is_banter_duplicate(
+            "这风刮得把人冻坏了。",
+            ["这风刮得把人冻坏了！"],
+        ));
+
+        // Near-duplicate pair from Spec #138 / #143 AC #3 (Dice = 10/16 = 0.625 >= 0.55).
+        assert!(is_banter_duplicate(
+            "这北风刮得人冻坏了！",
+            ["这风刮得把人冻坏了！"],
+        ));
+
+        // Short catchphrases in the prior window must never falsely block a longer sentence.
+        assert!(!is_banter_duplicate(
+            "没毛病，我顺手把七条给碰下来",
+            ["没毛病！", "稳咯！"],
+        ));
+
+        // Distinct normal long sentences (even sharing common mahjong phrases) pass cleanly.
+        assert!(!is_banter_duplicate(
+            "这手牌全拆散了，今天运气真背",
+            ["这手牌看着挺顺的，稳稳当当摸下去", "这手牌真好"],
+        ));
     }
 }

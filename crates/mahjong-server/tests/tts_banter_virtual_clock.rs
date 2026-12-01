@@ -35,6 +35,21 @@ fn make_sample_wav(tag: u8, payload_len: usize) -> Vec<u8> {
     make_pcm16_mono_wav(payload_len / 2, tag)
 }
 
+/// Short `<= 4`-char catchphrase responder so multi-utterance TTS queue/cache/cancellation tests
+/// never trip the `>= 5`-char banter deduplication guard.
+fn short_catchphrase_tts_llm() -> Arc<ScriptedLlmClient> {
+    ScriptedLlmClient::with_banter_fn(|req| {
+        if req.user_prompt.contains("牌友接茬判断") {
+            return Ok(BanterOutput::silent(PersonaMood::Deadpan));
+        }
+        Ok(BanterOutput {
+            speak: true,
+            mood: PersonaMood::Smug,
+            text: "稳咯！".to_string(),
+        })
+    })
+}
+
 struct DropFlag(Arc<AtomicBool>);
 
 impl Drop for DropFlag {
@@ -330,6 +345,8 @@ async fn banter_broadcasts_immediately_without_waiting_on_tts_and_synthesizes_on
             mood: PersonaMood::Plotting,
             text: "开局这牌有点东西！".to_string(),
         })),
+        // b-1 1s follow-up stays silent so the table returns idle before East discards 1m.
+        PlannedReply::Immediate(Ok(BanterOutput::silent(PersonaMood::Deadpan))),
         // 2. South post-Pon discard self-check-in (b-2)
         PlannedReply::Immediate(Ok(BanterOutput {
             speak: true,
@@ -402,6 +419,12 @@ async fn banter_broadcasts_immediately_without_waiting_on_tts_and_synthesizes_on
         runtime.get_banter_audio("b-1").as_deref(),
         Some(wav_emote.as_slice())
     );
+
+    // Let b-1's 1s delayed follow-up beat elapse (silent) so South's routine discard check-in is eligible.
+    tokio::time::advance(Duration::from_millis(1100)).await;
+    yield_tasks().await;
+    let _ = east.drain_all();
+    let _ = observer.drain_all();
 
     // East discards 1m -> South Pons 1m and immediately discards (b-2). LLM is immediate while TTS takes 1200ms.
     // TableBanter AND South's discard must proceed IMMEDIATELY at t=0 without waiting 1200ms!
@@ -496,13 +519,14 @@ async fn settlement_quick_emote_and_slow_think_nudge_use_expected_deadlines() {
         if req.user_prompt.contains("牌友接茬判断") {
             return Ok(BanterOutput::silent(PersonaMood::Deadpan));
         }
-        if req.user_prompt.contains("四家摊开手牌") || req.user_prompt.contains("结算") {
+        if req.user_prompt.contains("四家摊开手牌") || req.user_prompt.contains("【小局结算复盘】")
+        {
             Ok(BanterOutput {
                 speak: true,
                 mood: PersonaMood::Tilted,
                 text: "开局自摸这也太离谱了！".to_string(),
             })
-        } else if req.user_prompt.contains("快捷互动") {
+        } else if req.user_prompt.contains("【快捷互动回应】") {
             Ok(BanterOutput {
                 speak: true,
                 mood: PersonaMood::Mocking,
@@ -1062,16 +1086,7 @@ async fn stale_tts_is_discarded_on_deadline_same_seat_override_next_hand_takeove
 
 #[tokio::test(start_paused = true)]
 async fn consecutive_failures_enter_15s_cooldown_skip_upstream_and_recover_via_health_probe() {
-    let llm = ScriptedLlmClient::with_banter_fn(|req| {
-        if req.user_prompt.contains("牌友接茬判断") {
-            return Ok(BanterOutput::silent(PersonaMood::Deadpan));
-        }
-        Ok(BanterOutput {
-            speak: true,
-            mood: PersonaMood::Smug,
-            text: "继续互怼不停歇！".to_string(),
-        })
-    });
+    let llm = short_catchphrase_tts_llm();
     let tts = ScriptedTtsClient::new(
         true,
         vec![
@@ -1311,16 +1326,7 @@ async fn runtime_audio_cache_respects_lru_ttl_and_no_tts_emits_banter_id_only() 
         Duration::from_secs(60),
         5 * 1024 * 1024,
     )));
-    let llm = ScriptedLlmClient::with_banter_fn(|req| {
-        if req.user_prompt.contains("牌友接茬判断") {
-            return Ok(BanterOutput::silent(PersonaMood::Deadpan));
-        }
-        Ok(BanterOutput {
-            speak: true,
-            mood: PersonaMood::Smug,
-            text: "缓存淘汰测试".to_string(),
-        })
-    });
+    let llm = short_catchphrase_tts_llm();
     let tts = ScriptedTtsClient::new(true, vec![]);
     let wall = no_reaction_wall();
     let factory: WallProviderFactory = Arc::new(move || {
@@ -1436,16 +1442,7 @@ async fn runtime_audio_cache_respects_lru_ttl_and_no_tts_emits_banter_id_only() 
 
 #[tokio::test(start_paused = true)]
 async fn timeout_and_deadline_exceeded_emit_fallback_without_tripping_circuit_breaker() {
-    let llm = ScriptedLlmClient::with_banter_fn(|req| {
-        if req.user_prompt.contains("牌友接茬判断") {
-            return Ok(BanterOutput::silent(PersonaMood::Deadpan));
-        }
-        Ok(BanterOutput {
-            speak: true,
-            mood: PersonaMood::Smug,
-            text: "超时和408都不能误报服务不可用！".to_string(),
-        })
-    });
+    let llm = short_catchphrase_tts_llm();
     let tts = ScriptedTtsClient::new(
         true,
         vec![
@@ -1626,16 +1623,7 @@ async fn timeout_and_deadline_exceeded_emit_fallback_without_tripping_circuit_br
 #[tokio::test(start_paused = true)]
 async fn single_in_flight_slot_supersedes_queued_line_and_emits_fallback() {
     let gate_first = Arc::new(Notify::new());
-    let llm = ScriptedLlmClient::with_banter_fn(|req| {
-        if req.user_prompt.contains("牌友接茬判断") {
-            return Ok(BanterOutput::silent(PersonaMood::Deadpan));
-        }
-        Ok(BanterOutput {
-            speak: true,
-            mood: PersonaMood::Smug,
-            text: "单在途加一槽最新顶替测试！".to_string(),
-        })
-    });
+    let llm = short_catchphrase_tts_llm();
     let tts = ScriptedTtsClient::new(
         true,
         vec![
@@ -2028,16 +2016,7 @@ async fn stage1_ttfa_deadline_aborts_stalled_headers_and_first_chunk_without_tri
     let (stalled_chunk_tx, stalled_chunk_rx) = tokio::sync::mpsc::channel(4);
     let (settle_stalled_tx, settle_stalled_rx) = tokio::sync::mpsc::channel(4);
 
-    let llm = ScriptedLlmClient::with_banter_fn(|req| {
-        if req.user_prompt.contains("牌友接茬判断") {
-            return Ok(BanterOutput::silent(PersonaMood::Deadpan));
-        }
-        Ok(BanterOutput {
-            speak: true,
-            mood: PersonaMood::Smug,
-            text: "首包超时必须截断且绝不熔断！".to_string(),
-        })
-    });
+    let llm = short_catchphrase_tts_llm();
     let tts = ScriptedTtsClient::new(
         true,
         vec![
@@ -2255,16 +2234,7 @@ async fn stage2_inter_chunk_idle_cap_and_mid_stream_error_close_cleanly_without_
     let (cap_tx, cap_rx) = tokio::sync::mpsc::channel(16);
     let (err_tx, err_rx) = tokio::sync::mpsc::channel(8);
 
-    let llm = ScriptedLlmClient::with_banter_fn(|req| {
-        if req.user_prompt.contains("牌友接茬判断") {
-            return Ok(BanterOutput::silent(PersonaMood::Deadpan));
-        }
-        Ok(BanterOutput {
-            speak: true,
-            mood: PersonaMood::Smug,
-            text: "播中超时与异常只平滑收尾不弹字不熔断！".to_string(),
-        })
-    });
+    let llm = short_catchphrase_tts_llm();
     let tts = ScriptedTtsClient::new(
         true,
         vec![
@@ -2495,16 +2465,7 @@ async fn early_stop_cancels_in_flight_stream_on_same_seat_preemption_and_takeove
     // and schedules the new same-seat banter promptly.
     {
         let (tx1, rx1) = tokio::sync::mpsc::channel(4);
-        let llm = ScriptedLlmClient::with_banter_fn(|req| {
-            if req.user_prompt.contains("牌友接茬判断") {
-                return Ok(BanterOutput::silent(PersonaMood::Deadpan));
-            }
-            Ok(BanterOutput {
-                speak: true,
-                mood: PersonaMood::Smug,
-                text: "同座新台词立刻打断旧流！".to_string(),
-            })
-        });
+        let llm = short_catchphrase_tts_llm();
         let tts = ScriptedTtsClient::new(
             true,
             vec![
@@ -2612,16 +2573,7 @@ async fn early_stop_cancels_in_flight_stream_on_same_seat_preemption_and_takeove
     // promotes another AI seat's valid pending-slot task!
     {
         let (tx_active, rx_active) = tokio::sync::mpsc::channel(4);
-        let llm = ScriptedLlmClient::with_banter_fn(|req| {
-            if req.user_prompt.contains("牌友接茬判断") {
-                return Ok(BanterOutput::silent(PersonaMood::Deadpan));
-            }
-            Ok(BanterOutput {
-                speak: true,
-                mood: PersonaMood::Smug,
-                text: "接管某座后其他座待发语音立刻顶上！".to_string(),
-            })
-        });
+        let llm = short_catchphrase_tts_llm();
         let tts = ScriptedTtsClient::new(
             true,
             vec![
@@ -2764,16 +2716,7 @@ async fn early_stop_cancels_in_flight_stream_and_clears_pending_on_round_switch_
     let (tx_disband, rx_disband) = tokio::sync::mpsc::channel(4);
     let (tx_lobby, rx_lobby) = tokio::sync::mpsc::channel(4);
 
-    let llm = ScriptedLlmClient::with_banter_fn(|req| {
-        if req.user_prompt.contains("牌友接茬判断") {
-            return Ok(BanterOutput::silent(PersonaMood::Deadpan));
-        }
-        Ok(BanterOutput {
-            speak: true,
-            mood: PersonaMood::Smug,
-            text: "切小局、解散、回大厅都要立刻断流早停！".to_string(),
-        })
-    });
+    let llm = short_catchphrase_tts_llm();
     let tts = ScriptedTtsClient::new(
         true,
         vec![

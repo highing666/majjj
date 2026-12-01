@@ -4,46 +4,19 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 
 use common::{
-    connect_and_hello, http_get, no_reaction_wall, recv_msg, recv_snapshot, send_msg,
-    ScriptedLlmClient, TempDirGuard,
+    connect_and_hello, emote_nudge_responder, http_get, no_reaction_wall, recv_msg, recv_snapshot,
+    send_msg, ScriptedLlmClient, TempDirGuard,
 };
 use hyper::StatusCode;
 use mahjong_ai::AiDifficulty;
 use mahjong_core::{MatchMode, PresetWallProvider, Seat};
 use mahjong_server::history_dto::PreferencesData;
-use mahjong_server::llm::{BanterGenerationRequest, BanterOutput, LlmError};
 use mahjong_server::pacing::PacingMode;
-use mahjong_server::persona::PersonaMood;
 use mahjong_server::protocol::{
     ClientMessage, QuickEmote, SeatKind, SeatingRule, ServerMessage, TablePace, TablePhase,
 };
 use mahjong_server::session::{BoxedWallProvider, TableOptions, WallProviderFactory};
 use mahjong_server::ServerConfig;
-
-fn emote_nudge_responder(request: &BanterGenerationRequest) -> Result<BanterOutput, LlmError> {
-    let user_prompt = &request.user_prompt;
-    if user_prompt.contains("牌友接茬判断") {
-        return Ok(BanterOutput::silent(PersonaMood::Deadpan));
-    }
-    let (mood, text) = if user_prompt.contains("快捷互动回应") {
-        let header = user_prompt.lines().next().unwrap_or(user_prompt);
-        let matched_label = QuickEmote::ALL
-            .iter()
-            .find(|e| header.contains(e.label()))
-            .map_or("快捷互动", |e| e.label());
-        (
-            PersonaMood::Smug,
-            format!("还「{matched_label}」呢？有本事下巡别点炮！"),
-        )
-    } else {
-        return Ok(BanterOutput::silent(PersonaMood::Deadpan));
-    };
-    Ok(BanterOutput {
-        speak: true,
-        mood,
-        text,
-    })
-}
 
 fn no_reaction_factory() -> WallProviderFactory {
     let wall = no_reaction_wall();

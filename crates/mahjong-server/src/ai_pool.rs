@@ -10,8 +10,8 @@ use rand_core::SeedableRng;
 use tokio::sync::Mutex;
 
 use crate::banter::{
-    BanterChainContext, BanterGuard, DelayedBanterFollowup, PendingBanterJob, SlowThinkTicket,
-    ASYNC_BANTER_TIMEOUT,
+    BanterChainContext, BanterGuard, DelayedBanterFollowup, DispatchedBanterJob, PendingBanterJob,
+    SlowThinkTicket, ASYNC_BANTER_TIMEOUT,
 };
 use crate::banter_audio::{BeginTtsStreamOutcome, DispatchedTtsJob, PcmEvenAligner};
 use crate::llm::{LlmClient, LlmError};
@@ -68,7 +68,7 @@ pub(crate) struct PendingAiJob {
 pub(crate) struct ScheduledWork {
     pub ai_jobs: Vec<PendingAiJob>,
     pub pending_release: Option<ReleaseTicket>,
-    pub async_banter: Vec<PendingBanterJob>,
+    pub async_banter: Vec<DispatchedBanterJob>,
     pub slow_think_nudge: Option<SlowThinkTicket>,
     pub memory_notes: Vec<MemoryNoteJob>,
 }
@@ -362,24 +362,47 @@ fn spawn_delayed_followup_task(
     });
 }
 
+async fn wait_banter_cancelled(cancel_rx: &mut tokio::sync::watch::Receiver<bool>) {
+    let _ = cancel_rx.wait_for(|&cancelled| cancelled).await;
+}
+
 fn spawn_async_banter_task(
     runtime: Arc<Mutex<TableSession>>,
     llm: Arc<dyn LlmClient>,
     tts_client: Option<Arc<dyn TtsClient>>,
-    job: PendingBanterJob,
+    initial_job: DispatchedBanterJob,
 ) {
     tokio::spawn(async move {
-        let (guard, chain, result) =
-            run_banter_job_with_timeout(&llm, job, ASYNC_BANTER_TIMEOUT).await;
-        let commit = {
-            let mut session = runtime.lock().await;
-            session.commit_banter_result(guard, chain, result)
-        };
-        if let (Some(tts_job), Some(tts)) = (commit.tts_job, tts_client.clone()) {
-            spawn_tts_synthesis_task(Arc::clone(&runtime), tts, tts_job);
-        }
-        if let Some(followup) = commit.followup {
-            spawn_delayed_followup_task(runtime, llm, tts_client, followup);
+        let mut current = initial_job;
+        loop {
+            let DispatchedBanterJob { job, mut cancel_rx } = current;
+            let outcome = tokio::select! {
+                biased;
+                () = wait_banter_cancelled(&mut cancel_rx) => None,
+                res = run_banter_job_with_timeout(&llm, job, ASYNC_BANTER_TIMEOUT) => Some(res),
+            };
+            let Some((guard, chain, result)) = outcome else {
+                return;
+            };
+            let commit = {
+                let mut session = runtime.lock().await;
+                session.commit_banter_result(guard, chain, result)
+            };
+            if let (Some(tts_job), Some(tts)) = (commit.tts_job, tts_client.clone()) {
+                spawn_tts_synthesis_task(Arc::clone(&runtime), tts, tts_job);
+            }
+            if let Some(followup) = commit.followup {
+                spawn_delayed_followup_task(
+                    Arc::clone(&runtime),
+                    Arc::clone(&llm),
+                    tts_client.clone(),
+                    followup,
+                );
+            }
+            match commit.next_job {
+                Some(next) => current = next,
+                None => break,
+            }
         }
     });
 }

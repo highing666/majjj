@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -25,7 +25,8 @@ use mahjong_server::llm::{
 };
 use mahjong_server::persona::{PersonaId, PersonaMood};
 use mahjong_server::protocol::{
-    ClientMessage, HealthResponse, SeatingRule, ServerMessage, TablePace, TablePhase, TableSnapshot,
+    ClientMessage, HealthResponse, QuickEmote, SeatingRule, ServerMessage, TablePace, TablePhase,
+    TableSnapshot,
 };
 use mahjong_server::session::{OutboundSignal, TableOptions, TableRuntime, WallProviderFactory};
 use mahjong_server::{ClientTrustTier, PacingMode, ServerConfig, ServerHandle};
@@ -409,10 +410,67 @@ impl LlmClient for FastStubLlmClient {
             Ok(BanterOutput {
                 speak: true,
                 mood: PersonaMood::Smug,
-                text: "这招够狠，你们接着看！".to_string(),
+                text: "稳咯！".to_string(),
             })
         })
     }
+}
+
+#[allow(dead_code)]
+pub fn emote_nudge_responder(request: &BanterGenerationRequest) -> Result<BanterOutput, LlmError> {
+    static NUDGE_SEQ: AtomicUsize = AtomicUsize::new(0);
+    const NUDGE_LINES: [&str; 4] = [
+        "哟，这手牌是要算出花来吗？慢慢想别着急！",
+        "茶都泡凉两壶了，大佬这手到底出哪张呀？",
+        "盯着牌面瞅半天，莫非在暗搓清一色大招？",
+        "别纠结啦，随手拍张风牌出来透透气呗！",
+    ];
+
+    let user_prompt = &request.user_prompt;
+    if user_prompt.contains("牌友接茬判断") {
+        return Ok(BanterOutput::silent(PersonaMood::Deadpan));
+    }
+    let (mood, text) = if user_prompt.contains("慢思考催牌调侃") {
+        let idx = NUDGE_SEQ.fetch_add(1, Ordering::Relaxed);
+        (
+            PersonaMood::Mocking,
+            NUDGE_LINES[idx % NUDGE_LINES.len()].to_string(),
+        )
+    } else if user_prompt.contains("快捷互动回应") {
+        let header = user_prompt.lines().next().unwrap_or(user_prompt);
+        let matched = QuickEmote::ALL.iter().find(|e| header.contains(e.label()));
+        let reply = match matched {
+            Some(QuickEmote::HurryUp) => {
+                format!("喊「{}」也没用，容我想清楚！", QuickEmote::HurryUp.label())
+            }
+            Some(QuickEmote::GoingBig) => {
+                format!("「{}」？先把听口亮出来瞧瞧！", QuickEmote::GoingBig.label())
+            }
+            Some(QuickEmote::SpareMe) => format!(
+                "装可怜喊「{}」，手底肯定藏大牌！",
+                QuickEmote::SpareMe.label()
+            ),
+            Some(QuickEmote::IsThatIt) => {
+                format!("少来「{}」，待会儿教你做人！", QuickEmote::IsThatIt.label())
+            }
+            Some(QuickEmote::NicePlay) => {
+                format!("谢夸「{}」，这波纯属基本功！", QuickEmote::NicePlay.label())
+            }
+            Some(QuickEmote::DealerRigged) => format!(
+                "别冤枉「{}」，纯粹是你脸黑！",
+                QuickEmote::DealerRigged.label()
+            ),
+            None => "这波互动有点意思，接着打！".to_string(),
+        };
+        (PersonaMood::Smug, reply)
+    } else {
+        return Ok(BanterOutput::silent(PersonaMood::Deadpan));
+    };
+    Ok(BanterOutput {
+        speak: true,
+        mood,
+        text,
+    })
 }
 
 #[allow(dead_code)]

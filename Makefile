@@ -7,18 +7,24 @@ ifeq ($(UNAME_S),Darwin)
   endif
 endif
 
-.PHONY: fmt clippy test test-server bench-ai check-boundaries check-web-safeguards check-glossary check check-sandbox ts-bindings install-hooks web-install web-typecheck web-test web-build build-icons dist-mac
+ifeq ($(CARGO_TARGET_DIR),)
+  ifneq ($(wildcard .cargo-target-dir),)
+    export CARGO_TARGET_DIR := $(strip $(shell head -n 1 .cargo-target-dir))
+  endif
+endif
+
+.PHONY: fmt clippy test test-server bench-ai check-boundaries check-web-safeguards check-glossary check check-sandbox ts-bindings install-hooks web-install web-typecheck web-test web-build web-dist build-icons dist-mac
 
 fmt:
 	cargo fmt --all -- --check
 
-clippy: web-build
+clippy: web-dist
 	cargo clippy --workspace --all-targets -- -D warnings
 
-test: web-build
+test: web-dist
 	cargo test --workspace
 
-test-server: web-build
+test-server: web-dist
 	cargo test -p mahjong-server
 
 bench-ai:
@@ -56,6 +62,16 @@ web-test:
 
 web-build:
 	npm --prefix web run build
+
+web-dist:
+	@if [ -d web/node_modules ]; then \
+		npm --prefix web run build; \
+	elif [ -f web/dist/index.html ]; then \
+		echo "Reusing hydrated web/dist (web/node_modules absent)"; \
+	else \
+		echo "ERROR: web/dist not found (required by rust-embed in mahjong-server). Run 'make web-install && make web-build' or copy web/dist from the main worktree." >&2; \
+		exit 1; \
+	fi
 
 build-icons:
 	./scripts/build-app-icons.sh
