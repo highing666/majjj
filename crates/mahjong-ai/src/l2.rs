@@ -27,6 +27,7 @@ const PON_FLEXIBILITY_PENALTY_CLOSED: f64 = 0.02;
 const PON_FLEXIBILITY_PENALTY_OPEN: f64 = 0.01;
 const EXPOSED_KONG_FLEXIBILITY_PENALTY_CLOSED: f64 = 0.28;
 const EXPOSED_KONG_FLEXIBILITY_PENALTY_OPEN: f64 = 0.08;
+const DEAD_BAOTING_LOCK_PENALTY: f64 = 0.35;
 const EV_TIE_EPS: f64 = 1e-9;
 
 /// Hook supplying expected loss from an opponent's `抢杠胡` when attempting `AddedKong`.
@@ -69,7 +70,7 @@ pub struct CandidateEv {
 /// Fixed-capacity stack buffer holding candidate evaluations with zero heap allocations.
 #[derive(Debug, Clone, Copy)]
 pub struct CandidateBuffer {
-    items: [CandidateEv; 48],
+    items: [CandidateEv; Self::CAP],
     len: usize,
 }
 
@@ -80,6 +81,9 @@ impl Default for CandidateBuffer {
 }
 
 impl CandidateBuffer {
+    /// Maximum number of deduplicated candidates stored in a single decision buffer.
+    pub const CAP: usize = 56;
+
     /// Creates an empty stack buffer.
     #[must_use]
     pub const fn new() -> Self {
@@ -94,7 +98,7 @@ impl CandidateBuffer {
             tie_priority: 0,
         };
         Self {
-            items: [EMPTY; 48],
+            items: [EMPTY; Self::CAP],
             len: 0,
         }
     }
@@ -212,6 +216,8 @@ pub fn evaluate_candidates(
         wall_remaining: view.wall_remaining,
         turns_left: estimated_turns_left(view.wall_remaining),
         rules,
+        require_baoting: view.rule_profile.require_baoting,
+        self_baoting: view.seats[view.viewer.index()].is_baoting,
     };
 
     // 1. Deduplicated Discard and DeclareBaoting candidates (Iron Rule 2 baked into each action).
@@ -234,12 +240,36 @@ pub fn evaluate_candidates(
         }
         let tile = Tile::new(idx as u8).expect("idx bounded by Tile::COUNT");
         work_hand[idx] -= 1;
-        let eval = eval_closed_hand(&work_hand, &melds, &ctx, &mut caches);
-        work_hand[idx] += 1;
+        let (bd, waits_mask, eff_sh) = effective_shanten_and_mask(
+            &work_hand,
+            usize::from(melds.count),
+            ctx.rules.allow_four_of_kind_seven_pairs,
+        );
+        let ukeire = ukeire_from_mask(waits_mask, ctx.remaining);
         let tie_priority = discard_tie_priority(tile, &pre_hand);
 
         if can_discard {
             if let Some(action) = resolve_discard_action(view, tile) {
+                let eval = if ctx.require_baoting && !ctx.self_baoting && eff_sh <= 0 {
+                    eval_s0_delayed_baoting(
+                        &work_hand,
+                        &melds,
+                        waits_mask,
+                        ukeire,
+                        &ctx,
+                        &mut caches,
+                    )
+                } else {
+                    eval_closed_hand_with_bd(
+                        &work_hand,
+                        &melds,
+                        bd,
+                        waits_mask,
+                        eff_sh,
+                        &ctx,
+                        &mut caches,
+                    )
+                };
                 out.push(CandidateEv {
                     action,
                     ev: eval.ev,
@@ -254,12 +284,15 @@ pub fn evaluate_candidates(
         }
         if can_baoting {
             if let Some(action) = resolve_baoting_action(view, tile) {
-                // Minimal baseline preference for live-wait baoting under mandatory baoting;
-                // Ticket #151 replaces this with full baoting EV & lock-in valuation.
-                let baoting_tie_bonus = if eval.ukeire > 0 { 0.05 } else { -0.05 };
+                let eval = eval_s0(&work_hand, &melds, waits_mask, ukeire, &ctx, &mut caches);
+                let ev = if ukeire == 0 {
+                    eval.ev - DEAD_BAOTING_LOCK_PENALTY
+                } else {
+                    eval.ev
+                };
                 out.push(CandidateEv {
                     action,
-                    ev: eval.ev + baoting_tie_bonus,
+                    ev,
                     p_tenpai: eval.p_tenpai,
                     p_win: eval.p_win,
                     expected_win_score: eval.expected_win_score,
@@ -269,6 +302,7 @@ pub fn evaluate_candidates(
                 });
             }
         }
+        work_hand[idx] += 1;
     }
 
     // 2. Turn Kongs (ConcealedKong, AddedKong) and Discard Reactions (ExposedKong, Pon, Pass).
@@ -353,7 +387,36 @@ pub fn evaluate_candidates(
                 out.push(cand);
             }
             PlayerAction::Pass => {
-                let eval = eval_closed_hand(&work_hand, &melds, &ctx, &mut caches);
+                let eval = if ctx.require_baoting && !ctx.self_baoting {
+                    let (bd, waits_mask, eff_sh) = effective_shanten_and_mask(
+                        &work_hand,
+                        usize::from(melds.count),
+                        ctx.rules.allow_four_of_kind_seven_pairs,
+                    );
+                    let ukeire = ukeire_from_mask(waits_mask, ctx.remaining);
+                    if eff_sh <= 0 {
+                        eval_s0_delayed_baoting(
+                            &work_hand,
+                            &melds,
+                            waits_mask,
+                            ukeire,
+                            &ctx,
+                            &mut caches,
+                        )
+                    } else {
+                        eval_closed_hand_with_bd(
+                            &work_hand,
+                            &melds,
+                            bd,
+                            waits_mask,
+                            eff_sh,
+                            &ctx,
+                            &mut caches,
+                        )
+                    }
+                } else {
+                    eval_closed_hand(&work_hand, &melds, &ctx, &mut caches)
+                };
                 out.push(CandidateEv {
                     action,
                     ev: eval.ev,
@@ -383,7 +446,7 @@ pub fn select_best_candidate<R: RngCore + ?Sized>(
     }
 
     let mut best_idx = 0usize;
-    let mut tied_indices = [0usize; 40];
+    let mut tied_indices = [0usize; CandidateBuffer::CAP];
     let mut tied_len = 1usize;
     tied_indices[0] = 0;
 
@@ -458,6 +521,8 @@ struct EvalEnv<'a> {
     wall_remaining: u8,
     turns_left: usize,
     rules: ScoringRules,
+    require_baoting: bool,
+    self_baoting: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -571,12 +636,14 @@ fn evaluate_kong_action(
     );
     let ukeire = ukeire_from_mask(waits_mask, ctx.remaining);
 
-    // Replacement draw immediate 杠上开花 upside when already tenpai (eff_sh == 0).
-    let (p_rinshan, ev_rinshan) = if eff_sh == 0 && ctx.wall_remaining > 0 {
-        compute_rinshan_ev(hand_after, melds_after, waits_mask, ctx)
-    } else {
-        (0.0, 0.0)
-    };
+    // Replacement draw immediate 杠上开花 upside when already tenpai (eff_sh == 0)
+    // and legally allowed to Tsumo (under require_baoting, requires self_baoting == true).
+    let (p_rinshan, ev_rinshan) =
+        if eff_sh == 0 && ctx.wall_remaining > 0 && (!ctx.require_baoting || ctx.self_baoting) {
+            compute_rinshan_ev(hand_after, melds_after, waits_mask, ctx)
+        } else {
+            (0.0, 0.0)
+        };
 
     let future_eval =
         eval_closed_hand_with_bd(hand_after, melds_after, bd, waits_mask, eff_sh, ctx, caches);
@@ -624,6 +691,8 @@ where
         wall_remaining: view.wall_remaining,
         turns_left: estimated_turns_left(view.wall_remaining),
         rules,
+        require_baoting: view.rule_profile.require_baoting,
+        self_baoting: view.seats[view.viewer.index()].is_baoting,
     };
 
     work_hand[pon_tile.index()] -= 2;
@@ -1047,6 +1116,103 @@ fn eval_s0(
         p_tenpai,
         p_win,
         expected_win_score: summary.e_score_given_win,
+        shanten: 0,
+        ukeire,
+    }
+}
+
+/// Evaluates staying at 0-shanten without declaring `报听` under `require_baoting`.
+///
+/// An un-baoting hand cannot win immediately on Ron or the next draw; it must survive one round,
+/// draw a tile, and either declare `报听` on the existing wait (with 1 fewer turn) or pivot into
+/// a wider / higher-fan / live wait.
+fn eval_s0_delayed_baoting(
+    hand: &[u8; Tile::COUNT],
+    melds: &MeldSummary,
+    waits_mask: u64,
+    ukeire: u16,
+    ctx: &EvalEnv<'_>,
+    caches: &mut DpCaches,
+) -> HandEval {
+    let base_summary = compute_tenpai_summary(hand, melds, waits_mask, ctx, caches);
+    let p_tenpai = if base_summary.has_wait { 1.0 } else { 0.0 };
+    if ctx.turns_left <= 1 {
+        return HandEval {
+            ev: 0.0,
+            p_tenpai,
+            p_win: 0.0,
+            expected_win_score: base_summary.e_score_given_win,
+            shanten: 0,
+            ukeire,
+        };
+    }
+
+    let turns_next = ctx.turns_left - 1;
+    let allow_quad = ctx.rules.allow_four_of_kind_seven_pairs;
+    let melds_count = usize::from(melds.count);
+    let n_u = f64::from(ctx.total_unseen.max(1));
+
+    let base_p_win = tenpai_win_prob(base_summary, turns_next, false);
+    let base_win_ev = base_p_win * base_summary.e_score_given_win;
+    let base_ev = base_win_ev + base_p_win * WIN_DEFENSE_BONUS_PER_WIN;
+
+    let mut work = *hand;
+    let mut exp_p_win = 0.0f64;
+    let mut exp_win_ev = 0.0f64;
+    let mut exp_ev = 0.0f64;
+
+    for x_idx in 0..Tile::COUNT {
+        let rem_x = ctx.remaining[x_idx];
+        if rem_x == 0 {
+            continue;
+        }
+        let p_x = f64::from(rem_x) / n_u;
+        work[x_idx] += 1;
+
+        let mut best_p_win = base_p_win;
+        let mut best_win_ev = base_win_ev;
+        let mut best_ev = base_ev;
+
+        for d_idx in 0..Tile::COUNT {
+            if work[d_idx] == 0 || d_idx == x_idx {
+                continue;
+            }
+            work[d_idx] -= 1;
+            let sh0 = fast_shanten_for_low_shanten(&work, melds_count, allow_quad, caches);
+            if sh0 == 0 {
+                let (_, mask0, _) = effective_shanten_and_mask(&work, melds_count, allow_quad);
+                let sum0 = compute_tenpai_summary(&work, melds, mask0, ctx, caches);
+                let pw = tenpai_win_prob(sum0, turns_next, false);
+                let w_ev = pw * sum0.e_score_given_win;
+                let tot_ev = w_ev + pw * WIN_DEFENSE_BONUS_PER_WIN;
+                if tot_ev > best_ev {
+                    best_ev = tot_ev;
+                    best_p_win = pw;
+                    best_win_ev = w_ev;
+                }
+            }
+            work[d_idx] += 1;
+        }
+
+        work[x_idx] -= 1;
+        exp_p_win += p_x * best_p_win;
+        exp_win_ev += p_x * best_win_ev;
+        exp_ev += p_x * best_ev;
+    }
+
+    let p_win = (SURVIVAL_PER_ROUND * exp_p_win).min(1.0);
+    let ev = SURVIVAL_PER_ROUND * exp_ev;
+    let expected_win_score = if exp_p_win > 1e-9 {
+        exp_win_ev / exp_p_win
+    } else {
+        base_summary.e_score_given_win
+    };
+
+    HandEval {
+        ev,
+        p_tenpai,
+        p_win,
+        expected_win_score,
         shanten: 0,
         ukeire,
     }
@@ -1763,6 +1929,138 @@ mod tests {
             matches!(best_under_risk.action, PlayerAction::Discard { .. }),
             "high rob-kong risk must deter AddedKong in favor of Discard, got {:?}",
             best_under_risk.action
+        );
+    }
+
+    #[test]
+    fn baoting_ev_models_mandatory_lock_in_delayed_pivot_and_no_pre_baoting_rinshan() {
+        use mahjong_core::AnyRuleset;
+
+        // 1. Good live wait under `require_baoting == true`:
+        //    `DeclareBaoting(9p)` (immediate tenpai win access) must exceed delaying `Discard(9p)`
+        //    (which cannot win for at least 1 full round) by a real multi-turn EV margin (> 0.20).
+        let live_game = Match::new(
+            MatchMode::EastOnly,
+            AnyRuleset::tuidaohu(true),
+            PresetWallProvider::single(
+                Seat::East,
+                build_preset_wall(
+                    &tiles("123m 456m 789s 3456p 9p"),
+                    &tiles("777m 888m 999m 111s E"),
+                    &tiles("222s 333s 444s 555s S"),
+                    &tiles("666s 777p 888p FFF W"),
+                    &[],
+                    &[],
+                )
+                .expect("valid wall"),
+            ),
+        )
+        .expect("match starts");
+        let live_view = project_view(&live_game, Seat::East);
+        let cands = evaluate_candidates(&live_view, &ZeroRobKongRisk);
+        let bt = cands
+            .as_slice()
+            .iter()
+            .find(|c| {
+                c.action
+                    == PlayerAction::DeclareBaoting {
+                        tile: tile_one("9p"),
+                        from_drawn: false,
+                    }
+            })
+            .expect("DeclareBaoting(9p) present");
+        let disc = cands
+            .as_slice()
+            .iter()
+            .find(|c| {
+                c.action
+                    == PlayerAction::Discard {
+                        tile: tile_one("9p"),
+                        from_drawn: false,
+                    }
+            })
+            .expect("Discard(9p) present");
+        assert!(
+            bt.ev - disc.ev > 0.20,
+            "DeclareBaoting(9p) ev={} should beat 1-turn-delayed Discard(9p) ev={} by > 0.20",
+            bt.ev,
+            disc.ev
+        );
+
+        // 2. Dead 0-copy tanki wait (`5p` and `9p` both dead in rivers):
+        //    `DeclareBaoting(9p)` locks into 0 live outs (strictly negative EV),
+        //    whereas delayed `Discard(9p)` has strong positive EV (> 0.5) from 1-turn live tanki pivot!
+        let mut dead_game = Match::new(
+            MatchMode::EastOnly,
+            AnyRuleset::tuidaohu(true),
+            PresetWallProvider::single(
+                Seat::East,
+                build_preset_wall(
+                    &tiles("777m 888m 999m 111p 5p 9p"),
+                    &tiles("123m 456m 789s 234s 5p"),
+                    &tiles("222p 333p 444p 55s 5p 9p"),
+                    &tiles("666p 777p 888p 66s 5p 9p"),
+                    &tiles("E S W N F C B 1s 9p"),
+                    &[],
+                )
+                .expect("valid wall"),
+            ),
+        )
+        .expect("match starts");
+        for (seat, tok, from_drawn) in [
+            (Seat::East, "5p", false),
+            (Seat::South, "E", true),
+            (Seat::West, "5p", false),
+            (Seat::North, "5p", false),
+            (Seat::East, "9p", false),
+            (Seat::South, "F", true),
+            (Seat::West, "9p", false),
+            (Seat::North, "9p", false),
+            (Seat::East, "1s", true),
+        ] {
+            dead_game
+                .apply_action(
+                    seat,
+                    PlayerAction::Discard {
+                        tile: tile_one(tok),
+                        from_drawn,
+                    },
+                )
+                .unwrap();
+        }
+        let dead_view = project_view(&dead_game, Seat::South);
+        let dead_cands = evaluate_candidates(&dead_view, &ZeroRobKongRisk);
+        let dead_bt = dead_cands
+            .as_slice()
+            .iter()
+            .find(|c| {
+                c.action
+                    == PlayerAction::DeclareBaoting {
+                        tile: tile_one("9p"),
+                        from_drawn: true,
+                    }
+            })
+            .expect("dead DeclareBaoting(9p) present");
+        let delay_disc = dead_cands
+            .as_slice()
+            .iter()
+            .find(|c| {
+                c.action
+                    == PlayerAction::Discard {
+                        tile: tile_one("9p"),
+                        from_drawn: true,
+                    }
+            })
+            .expect("delayed Discard(9p) present");
+        assert!(
+            dead_bt.ev < 0.0,
+            "dead 0-wait DeclareBaoting should have negative lock-in EV, got {}",
+            dead_bt.ev
+        );
+        assert!(
+            delay_disc.ev > 0.5,
+            "delayed Discard(9p) on 4 completed melds should have strong positive pivot EV, got {}",
+            delay_disc.ev
         );
     }
 }

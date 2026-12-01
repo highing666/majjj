@@ -5,8 +5,8 @@ use std::str::FromStr;
 use std::time::Instant;
 
 use mahjong_core::{
-    project_event, project_view, HandOutcome, Match, MatchMode, PlayerAction, PlayerEventKind,
-    PlayerView, Seat, SeededWallProvider, TuidaohuRuleset, WinKind,
+    project_event, project_view, AnyRuleset, HandOutcome, Match, MatchMode, PlayerAction,
+    PlayerEventKind, PlayerView, Seat, SeededWallProvider, WinKind,
 };
 use rand_chacha::ChaCha8Rng;
 use rand_core::{RngCore, SeedableRng};
@@ -167,6 +167,8 @@ pub struct EvalConfig {
     pub threads: usize,
     /// Decision budget passed to strategies using [`crate::decide`].
     pub budget: DecisionBudget,
+    /// Whether mandatory `报听` is enabled for the evaluated hands.
+    pub require_baoting: bool,
 }
 
 /// Per-step decision latency summary (in milliseconds) for the candidate seat.
@@ -196,6 +198,7 @@ pub struct EvalReport {
     pub threads: usize,
     pub seed: u64,
     pub budget: DecisionBudget,
+    pub require_baoting: bool,
     /// Paired group mean net score per hand (points/hand).
     pub mean_net_score: f64,
     /// Paired standard error across duplicate groups.
@@ -335,6 +338,7 @@ pub fn run_smoke_gate(config: &SmokeConfig) -> Result<SmokeReport, EvalError> {
         budget: DecisionBudget::Deterministic {
             max_samples: config.max_samples,
         },
+        require_baoting: false,
     };
     let report = run_duplicate_matchup(&eval_cfg)?;
     let passed = report.mean_net_score > 0.0;
@@ -358,6 +362,7 @@ pub fn verify_cross_thread_determinism(
         seed,
         threads: 1,
         budget: DecisionBudget::Deterministic { max_samples },
+        require_baoting: false,
     };
     let cfg_t4 = EvalConfig {
         threads: 4,
@@ -411,6 +416,7 @@ pub fn run_gate(config: &GateConfig) -> Result<GateReport, EvalError> {
         seed: config.seed,
         threads: config.threads,
         budget: det_budget,
+        require_baoting: false,
     };
 
     let random = run_duplicate_matchup(&make_cfg(EvalStrategy::Random))?;
@@ -449,6 +455,7 @@ pub fn run_gate(config: &GateConfig) -> Result<GateReport, EvalError> {
         seed: config.seed,
         threads: config.threads,
         budget: DecisionBudget::default(),
+        require_baoting: false,
     })?;
     let realtime_passed = realtime.total_hands >= 60
         && realtime.latency.p95_ms <= GATE_MAX_REALTIME_P95_MS
@@ -570,6 +577,7 @@ fn run_duplicate_matchup_inner(
             threads: config.threads,
             seed: config.seed,
             budget: config.budget,
+            require_baoting: config.require_baoting,
             mean_net_score,
             std_err,
             ci95_low: mean_net_score - half_ci,
@@ -605,7 +613,7 @@ fn evaluate_group(
     for (rot, &candidate_seat) in Seat::ALL.iter().enumerate() {
         let mut game = Match::new(
             MatchMode::FreeTable,
-            TuidaohuRuleset,
+            AnyRuleset::tuidaohu(config.require_baoting),
             SeededWallProvider::new(deal_seed),
         )
         .map_err(|err| EvalError::EngineFailure(err.to_string()))?;

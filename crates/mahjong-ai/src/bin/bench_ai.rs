@@ -101,15 +101,21 @@ fn parse_matchup_args(args: &[String]) -> Result<EvalConfig, String> {
     let mut seed = 1u64;
     let mut threads = default_eval_threads();
     let mut budget = DecisionBudget::Deterministic { max_samples: 128 };
+    let mut require_baoting = false;
 
     let mut idx = 0usize;
     while idx < args.len() {
         let arg = args[idx].as_str();
         if matches!(arg, "-h" | "--help") {
             return Err(
-                "usage: bench-ai matchup --candidate <name> --opponent <name> --groups <N> --seed <u64> --threads <T> [--budget deterministic:<S>|realtime:<S>:<soft>:<hard>]"
+                "usage: bench-ai matchup --candidate <name> --opponent <name> --groups <N> --seed <u64> --threads <T> [--budget deterministic:<S>|realtime:<S>:<soft>:<hard>] [--baoting]"
                     .to_string(),
             );
+        }
+        if arg == "--baoting" {
+            require_baoting = true;
+            idx += 1;
+            continue;
         }
 
         let (flag, value) = next_flag_value(args, &mut idx)?;
@@ -137,6 +143,7 @@ fn parse_matchup_args(args: &[String]) -> Result<EvalConfig, String> {
         seed,
         threads,
         budget,
+        require_baoting,
     })
 }
 
@@ -315,10 +322,11 @@ fn print_report(report: &EvalReport) {
     println!("opponent: {}", report.opponent);
     println!("groups: {} (hands: {})", report.groups, report.total_hands);
     println!(
-        "seed: {} | threads: {} | budget: {}",
+        "seed: {} | threads: {} | budget: {} | require_baoting: {}",
         report.seed,
         report.threads,
-        format_budget(report.budget)
+        format_budget(report.budget),
+        report.require_baoting
     );
     println!("mean_net_score: {:+.4} pts/hand", report.mean_net_score);
     println!(
@@ -515,7 +523,7 @@ fn print_metrics(label: &str, m: &LogisticMetrics) {
 fn print_usage() {
     println!(
         "Usage:
-  bench-ai matchup [--candidate <name>] [--opponent <name>] [--groups <N>] [--seed <u64>] [--threads <T>] [--budget deterministic:<S>|realtime:<S>:<soft>:<hard>]
+  bench-ai matchup [--candidate <name>] [--opponent <name>] [--groups <N>] [--seed <u64>] [--threads <T>] [--budget deterministic:<S>|realtime:<S>:<soft>:<hard>] [--baoting]
   bench-ai smoke [--groups <N>] [--seed <u64>] [--threads <T>] [--samples <S>]
   bench-ai gate [--groups <N>] [--det-samples <S>] [--realtime-groups <N>] [--determinism-groups <N>] [--seed <u64>] [--threads <T>]
   bench-ai calibrate-l3 [--hands <N>] [--seed <u64>] [--threads <T>]

@@ -138,6 +138,7 @@ fn duplicate_eval_tile_efficiency_beats_random_and_is_thread_count_deterministic
         seed: 42,
         threads: 1,
         budget: DecisionBudget::Deterministic { max_samples: 64 },
+        require_baoting: false,
     };
     let cfg_t4 = EvalConfig {
         threads: 4,

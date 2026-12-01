@@ -197,6 +197,7 @@ fn evaluate_best_discard<R: RngCore + ?Sized>(
 
     let mut best_key: Option<(i8, u16, u8)> = None;
     let mut best_shanten = i8::MAX;
+    let mut best_ukeire = 0u16;
     let mut tied_tiles: Vec<Tile> = Vec::new();
 
     for (idx, &can_discard) in discardable.iter().enumerate() {
@@ -216,11 +217,13 @@ fn evaluate_best_discard<R: RngCore + ?Sized>(
             None => {
                 best_key = Some(key);
                 best_shanten = sh;
+                best_ukeire = ukeire;
                 tied_tiles.push(tile);
             }
             Some(cur) if key > cur => {
                 best_key = Some(key);
                 best_shanten = sh;
+                best_ukeire = ukeire;
                 tied_tiles.clear();
                 tied_tiles.push(tile);
             }
@@ -248,7 +251,7 @@ fn evaluate_best_discard<R: RngCore + ?Sized>(
         tied_tiles[shared::gen_range_usize(rng, tied_tiles.len())]
     };
 
-    let action = if view.rule_profile.require_baoting && best_shanten == 0 {
+    let action = if view.rule_profile.require_baoting && best_shanten == 0 && best_ukeire > 0 {
         l2::resolve_baoting_action(view, best_tile)
             .or_else(|| l2::resolve_discard_action(view, best_tile))?
     } else {
