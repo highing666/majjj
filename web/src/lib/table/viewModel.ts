@@ -162,6 +162,26 @@ export function buildVisibleRiverRows(
   return rows;
 }
 
+/**
+ * Resolves the `seq` of the visible (`claimed_by === null`) discard entry that should render
+ * sideways to mark a seat's baoting declaration. Automatically shifts to the next unclaimed
+ * discard (`seq >= baoting_seq`) if the declaration discard was claimed by Pon/ExposedKong,
+ * and produces identical results across live event batches and reconnect snapshots.
+ */
+export function resolveBaotingRiverSeq(
+  seatView: PublicSeatView | null | undefined,
+): number | null {
+  if (!seatView || !seatView.is_baoting || seatView.baoting_seq === null) {
+    return null;
+  }
+  for (const entry of seatView.river) {
+    if (entry.claimed_by === null && entry.seq >= seatView.baoting_seq) {
+      return entry.seq;
+    }
+  }
+  return null;
+}
+
 function mapMeldToRenderItem(
   meld: MeldView | RevealedMeld,
   pendingAddedKong: PendingAddedKong | null,
@@ -565,7 +585,7 @@ export function buildSeatBadgeModel(
   viewer: Seat,
   dealer: Seat,
   activeSeat: Seat | null,
-  isBaoting = false,
+  isBaoting = seatView.is_baoting,
 ): SeatBadgeModel {
   const role = seatRelativeRole(viewer, seat);
   const rawName =
@@ -650,7 +670,7 @@ export function buildTableSeatCardModels(
         isActive,
         isOffline: false,
         isAiAssisted: false,
-        isBaoting: false,
+        isBaoting: seatView.is_baoting,
         statusSuffix: "",
         accentHex: personaMeta.accentHex,
         personaId: seatInfo.persona_id,
@@ -681,7 +701,7 @@ export function buildTableSeatCardModels(
       isActive,
       isOffline,
       isAiAssisted,
-      isBaoting: false,
+      isBaoting: seatView.is_baoting,
       statusSuffix: formatSeatStatusSuffix(isOffline, isAiAssisted),
       accentHex: DEFAULT_HUMAN_CARD_ACCENT,
       personaId: null,

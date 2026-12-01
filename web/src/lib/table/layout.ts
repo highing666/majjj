@@ -1649,6 +1649,100 @@ export function computeRiverSlotPoint(
   }
 }
 
+export interface RiverTilePlacement extends RiverSlotPlacement {
+  tileW: number;
+  tileH: number;
+  isSideways: boolean;
+}
+
+const RIVER_BASE_ROTATION: Record<RelativeSlot, number> = {
+  bottom: 0,
+  top: Math.PI,
+  left: Math.PI / 2,
+  right: -Math.PI / 2,
+};
+
+const RIVER_SIDEWAYS_ROTATION: Record<RelativeSlot, number> = {
+  bottom: -Math.PI / 2,
+  top: Math.PI / 2,
+  left: 0,
+  right: Math.PI,
+};
+
+/**
+ * Computes non-overlapping, river-rect-contained tile placements for a single river row,
+ * rotating the optional `sidewaysColIndex` tile 90° counterclockwise to mark baoting.
+ * Matches `computeRiverSlotPoint` identically when `sidewaysColIndex === null`.
+ */
+export function computeRiverRowPlacements(
+  layout: TableLayout,
+  side: RelativeSlot,
+  rowIndex: number,
+  count: number,
+  sidewaysColIndex: number | null,
+): RiverTilePlacement[] {
+  if (count <= 0) {
+    return [];
+  }
+  const perLine = layout.riverGrid[side].perLine;
+  const { riverTileW: tw, riverTileH: th, riverGap: gap } = layout;
+  const rect = layout.rivers[side];
+  const hasSideways =
+    sidewaysColIndex !== null && sidewaysColIndex >= 0 && sidewaysColIndex < count;
+
+  const maxRowLen = perLine * tw + Math.max(0, perLine - 1) * gap;
+  const rawLen =
+    count * tw + (hasSideways ? th - tw : 0) + Math.max(0, count - 1) * gap;
+  const scale = rawLen > maxRowLen && rawLen > 0 ? maxRowLen / rawLen : 1;
+
+  const tileW = tw * scale;
+  const tileH = th * scale;
+  const effGap = gap * scale;
+  const baseRot = RIVER_BASE_ROTATION[side];
+  const sidewaysRot = RIVER_SIDEWAYS_ROTATION[side];
+
+  const placements: RiverTilePlacement[] = [];
+  let along = 0;
+  for (let col = 0; col < count; col += 1) {
+    const isSideways = hasSideways && col === sidewaysColIndex;
+    const step = isSideways ? tileH : tileW;
+    const centerAlong = along + step / 2;
+    along += step + effGap;
+
+    let x: number;
+    let y: number;
+    switch (side) {
+      case "bottom":
+        x = rect.x + centerAlong;
+        y = rect.y + rowIndex * (th + gap) + th / 2;
+        break;
+      case "top":
+        x = rect.x + rect.width - centerAlong;
+        y = rect.y + rect.height - rowIndex * (th + gap) - th / 2;
+        break;
+      case "left":
+        x = rect.x + rect.width - rowIndex * (th + gap) - th / 2;
+        y = rect.y + centerAlong;
+        break;
+      case "right":
+        x = rect.x + rowIndex * (th + gap) + th / 2;
+        y = rect.y + rect.height - centerAlong;
+        break;
+    }
+
+    placements.push({
+      x,
+      y,
+      rotation: isSideways ? sidewaysRot : baseRot,
+      tileW,
+      tileH,
+      isSideways,
+    });
+  }
+
+  return placements;
+}
+
 /**
  * Computes the center point `(x, y)` of the `visibleIndex`-th slot in the bottom player's river.
  * Shared between `tableRenderer.ts` and discard ghost preview for zero-offset alignment.

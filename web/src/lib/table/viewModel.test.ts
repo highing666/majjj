@@ -6,7 +6,7 @@ import {
   matchModeLabel,
   patchLobbyConfig,
 } from "../lobby/lobbyConfig";
-import { makePlayerView } from "./testFixtures";
+import { makePlayerView, makePublicSeatView } from "./testFixtures";
 import {
   formatCompactRoundTitle,
   formatRoundTitle,
@@ -34,6 +34,7 @@ import {
   formatScoreDelta,
   getRelativeSeats,
   resolveActionBarShortcut,
+  resolveBaotingRiverSeq,
   seatRelativeSlot,
 } from "./viewModel";
 
@@ -979,6 +980,166 @@ describe("table viewModel helpers", () => {
       isBaoting: false,
       moodShortLabel: "红温",
     });
+  });
+
+  it("propagates public is_baoting status onto both AI persona cards and non-self human seat cards without leaking hidden hand fields", () => {
+    const view = makePlayerView({
+      viewer: "East",
+      seats: [
+        makePublicSeatView("East", { is_baoting: true, baoting_seq: 11 }),
+        makePublicSeatView("South", { is_baoting: true, baoting_seq: 14 }),
+        makePublicSeatView("West", { is_baoting: true, baoting_seq: 18 }),
+        makePublicSeatView("North", { is_baoting: false, baoting_seq: null }),
+      ],
+    });
+    const snapshot = {
+      table_id: "t-baoting-cards",
+      phase: "InMatch" as const,
+      config: {
+        mode: "EastOnly" as const,
+        seating: "Random" as const,
+        ai_difficulty: "Strong" as const,
+        pace: "Standard" as const,
+        require_baoting: true,
+      },
+      pace: "Standard" as const,
+      seats: [
+        {
+          seat: "East" as const,
+          kind: "Human" as const,
+          nickname: "房主",
+          connected: true,
+          ai_assisted: false,
+          ai_difficulty: null,
+          ai_style: null,
+          persona_id: null,
+          mood: null,
+          voice_pack_id: null,
+        },
+        {
+          seat: "South" as const,
+          kind: "Ai" as const,
+          nickname: "大川",
+          connected: true,
+          ai_assisted: false,
+          ai_difficulty: "Strong" as const,
+          ai_style: "AggressiveFast" as const,
+          persona_id: "QuickHothead" as const,
+          mood: "Smug" as const,
+          voice_pack_id: null,
+        },
+        {
+          seat: "West" as const,
+          kind: "Human" as const,
+          nickname: "小王",
+          connected: true,
+          ai_assisted: false,
+          ai_difficulty: null,
+          ai_style: null,
+          persona_id: null,
+          mood: null,
+          voice_pack_id: null,
+        },
+        {
+          seat: "North" as const,
+          kind: "Ai" as const,
+          nickname: "老陈",
+          connected: true,
+          ai_assisted: false,
+          ai_difficulty: "Strong" as const,
+          ai_style: "Balanced" as const,
+          persona_id: "TiltedMaster" as const,
+          mood: "Deadpan" as const,
+          voice_pack_id: null,
+        },
+      ] as [
+        import("../protocol/generated/SeatInfo").SeatInfo,
+        import("../protocol/generated/SeatInfo").SeatInfo,
+        import("../protocol/generated/SeatInfo").SeatInfo,
+        import("../protocol/generated/SeatInfo").SeatInfo,
+      ],
+      your_seat: "East" as const,
+      slow_think_nudge_enabled: true,
+      seat_token: "tok",
+      player_view: view,
+      pending_destructive_op: null,
+      seq: 20,
+      server_version: "0.1.0",
+      lan_urls: {
+        preferred_ipv4_url: null,
+        ipv4_urls: [],
+        local_hostname_url: null,
+      },
+      host_is_loopback: true,
+      client_is_remote: false,
+    };
+
+    const cards = buildTableSeatCardModels(snapshot, view);
+    expect(cards.right.isBaoting).toBe(true); // AI South
+    expect(cards.top.isBaoting).toBe(true); // Human West
+    expect(cards.left.isBaoting).toBe(false); // AI North
+    expect("closed_tiles" in cards.right).toBe(false);
+    expect("waits" in cards.top).toBe(false);
+
+    // Self bottom badge defaults isBaoting directly from seatView.is_baoting
+    const selfBadge = buildSeatBadgeModel(
+      "East",
+      view.seats[0],
+      snapshot.seats[0],
+      "East",
+      "East",
+      "East",
+    );
+    expect(selfBadge.isBaoting).toBe(true);
+  });
+
+  it("resolves the sideways baoting river tile seq, automatically shifting when claimed by Pon/ExposedKong", () => {
+    // 1. Not baoting -> null
+    const nonBaoting = makePublicSeatView("East", {
+      is_baoting: false,
+      baoting_seq: null,
+      river: [
+        { tile: 0, is_tsumogiri: false, claimed_by: null, seq: 3, is_baoting_declare: false },
+      ],
+    });
+    expect(resolveBaotingRiverSeq(nonBaoting)).toBeNull();
+
+    // 2. Normal baoting declaration discard still in river -> that exact seq
+    const normalBaoting = makePublicSeatView("East", {
+      is_baoting: true,
+      baoting_seq: 10,
+      river: [
+        { tile: 0, is_tsumogiri: false, claimed_by: null, seq: 4, is_baoting_declare: false },
+        { tile: 5, is_tsumogiri: false, claimed_by: null, seq: 10, is_baoting_declare: true },
+        { tile: 7, is_tsumogiri: true, claimed_by: null, seq: 16, is_baoting_declare: false },
+      ],
+    });
+    expect(resolveBaotingRiverSeq(normalBaoting)).toBe(10);
+
+    // 3. Declaration discard claimed by South Pon -> shifts to first remaining discard with seq >= baoting_seq
+    const claimedThenNext = makePublicSeatView("East", {
+      is_baoting: true,
+      baoting_seq: 10,
+      river: [
+        { tile: 0, is_tsumogiri: false, claimed_by: null, seq: 4, is_baoting_declare: false },
+        { tile: 5, is_tsumogiri: false, claimed_by: "South", seq: 10, is_baoting_declare: true },
+        { tile: 7, is_tsumogiri: true, claimed_by: "West", seq: 16, is_baoting_declare: false },
+        { tile: 9, is_tsumogiri: true, claimed_by: null, seq: 22, is_baoting_declare: false },
+        { tile: 11, is_tsumogiri: true, claimed_by: null, seq: 28, is_baoting_declare: false },
+      ],
+    });
+    expect(resolveBaotingRiverSeq(claimedThenNext)).toBe(22);
+
+    // 4. Declaration discard claimed and no later unclaimed discard yet -> null
+    const claimedNoNext = makePublicSeatView("East", {
+      is_baoting: true,
+      baoting_seq: 10,
+      river: [
+        { tile: 0, is_tsumogiri: false, claimed_by: null, seq: 4, is_baoting_declare: false },
+        { tile: 5, is_tsumogiri: false, claimed_by: "South", seq: 10, is_baoting_declare: true },
+      ],
+    });
+    expect(resolveBaotingRiverSeq(claimedNoNext)).toBeNull();
   });
 });
 

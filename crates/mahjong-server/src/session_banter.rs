@@ -5,11 +5,12 @@ use mahjong_core::{PublicPhase, RecordedEvent, Seat};
 
 use crate::banter::{
     extract_banter_trigger_from_events, is_banter_duplicate, plan_ai_discard_checkin,
-    plan_delayed_followup_job, plan_hand_settled_banter, plan_human_meld_banter,
-    plan_quick_emote_reply, plan_slow_think_nudge, schedule_chain_followup, BanterChainContext,
-    BanterEventTrigger, BanterGuard, BanterPlanContext, DelayedBanterFollowup, DispatchedBanterJob,
-    NudgeTurnKey, PendingHighPriorityBanter, PendingHighPriorityBanterKind, SlowThinkTicket,
-    BANTER_CHAIN_REPLY_DELAY, DEDUP_CURRENT_MATCH_WINDOW, STRONG_RECENCY_MAX_SEQ_DRIFT,
+    plan_baoting_banter, plan_delayed_followup_job, plan_hand_settled_banter,
+    plan_human_meld_banter, plan_quick_emote_reply, plan_slow_think_nudge, schedule_chain_followup,
+    BanterChainContext, BanterEventTrigger, BanterGuard, BanterPlanContext, DelayedBanterFollowup,
+    DispatchedBanterJob, NudgeTurnKey, PendingHighPriorityBanter, PendingHighPriorityBanterKind,
+    SlowThinkTicket, BANTER_CHAIN_REPLY_DELAY, DEDUP_CURRENT_MATCH_WINDOW,
+    STRONG_RECENCY_MAX_SEQ_DRIFT,
 };
 use crate::banter_audio::{DispatchedTtsJob, PendingTtsJob, TtsGuard};
 use crate::banter_context::{
@@ -122,6 +123,39 @@ impl TableSession {
                         hand_generation: active_mut.hand_generation,
                         event_seq,
                         kind: PendingHighPriorityBanterKind::HandSettled { settlement },
+                    });
+                }
+            }
+            BanterEventTrigger::BaotingDeclared {
+                event_seq,
+                actor,
+                tile,
+                wall_remaining,
+            } => {
+                self.banter.clear_pending_followup();
+                if !self.banter.is_in_flight() {
+                    let ctx = Self::build_banter_plan_context(
+                        active_mut,
+                        &seat_infos,
+                        &seat_generation,
+                        &self.persona_memory,
+                        self.banter.previous_match_tail(),
+                    );
+                    if let Some(job) =
+                        plan_baoting_banter(&ctx, event_seq, actor, tile, wall_remaining)
+                    {
+                        let _ = self.banter.enqueue_banter_job(job);
+                    }
+                } else {
+                    let _ = self.banter.queue_high_priority(PendingHighPriorityBanter {
+                        match_id: active_mut.match_id,
+                        hand_generation: active_mut.hand_generation,
+                        event_seq,
+                        kind: PendingHighPriorityBanterKind::BaotingDeclared {
+                            actor,
+                            tile,
+                            wall_remaining,
+                        },
                     });
                 }
             }
@@ -458,6 +492,19 @@ impl TableSession {
                     return None;
                 }
                 plan_hand_settled_banter(&ctx, event_seq, *settlement)?
+            }
+            PendingHighPriorityBanterKind::BaotingDeclared {
+                actor,
+                tile,
+                wall_remaining,
+            } => {
+                if self.phase != TablePhase::InMatch
+                    || active.game.project_view(actor).phase != PublicPhase::Playing
+                    || active.game.seq().saturating_sub(event_seq) > STRONG_RECENCY_MAX_SEQ_DRIFT
+                {
+                    return None;
+                }
+                plan_baoting_banter(&ctx, event_seq, actor, tile, wall_remaining)?
             }
             PendingHighPriorityBanterKind::HumanMeld {
                 actor,

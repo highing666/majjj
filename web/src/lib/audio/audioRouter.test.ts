@@ -2199,6 +2199,38 @@ describe("AudioEventRouter", () => {
       vi.advanceTimersByTime(700);
       expect(bgmGainNode.gain.value).toBeCloseTo(0.4, 5);
 
+      // 6. BaotingDeclared triggers baoting action SFX (with seat pan), ducks BGM, and skips VoicePack VO
+      fakeSfxBackend.play.mockClear();
+      const bufferSourcesBeforeBaoting = env.bufferSources.length;
+      router.handleSemanticEvent(
+        mapPlayerEventToSemanticEvent(
+          {
+            seq: 12,
+            kind: {
+              TileDiscarded: {
+                seat: "South",
+                tile: 4,
+                is_tsumogiri: false,
+                is_baoting: true,
+              },
+            },
+          },
+          makeContext(20, "human_male"),
+        ),
+      );
+      expect(fakeSfxBackend.play).toHaveBeenCalledTimes(1);
+      expect(fakeSfxBackend.play).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.anything(),
+        "baoting",
+        { pan: 0.35 },
+      );
+      expect(env.bufferSources).toHaveLength(bufferSourcesBeforeBaoting);
+      expect(bgmGainNode.gain.value).toBeCloseTo(0.4 * 0.35, 5);
+
+      vi.advanceTimersByTime(700);
+      expect(bgmGainNode.gain.value).toBeCloseTo(0.4, 5);
+
       router.dispose();
     } finally {
       vi.useRealTimers();

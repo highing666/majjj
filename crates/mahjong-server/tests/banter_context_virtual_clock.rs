@@ -872,6 +872,17 @@ async fn off_turn_wakeups_preserve_hand_progression_and_never_inflate_stalled_st
     .await;
     east.send(
         &runtime,
+        &ClientMessage::UpdateLobbyConfig {
+            mode: MatchMode::EastOnly,
+            seating: mahjong_server::protocol::SeatingRule::KeepLobbySeats,
+            ai_difficulty: mahjong_ai::AiDifficulty::Strong,
+            pace: mahjong_server::protocol::TablePace::Standard,
+            require_baoting: false,
+        },
+    )
+    .await;
+    east.send(
+        &runtime,
         &ClientMessage::SetSlowThinkNudge { enabled: false },
     )
     .await;
@@ -1232,6 +1243,17 @@ async fn multiturn_history_retains_24_entries_and_excludes_silent_decisions_end_
         &ClientMessage::SetSeatPersona {
             seat: Seat::South,
             persona_id: Some(PersonaId::QuickHothead),
+        },
+    )
+    .await;
+    east.send(
+        &runtime,
+        &ClientMessage::UpdateLobbyConfig {
+            mode: MatchMode::EastOnly,
+            seating: mahjong_server::protocol::SeatingRule::KeepLobbySeats,
+            ai_difficulty: mahjong_ai::AiDifficulty::Strong,
+            pace: mahjong_server::protocol::TablePace::Standard,
+            require_baoting: false,
         },
     )
     .await;
@@ -1611,4 +1633,151 @@ async fn cross_match_tail_injected_in_block4_never_assistant_and_never_persisted
         !mem_content.contains("第二场终局结算专属冷笑话"),
         "cross-match banter tail must NEVER be persisted into persona_memory.json"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn baoting_declaration_triggers_banter_and_injects_public_status_without_leaking_hidden_hand_or_waits(
+) {
+    // East holds 111m 222m 333m 44m C C 9p; discarding 9p declares baoting waiting on 4m & C.
+    // All 3 AI hands contain zero Man tiles and zero Red Dragon (C), so any appearance of
+    // 一万/二万/三万/四万/红中 in AI prompts proves hidden-hand or wait leakage.
+    let east_hand = tiles("111m 222m 333m 44m C C 9p");
+    let south_hand = tiles("147s 258s 369s 147p E");
+    let west_hand = tiles("147s 258s 369s 258p S");
+    let north_hand = tiles("147s 258s 369s 369p W");
+    let draws = tiles("B N B N B N");
+    let wall = build_preset_wall(
+        &east_hand,
+        &south_hand,
+        &west_hand,
+        &north_hand,
+        &draws,
+        &[],
+    )
+    .expect("baoting banter preset wall");
+
+    let factory: WallProviderFactory = Arc::new(move || {
+        BoxedWallProvider(Box::new(PresetWallProvider::new(
+            Seat::East,
+            vec![wall.clone()],
+        )))
+    });
+
+    let llm = ScriptedLlmClient::from_replies(vec![
+        // 1. High-priority reaction to East declaring baoting -> speaks
+        PlannedReply::Immediate(Ok(BanterOutput {
+            speak: true,
+            mood: PersonaMood::Nervous,
+            text: "哟，这就报听了？我得悠着点打！".to_string(),
+        })),
+        // 2. 1s follow-up chain reply -> silent
+        PlannedReply::Immediate(Ok(BanterOutput::silent(PersonaMood::Plotting))),
+        // 3. Subsequent South routine discard check-in -> silent
+        PlannedReply::Immediate(Ok(BanterOutput::silent(PersonaMood::Deadpan))),
+    ]);
+
+    let options = TableOptions::with_wall_factory(88, factory)
+        .with_pacing(PacingMode::Immediate)
+        .with_llm_client(llm.clone());
+    let runtime = TableRuntime::with_options(8791, None, options);
+    let mut east = VirtualClient::connect(&runtime, "e-bt", "小王").await;
+
+    // Join East, assign AI personas, enable require_baoting=true, and start match.
+    east.send(
+        &runtime,
+        &ClientMessage::JoinSeat {
+            seat: Some(Seat::East),
+        },
+    )
+    .await;
+    let _ = east.recv_snapshot().await;
+    for (seat, persona_id) in [
+        (Seat::South, DEFAULT_CONTEXT_PERSONAS[0]),
+        (Seat::West, DEFAULT_CONTEXT_PERSONAS[1]),
+        (Seat::North, DEFAULT_CONTEXT_PERSONAS[2]),
+    ] {
+        east.send(
+            &runtime,
+            &ClientMessage::SetSeatPersona {
+                seat,
+                persona_id: Some(persona_id),
+            },
+        )
+        .await;
+    }
+    east.send(
+        &runtime,
+        &ClientMessage::UpdateLobbyConfig {
+            mode: MatchMode::EastOnly,
+            seating: mahjong_server::protocol::SeatingRule::KeepLobbySeats,
+            ai_difficulty: mahjong_ai::AiDifficulty::Strong,
+            pace: mahjong_server::protocol::TablePace::Standard,
+            require_baoting: true,
+        },
+    )
+    .await;
+    east.send(
+        &runtime,
+        &ClientMessage::SetSlowThinkNudge { enabled: false },
+    )
+    .await;
+    east.send(&runtime, &ClientMessage::StartMatch).await;
+    let start_snap = east.recv_snapshot().await;
+    assert_eq!(start_snap.phase, TablePhase::InMatch);
+    let _ = east.drain_all();
+
+    // East declares baoting by discarding 9p.
+    east.send(
+        &runtime,
+        &ClientMessage::SubmitAction {
+            expected_seq: start_snap.seq,
+            client_action_id: "east-baoting".to_string(),
+            action: PlayerAction::DeclareBaoting {
+                tile: tile("9p"),
+                from_drawn: false,
+            },
+        },
+    )
+    .await;
+    yield_tasks().await;
+    // Allow the 1s follow-up chain to fire too.
+    tokio::time::advance(BANTER_CHAIN_REPLY_DELAY + Duration::from_millis(100)).await;
+    yield_tasks().await;
+
+    let reqs = llm.captured();
+    assert!(
+        reqs.len() >= 2,
+        "expected baoting reaction + follow-up chain requests, got {}",
+        reqs.len()
+    );
+
+    let reaction_prompt = &reqs[0].user_prompt;
+    assert_plain_language_banter_prompt(reaction_prompt);
+    assert!(
+        reaction_prompt.contains("刚刚报听") && reaction_prompt.contains("九筒"),
+        "baoting reaction prompt must include event summary with actor discard:\n{reaction_prompt}"
+    );
+    assert!(
+        reaction_prompt.contains("场上报听") && reaction_prompt.contains("已报听"),
+        "Block 2 must include public baoting status:\n{reaction_prompt}"
+    );
+
+    let followup_prompt = &reqs[1].user_prompt;
+    assert_plain_language_banter_prompt(followup_prompt);
+    assert!(
+        followup_prompt.contains("宣布报听") && followup_prompt.contains("场上报听"),
+        "follow-up prompt must carry baoting summary and public status:\n{followup_prompt}"
+    );
+
+    // Zero hidden-hand or wait leakage across every captured AI prompt.
+    for (idx, req) in reqs.iter().enumerate() {
+        assert_plain_language_banter_prompt(&req.user_prompt);
+        for secret in ["一万", "二万", "三万", "四万", "红中"] {
+            assert!(
+                !req.user_prompt.contains(secret),
+                "request #{idx} leaked secret East hand/wait tile `{secret}`:\n{}",
+                req.user_prompt
+            );
+        }
+    }
 }
