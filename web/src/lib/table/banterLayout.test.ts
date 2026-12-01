@@ -45,6 +45,17 @@ describe("banterLayout — comic speech bubble anchors", () => {
             rectsOverlap(bubbleRect, layout.viewerHandRect),
             `${vp.name}/${state.label}/${slot} must never cover viewerHandRect`,
           ).toBe(false);
+          const ownerRect =
+            slot === "bottom" ? layout.badges.bottom : layout.seatCards[slot];
+          expect(
+            rectsOverlap(bubbleRect, ownerRect),
+            `${vp.name}/${state.label}/${slot} must never overlap its own seat card/badge`,
+          ).toBe(false);
+          if (slot === "top") {
+            expect(anchor.tail, `${vp.name}/${state.label} top tail points to top-left avatar`).toBe(
+              "top-left",
+            );
+          }
         }
       }
     }
@@ -194,6 +205,7 @@ describe("banterLayout — comic speech bubble anchors", () => {
           ["viewerHandRect", layout.viewerHandRect],
           ["turnBarRect", layout.turnBarRect],
           ["badges.bottom", layout.badges.bottom],
+          ["seatCards.right", layout.seatCards.right],
           ["oppHands.right", layout.oppHands.right],
           ["riverTroughs.right", layout.riverTroughs.right],
           ["rightMeld", rightMeldRect],

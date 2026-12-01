@@ -23,7 +23,7 @@ import {
   buildMeldRenderItems,
   buildRevealedMeldItems,
   buildSeatBadgeModel,
-  buildTablePersonaPocketModels,
+  buildTableSeatCardModels,
   buildVisibleRiverRows,
   computeCanvasResolution,
   deriveTurnCueState,
@@ -572,12 +572,42 @@ describe("table viewModel helpers", () => {
       isActive: true,
       isOffline: true,
       isAiAssisted: false,
+      isBaoting: false,
       name: "小红",
       scoreText: "+8",
       personaId: null,
       mood: null,
     });
     expect("wind" in model).toBe(false);
+
+    const baotingModel = buildSeatBadgeModel(
+      "East",
+      {
+        seat: "East",
+        score: 4,
+        hand_count: 13,
+        river: [],
+        melds: [],
+        last_draw_or_meld_seq: 0,
+      },
+      {
+        seat: "East",
+        kind: "Human",
+        nickname: "阿明",
+        connected: true,
+        ai_assisted: false,
+        ai_difficulty: null,
+        ai_style: null,
+        persona_id: null,
+        mood: null,
+        voice_pack_id: null,
+      },
+      "East",
+      "East",
+      "East",
+      true,
+    );
+    expect(baotingModel.isBaoting).toBe(true);
 
     const assistedModel = buildSeatBadgeModel(
       "South",
@@ -759,9 +789,43 @@ describe("table viewModel helpers", () => {
     }
   });
 
-  it("projects AI seats with personas into top/left/right persona pocket models while omitting human seats", () => {
+  it("projects unified top/left/right seat card models for both AI persona seats and non-self human seats", () => {
     const view = makePlayerView({
       viewer: "South",
+      seats: [
+        {
+          seat: "East",
+          score: 12,
+          hand_count: 13,
+          river: [],
+          melds: [],
+          last_draw_or_meld_seq: 0,
+        },
+        {
+          seat: "South",
+          score: 0,
+          hand_count: 13,
+          river: [],
+          melds: [],
+          last_draw_or_meld_seq: 0,
+        },
+        {
+          seat: "West",
+          score: -4,
+          hand_count: 14,
+          river: [],
+          melds: [],
+          last_draw_or_meld_seq: 0,
+        },
+        {
+          seat: "North",
+          score: -8,
+          hand_count: 13,
+          river: [],
+          melds: [],
+          last_draw_or_meld_seq: 0,
+        },
+      ],
       turn: {
         wind_round: "East",
         hand_number: 1,
@@ -771,7 +835,7 @@ describe("table viewModel helpers", () => {
       },
     });
     const snapshot = {
-      table_id: "tbl-pockets",
+      table_id: "tbl-seat-cards",
       phase: "InMatch" as const,
       config: {
         mode: "EastOnly" as const,
@@ -821,11 +885,11 @@ describe("table viewModel helpers", () => {
         {
           seat: "North" as const,
           kind: "Human" as const,
-          nickname: "队友",
-          connected: true,
-          ai_assisted: false,
-          ai_difficulty: null,
-          ai_style: null,
+          nickname: "队友阿强",
+          connected: false,
+          ai_assisted: true,
+          ai_difficulty: "Strong" as const,
+          ai_style: "Balanced" as const,
           persona_id: null,
           mood: null,
           voice_pack_id: null,
@@ -852,26 +916,58 @@ describe("table viewModel helpers", () => {
       client_is_remote: false,
     };
 
-    const pockets = buildTablePersonaPocketModels(snapshot, view);
-    // Viewer = South -> right = West (TeaSarcasm, active), top = North (Human -> null), left = East (TiltedMaster)
-    expect(pockets.top).toBeNull();
-    expect(pockets.right).toMatchObject({
+    const cards = buildTableSeatCardModels(snapshot, view);
+    // Viewer = South -> right = West (AI TeaSarcasm, active), top = North (Human offline+assisted), left = East (AI TiltedMaster, dealer)
+    expect(cards.top).toMatchObject({
+      slot: "top",
+      seat: "North",
+      kind: "Human",
+      role: "对门",
+      name: "队友阿强",
+      avatarInitial: "队",
+      scoreText: "-8",
+      isDealer: false,
+      isActive: false,
+      isOffline: true,
+      isAiAssisted: true,
+      isBaoting: false,
+      statusSuffix: "离线托管",
+      personaId: null,
+      mood: null,
+      moodShortLabel: null,
+    });
+    expect(cards.right).toMatchObject({
       slot: "right",
       seat: "West",
+      kind: "Ai",
+      role: "下家",
       personaId: "TeaSarcasm",
       mood: "Mocking",
       name: "小晚",
-      moodShortLabel: "阴阳",
+      avatarInitial: "小",
+      scoreText: "-4",
+      isDealer: false,
       isActive: true,
+      isOffline: false,
+      isAiAssisted: false,
+      isBaoting: false,
+      statusSuffix: "",
+      moodShortLabel: "阴阳",
     });
-    expect(pockets.left).toMatchObject({
+    expect(cards.left).toMatchObject({
       slot: "left",
       seat: "East",
+      kind: "Ai",
+      role: "上家",
       personaId: "TiltedMaster",
       mood: "Tilted",
       name: "老陈",
-      moodShortLabel: "红温",
+      avatarInitial: "老",
+      scoreText: "+12",
+      isDealer: true,
       isActive: false,
+      isBaoting: false,
+      moodShortLabel: "红温",
     });
   });
 });

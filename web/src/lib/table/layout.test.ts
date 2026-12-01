@@ -7,6 +7,7 @@ import {
   computeOpponentHandSlots,
   computeRiverSlotPoint,
   computeSeatBadgeLayout,
+  computeSeatCardAvatarSize,
   computeTableLayout,
   computeViewerHandSlots,
   type Rect,
@@ -135,20 +136,17 @@ describe("Cross-column enlarged theater computeTableLayout (ADR-0013)", () => {
 
         expectRectContains(layout.centerStage, layout.turnBarRect);
         expectRectContains(layout.centerStage, layout.centerSeal);
-        expectRectContains(layout.centerStage, layout.badges.top);
+        expectRectContains(layout.centerStage, layout.seatCards.top);
         expectRectContains(layout.centerStage, layout.oppHands.top);
-        expectRectContains(layout.centerStage, layout.personaPockets.top);
         expectRectContains(layout.centerStage, layout.riverTroughs.top);
         expectRectContains(layout.centerStage, layout.riverTroughs.bottom);
 
-        expectRectContains(layout.leftWing, layout.badges.left);
-        expectRectContains(layout.leftWing, layout.personaPockets.left);
+        expectRectContains(layout.leftWing, layout.seatCards.left);
         expectRectContains(layout.leftWing, layout.oppHands.left);
         expectRectContains(layout.leftWing, layout.riverTroughs.left);
         expectRectContains(layout.leftWing, layout.badges.bottom);
 
-        expectRectContains(layout.rightWing, layout.badges.right);
-        expectRectContains(layout.rightWing, layout.personaPockets.right);
+        expectRectContains(layout.rightWing, layout.seatCards.right);
         expectRectContains(layout.rightWing, layout.oppHands.right);
         expectRectContains(layout.rightWing, layout.riverTroughs.right);
       }
@@ -182,13 +180,10 @@ describe("Cross-column enlarged theater computeTableLayout (ADR-0013)", () => {
           layout.oppHands.top,
           layout.oppHands.left,
           layout.oppHands.right,
-          layout.badges.top,
-          layout.badges.right,
-          layout.badges.left,
+          layout.seatCards.top,
+          layout.seatCards.right,
+          layout.seatCards.left,
           layout.badges.bottom,
-          layout.personaPockets.top,
-          layout.personaPockets.left,
-          layout.personaPockets.right,
           layout.riverTroughs.bottom,
           layout.riverTroughs.top,
           layout.riverTroughs.left,
@@ -240,13 +235,10 @@ describe("Cross-column enlarged theater computeTableLayout (ADR-0013)", () => {
           ["oppTop", layout.oppHands.top],
           ["oppLeft", layout.oppHands.left],
           ["oppRight", layout.oppHands.right],
-          ["badgeTop", layout.badges.top],
-          ["badgeRight", layout.badges.right],
-          ["badgeLeft", layout.badges.left],
+          ["seatCardTop", layout.seatCards.top],
+          ["seatCardRight", layout.seatCards.right],
+          ["seatCardLeft", layout.seatCards.left],
           ["badgeBottom", layout.badges.bottom],
-          ["pocketTop", layout.personaPockets.top],
-          ["pocketLeft", layout.personaPockets.left],
-          ["pocketRight", layout.personaPockets.right],
           ["troughBottom", layout.riverTroughs.bottom],
           ["troughTop", layout.riverTroughs.top],
           ["troughLeft", layout.riverTroughs.left],
@@ -498,9 +490,20 @@ describe("Cross-column enlarged theater computeTableLayout (ADR-0013)", () => {
     const compactNonDealer = computeSeatBadgeLayout(compactRect, false, 120);
     expect(compactNonDealer.compact).toBe(true);
     expect(compactNonDealer.dealerPillRect).toBeNull();
+    expect(compactNonDealer.baotingPillRect).toBeNull();
     expect(compactNonDealer.rolePillW).toBe(24);
     expect(compactNonDealer.nameMaxW).toBe(8);
     expectRectContains(compactRect, compactNonDealer.rolePillRect);
+
+    const baotingDealer = computeSeatBadgeLayout(standardRect, true, 36, true);
+    expect(baotingDealer.baotingPillRect).not.toBeNull();
+    expectRectContains(standardRect, baotingDealer.baotingPillRect!);
+    expect(
+      rectsOverlap(baotingDealer.dealerPillRect!, baotingDealer.baotingPillRect!),
+    ).toBe(false);
+    expect(baotingDealer.nameStartX).toBeGreaterThan(
+      baotingDealer.baotingPillRect!.x + baotingDealer.baotingPillRect!.width,
+    );
   });
 
   it("enforces symmetric safe-area containment, bottom anti-touch buffer, hand width protection, and zero overlap across ADR-0017 matrix x 0..4 melds", () => {
@@ -586,13 +589,10 @@ describe("Cross-column enlarged theater computeTableLayout (ADR-0013)", () => {
           ["oppTop", layout.oppHands.top],
           ["oppLeft", layout.oppHands.left],
           ["oppRight", layout.oppHands.right],
-          ["badgeTop", layout.badges.top],
-          ["badgeRight", layout.badges.right],
-          ["badgeLeft", layout.badges.left],
+          ["seatCardTop", layout.seatCards.top],
+          ["seatCardRight", layout.seatCards.right],
+          ["seatCardLeft", layout.seatCards.left],
           ["badgeBottom", layout.badges.bottom],
-          ["pocketTop", layout.personaPockets.top],
-          ["pocketLeft", layout.personaPockets.left],
-          ["pocketRight", layout.personaPockets.right],
           ["troughBottom", layout.riverTroughs.bottom],
           ["troughTop", layout.riverTroughs.top],
           ["troughLeft", layout.riverTroughs.left],
@@ -740,7 +740,7 @@ describe("Cross-column enlarged theater computeTableLayout (ADR-0013)", () => {
     // Tight-vertical Safari compresses opposite hand band and discard trough vertical pad while keeping handTileW >= 37
     expect(safari.handTileW).toBeGreaterThanOrEqual(37);
     expect(safari.oppHandTileW).toBeLessThan(pwa.oppHandTileW);
-    expect(safari.badges.top.height).toBeLessThan(pwa.badges.top.height);
+    expect(safari.seatCards.top.height).toBeLessThan(pwa.seatCards.top.height);
     const pwaTroughPadY = (pwa.riverTroughs.top.height - pwa.rivers.top.height) / 2;
     const safariTroughPadY =
       (safari.riverTroughs.top.height - safari.rivers.top.height) / 2;
@@ -788,13 +788,10 @@ describe("Cross-column enlarged theater computeTableLayout (ADR-0013)", () => {
           ["oppTop", layout.oppHands.top],
           ["oppLeft", layout.oppHands.left],
           ["oppRight", layout.oppHands.right],
-          ["badgeTop", layout.badges.top],
-          ["badgeRight", layout.badges.right],
-          ["badgeLeft", layout.badges.left],
+          ["seatCardTop", layout.seatCards.top],
+          ["seatCardRight", layout.seatCards.right],
+          ["seatCardLeft", layout.seatCards.left],
           ["badgeBottom", layout.badges.bottom],
-          ["pocketTop", layout.personaPockets.top],
-          ["pocketLeft", layout.personaPockets.left],
-          ["pocketRight", layout.personaPockets.right],
           ["troughBottom", layout.riverTroughs.bottom],
           ["troughTop", layout.riverTroughs.top],
           ["troughLeft", layout.riverTroughs.left],
@@ -875,5 +872,78 @@ describe("Cross-column enlarged theater computeTableLayout (ADR-0013)", () => {
     });
     expect(extremeFloor.handTileW).toBeLessThan(safari.handTileW);
     expect(extremeFloor.handTileW).toBeGreaterThanOrEqual(16);
+  });
+
+  it("allocates unified opponent seat cards hitting ADR-0020 target avatar sizes across desktop, mobile landscape, and mobile portrait", () => {
+    const slots = ["top", "left", "right"] as const;
+
+    const desktopViewports = [
+      { name: "1024x720", width: 1024, height: 720 },
+      { name: "1024x768", width: 1024, height: 768 },
+      { name: "1280x720", width: 1280, height: 720 },
+      { name: "1440x900", width: 1440, height: 900 },
+      { name: "1470x956", width: 1470, height: 956 },
+      { name: "1512x860", width: 1512, height: 860 },
+      { name: "1512x982", width: 1512, height: 982 },
+      { name: "1920x1080", width: 1920, height: 1080 },
+    ];
+    for (const vp of desktopViewports) {
+      const layout = computeTableLayout(vp.width, vp.height);
+      expect("personaPockets" in layout).toBe(false);
+      expect(Object.keys(layout.badges)).toEqual(["bottom"]);
+      for (const slot of slots) {
+        const avatarPx = computeSeatCardAvatarSize(layout.seatCards[slot]);
+        expect(avatarPx, `${vp.name} ${slot} avatar >= 64`).toBeGreaterThanOrEqual(64);
+        expect(avatarPx, `${vp.name} ${slot} avatar <= 72`).toBeLessThanOrEqual(72);
+      }
+    }
+
+    const mobileLandscapeViewports = [
+      { name: "844x390 full", width: 844, height: 390, safeArea: undefined },
+      {
+        name: "844x390 PWA safe-area",
+        width: 844,
+        height: 390,
+        safeArea: { top: 0, right: 47, bottom: 21, left: 47 },
+      },
+      { name: "874x402 full", width: 874, height: 402, safeArea: undefined },
+      {
+        name: "874x402 PWA safe-area",
+        width: 874,
+        height: 402,
+        safeArea: { top: 0, right: 59, bottom: 21, left: 59 },
+      },
+    ];
+    for (const vp of mobileLandscapeViewports) {
+      const layout = computeTableLayout(vp.width, vp.height, {
+        safeArea: vp.safeArea,
+      });
+      for (const slot of slots) {
+        const avatarPx = computeSeatCardAvatarSize(layout.seatCards[slot]);
+        expect(avatarPx, `${vp.name} ${slot} avatar >= 44`).toBeGreaterThanOrEqual(44);
+        expect(avatarPx, `${vp.name} ${slot} avatar <= 52`).toBeLessThanOrEqual(52);
+      }
+    }
+
+    const mobilePortraitViewports = [
+      { name: "390x844 full", width: 390, height: 844, safeArea: undefined },
+      {
+        name: "390x844 safe-area",
+        width: 390,
+        height: 844,
+        safeArea: { top: 59, right: 0, bottom: 34, left: 0 },
+      },
+      { name: "320x568 SE", width: 320, height: 568, safeArea: undefined },
+    ];
+    for (const vp of mobilePortraitViewports) {
+      const layout = computeTableLayout(vp.width, vp.height, {
+        safeArea: vp.safeArea,
+      });
+      for (const slot of slots) {
+        const avatarPx = computeSeatCardAvatarSize(layout.seatCards[slot]);
+        expect(avatarPx, `${vp.name} ${slot} avatar >= 40`).toBeGreaterThanOrEqual(40);
+        expect(avatarPx, `${vp.name} ${slot} avatar <= 48`).toBeLessThanOrEqual(48);
+      }
+    }
   });
 });
