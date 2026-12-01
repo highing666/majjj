@@ -589,6 +589,8 @@ describe("table viewModel helpers", () => {
         river: [],
         melds: [],
         last_draw_or_meld_seq: 0,
+        is_baoting: false,
+        baoting_seq: null,
       },
       {
         seat: "East",
@@ -800,6 +802,8 @@ describe("table viewModel helpers", () => {
           river: [],
           melds: [],
           last_draw_or_meld_seq: 0,
+          is_baoting: false,
+          baoting_seq: null,
         },
         {
           seat: "South",
@@ -808,6 +812,8 @@ describe("table viewModel helpers", () => {
           river: [],
           melds: [],
           last_draw_or_meld_seq: 0,
+          is_baoting: false,
+          baoting_seq: null,
         },
         {
           seat: "West",
@@ -816,6 +822,8 @@ describe("table viewModel helpers", () => {
           river: [],
           melds: [],
           last_draw_or_meld_seq: 0,
+          is_baoting: false,
+          baoting_seq: null,
         },
         {
           seat: "North",
@@ -824,6 +832,8 @@ describe("table viewModel helpers", () => {
           river: [],
           melds: [],
           last_draw_or_meld_seq: 0,
+          is_baoting: false,
+          baoting_seq: null,
         },
       ],
       turn: {
