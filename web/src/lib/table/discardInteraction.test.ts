@@ -260,4 +260,79 @@ describe("discardInteraction", () => {
     expect(controller.getState().snapBackSlotId).toBe("drawn");
     expect(onCommitDiscard).not.toHaveBeenCalled();
   });
+
+  it("tracks and emits previewCandidate across desktop hover, touch tap-lift, legalSlotIds change, and blank tap", () => {
+    const onPreviewChange = vi.fn();
+    const controller = createDiscardInteractionController({
+      confirmDiscard: false,
+      onCommitDiscard: vi.fn(),
+      onPreviewChange,
+    });
+
+    // Desktop hover emits candidate with exact fromDrawn
+    controller.pointerEnter(CLOSED_3M);
+    expect(controller.getState().previewCandidate).toEqual({
+      slotId: "closed-0",
+      tile: TILE_3M,
+      fromDrawn: false,
+    });
+    expect(onPreviewChange).toHaveBeenLastCalledWith({
+      slotId: "closed-0",
+      tile: TILE_3M,
+      fromDrawn: false,
+    });
+
+    // Switching hover to drawn tile with same face updates fromDrawn to true
+    controller.pointerEnter(DRAWN_3M);
+    expect(controller.getState().previewCandidate).toEqual({
+      slotId: "drawn",
+      tile: TILE_3M,
+      fromDrawn: true,
+    });
+    expect(onPreviewChange).toHaveBeenLastCalledWith({
+      slotId: "drawn",
+      tile: TILE_3M,
+      fromDrawn: true,
+    });
+
+    // Leaving clears previewCandidate
+    controller.pointerLeave("drawn");
+    expect(controller.getState().previewCandidate).toBeNull();
+    expect(onPreviewChange).toHaveBeenLastCalledWith(null);
+
+    // Touch mode: first tap lifts and previews; tapping blank clears; syncContext pruning legalSlotIds clears
+    controller.setConfirmDiscard(true);
+    controller.pointerDown(CLOSED_5P, 120, 500, 10);
+    controller.pointerUp(120, 500, 30);
+    expect(controller.getState().previewCandidate).toEqual({
+      slotId: "closed-1",
+      tile: TILE_5P,
+      fromDrawn: false,
+    });
+    expect(onPreviewChange).toHaveBeenLastCalledWith({
+      slotId: "closed-1",
+      tile: TILE_5P,
+      fromDrawn: false,
+    });
+
+    // Pruning legalSlotIds (e.g. entering baoting selection where closed-1 is no longer legal) clears preview
+    controller.syncContext({
+      canDiscard: true,
+      legalSlotIds: new Set(["drawn"]),
+    });
+    expect(controller.getState().previewCandidate).toBeNull();
+    expect(onPreviewChange).toHaveBeenLastCalledWith(null);
+
+    // Selecting legal drawn tile previews it, then tapping blank clears it
+    controller.pointerDown(DRAWN_3M, 300, 500, 50);
+    controller.pointerUp(300, 500, 70);
+    expect(controller.getState().previewCandidate).toEqual({
+      slotId: "drawn",
+      tile: TILE_3M,
+      fromDrawn: true,
+    });
+    controller.tapBlankArea();
+    expect(controller.getState().previewCandidate).toBeNull();
+    expect(onPreviewChange).toHaveBeenLastCalledWith(null);
+  });
 });

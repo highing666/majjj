@@ -15,6 +15,8 @@
   import type { TableSnapshot } from "../protocol/generated/TableSnapshot";
   import ActionBar from "./ActionBar.svelte";
   import BanterBubbles from "./BanterBubbles.svelte";
+  import BaotingWaitStrip from "./BaotingWaitStrip.svelte";
+  import type { BaotingWaitBannerModel } from "./baotingWaits";
   import type { TableLayout } from "./layout";
   import QuickEmoteBar from "./QuickEmoteBar.svelte";
   import SeatControlBar from "./SeatControlBar.svelte";
@@ -51,6 +53,7 @@
     onOpenRemoteAccess?: () => void;
     onToggleAiAssist: (seat: Seat, enabled: boolean) => void;
     baotingSelecting?: boolean;
+    baotingWaitBanner?: BaotingWaitBannerModel | null;
     onEnterBaotingSelect?: () => void;
     onCancelBaotingSelect?: () => void;
     onAction: (action: PlayerAction) => void;
@@ -87,6 +90,7 @@
     onOpenRemoteAccess,
     onToggleAiAssist,
     baotingSelecting = false,
+    baotingWaitBanner = null,
     onEnterBaotingSelect,
     onCancelBaotingSelect,
     onAction,
@@ -248,6 +252,9 @@
     class:turn-dock-short={isShortDock}
     style={turnBarStyle}
   >
+    {#if baotingWaitBanner !== null}
+      <BaotingWaitStrip model={baotingWaitBanner} compact={isShortDock} />
+    {/if}
     {#if turnCue.mode === "action_prompt"}
       <ActionBar
         {playerView}
@@ -392,7 +399,10 @@
     z-index: 20;
     max-width: calc(100% - 16px);
     display: flex;
-    justify-content: center;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 4px;
     pointer-events: none;
   }
 

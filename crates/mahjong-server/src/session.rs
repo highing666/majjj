@@ -9,7 +9,7 @@ use std::time::Duration;
 use mahjong_ai::{AiStyle, DecisionBudget, DecisionContext};
 use mahjong_core::{
     AnyRuleset, HandOutcome, HandSettlement, Match, MatchMode, PlayerAction, PlayerEvent,
-    PlayerEventKind, PlayerView, PublicPhase, RecordedEvent, Seat, SeededWallProvider,
+    PlayerEventKind, PlayerView, PublicPhase, RecordedEvent, Seat, SeededWallProvider, Tile,
     WallProvider,
 };
 use rand_chacha::ChaCha8Rng;
@@ -31,8 +31,9 @@ use crate::history_dto::{
 use crate::lan::{discover_lan_urls, read_local_hostname, read_system_interfaces};
 use crate::llm::{LlmClient, LlmError};
 use crate::pacing::{
-    apply_discard_to_view, compute_ai_turn_trigger, discard_release_delay, target_ai_delay,
-    AiTurnTrigger, PacingMode, ReleaseTicket,
+    apply_discard_to_view, baoting_auto_discard_delay, compute_ai_turn_trigger,
+    discard_release_delay, target_ai_delay, AiTurnTrigger, BaotingAutoDiscardTicket, PacingMode,
+    ReleaseTicket,
 };
 use crate::persona::{is_valid_human_voice_pack_id, PersonaId};
 use crate::persona_memory::{
@@ -428,6 +429,7 @@ pub struct TableSession {
     next_match_id: u64,
     next_release_generation: u64,
     pub(crate) in_flight_ai: HashSet<AiJobKey>,
+    pub(crate) in_flight_auto_discard: Option<BaotingAutoDiscardTicket>,
     options: TableOptions,
     rng: ChaCha8Rng,
     ai_base_seed: u64,
@@ -511,6 +513,7 @@ impl TableSession {
             next_match_id: 1,
             next_release_generation: 1,
             in_flight_ai: HashSet::new(),
+            in_flight_auto_discard: None,
             options,
             rng: ChaCha8Rng::seed_from_u64(base_seed),
             ai_base_seed: base_seed,
@@ -1124,6 +1127,7 @@ impl TableSession {
         self.set_phase(TablePhase::InMatch);
         self.pending_destructive_op = None;
         self.in_flight_ai.clear();
+        self.in_flight_auto_discard = None;
         self.capture_outgoing_match_banter_tail();
         self.banter.reset_for_match_transition();
         self.tts.bump_all_seat_banter_generations();
@@ -1453,6 +1457,7 @@ impl TableSession {
         });
         self.seq = public_seq;
         self.in_flight_ai.clear();
+        self.in_flight_auto_discard = None;
     }
 
     pub(crate) fn finalize_emitted_events(&mut self, mut emitted: Vec<RecordedEvent>) {
@@ -1504,6 +1509,12 @@ impl TableSession {
         self.seq = new_seq;
         self.in_flight_ai
             .retain(|k| k.match_id == match_id && k.seq == new_seq);
+        if self
+            .in_flight_auto_discard
+            .is_some_and(|t| t.match_id != match_id || t.seq != new_seq)
+        {
+            self.in_flight_auto_discard = None;
+        }
 
         let active_ref = self.active_match.as_ref().expect("active match exists");
         self.broadcast_event_batch(&active_ref.game, &emitted);
@@ -1514,6 +1525,7 @@ impl TableSession {
                 self.set_phase(TablePhase::Finished);
                 self.pending_destructive_op = None;
                 self.in_flight_ai.clear();
+                self.in_flight_auto_discard = None;
                 self.broadcast_all_snapshots();
             }
             PublicPhase::Playing => {
@@ -1731,6 +1743,74 @@ impl TableSession {
         jobs
     }
 
+    fn baoting_auto_discard_tile(view: &PlayerView, seat: Seat) -> Option<Tile> {
+        if !view.seats[seat.index()].is_baoting {
+            return None;
+        }
+        match view.legal_actions.as_slice() {
+            [PlayerAction::Discard {
+                tile,
+                from_drawn: true,
+            }] => Some(*tile),
+            _ => None,
+        }
+    }
+
+    fn collect_baoting_auto_discard(&mut self) -> Option<BaotingAutoDiscardTicket> {
+        if self.phase != TablePhase::InMatch {
+            self.in_flight_auto_discard = None;
+            return None;
+        }
+        let Some(active) = self.active_match.as_ref() else {
+            self.in_flight_auto_discard = None;
+            return None;
+        };
+        if active.pending_release.is_some() {
+            return None;
+        }
+        if active.game.project_view(Seat::East).phase != PublicPhase::Playing {
+            self.in_flight_auto_discard = None;
+            return None;
+        }
+        let match_id = active.match_id;
+        let seq = active.game.seq();
+
+        for seat in Seat::ALL {
+            let info = &self.seats[seat.index()].info;
+            if info.kind != SeatKind::Human || info.ai_assisted {
+                continue;
+            }
+            let view = active.game.project_view(seat);
+            let Some(tile) = Self::baoting_auto_discard_tile(&view, seat) else {
+                continue;
+            };
+            let seat_generation = self.seat_generation[seat.index()];
+            if self.in_flight_auto_discard.is_some_and(|existing| {
+                existing.match_id == match_id
+                    && existing.seq == seq
+                    && existing.seat == seat
+                    && existing.seat_generation == seat_generation
+                    && existing.tile == tile
+            }) {
+                return None;
+            }
+            let delay = baoting_auto_discard_delay(self.options.pacing);
+            let ticket = BaotingAutoDiscardTicket {
+                match_id,
+                seq,
+                seat,
+                seat_generation,
+                tile,
+                fire_at: tokio::time::Instant::now() + delay,
+            };
+            self.in_flight_auto_discard = Some(ticket);
+            return Some(ticket);
+        }
+
+        self.in_flight_auto_discard = None;
+        None
+    }
+
     pub(crate) fn find_waiting_human_seat(&self, active: &ActiveMatchState) -> Option<Seat> {
         let sample_view = active.game.project_view(Seat::East);
         if sample_view.phase != PublicPhase::Playing {
@@ -1739,12 +1819,13 @@ impl TableSession {
         let mut waiting = Vec::new();
         for seat in Seat::ALL {
             let info = &self.seats[seat.index()].info;
-            if info.kind == SeatKind::Human
-                && !info.ai_assisted
-                && info.connected
-                && !active.game.project_view(seat).legal_actions.is_empty()
-            {
-                waiting.push(seat);
+            if info.kind == SeatKind::Human && !info.ai_assisted && info.connected {
+                let view = active.game.project_view(seat);
+                if !view.legal_actions.is_empty()
+                    && Self::baoting_auto_discard_tile(&view, seat).is_none()
+                {
+                    waiting.push(seat);
+                }
             }
         }
         if waiting.is_empty() {
@@ -1760,6 +1841,7 @@ impl TableSession {
 
     fn collect_scheduled_work(&mut self) -> ScheduledWork {
         let pending_release = self.take_unscheduled_pending_release();
+        let auto_discard = self.collect_baoting_auto_discard();
         let ai_jobs = self.collect_pending_ai_jobs();
         if !self.banter.is_in_flight() && self.banter.has_pending_high_priority() {
             if let Some(dispatched) = self.dequeue_pending_high_priority_banter() {
@@ -1771,6 +1853,7 @@ impl TableSession {
         ScheduledWork {
             ai_jobs,
             pending_release,
+            auto_discard,
             async_banter,
             slow_think_nudge,
             memory_notes,
@@ -1894,6 +1977,47 @@ impl TableSession {
         self.collect_scheduled_work()
     }
 
+    pub(crate) fn complete_baoting_auto_discard(
+        &mut self,
+        ticket: BaotingAutoDiscardTicket,
+    ) -> ScheduledWork {
+        if self.in_flight_auto_discard == Some(ticket) {
+            self.in_flight_auto_discard = None;
+        }
+        if self.phase != TablePhase::InMatch {
+            return ScheduledWork::default();
+        }
+        let info = &self.seats[ticket.seat.index()].info;
+        if info.kind != SeatKind::Human
+            || info.ai_assisted
+            || self.seat_generation[ticket.seat.index()] != ticket.seat_generation
+        {
+            return ScheduledWork::default();
+        }
+        let matches_state = self.active_match.as_ref().is_some_and(|active| {
+            active.match_id == ticket.match_id
+                && active.pending_release.is_none()
+                && active.game.seq() == ticket.seq
+                && Self::baoting_auto_discard_tile(
+                    &active.game.project_view(ticket.seat),
+                    ticket.seat,
+                ) == Some(ticket.tile)
+        });
+        if !matches_state {
+            return ScheduledWork::default();
+        }
+
+        self.apply_match_step(
+            ticket.seat,
+            PlayerAction::Discard {
+                tile: ticket.tile,
+                from_drawn: true,
+            },
+            None,
+        );
+        self.collect_scheduled_work()
+    }
+
     fn online_human_seats(&self) -> Vec<Seat> {
         Seat::ALL
             .into_iter()
@@ -1918,6 +2042,7 @@ impl TableSession {
         self.set_phase(TablePhase::Lobby);
         self.active_match = None;
         self.in_flight_ai.clear();
+        self.in_flight_auto_discard = None;
         self.banter.reset_for_match_transition();
         self.tts.bump_all_seat_banter_generations();
         self.cancel_all_in_flight_tts();

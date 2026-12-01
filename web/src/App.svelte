@@ -53,11 +53,13 @@
   import { createTableClient } from "./lib/session/client";
   import type { SessionState } from "./lib/session/reducer";
   import DestructiveOpModal from "./lib/table/DestructiveOpModal.svelte";
+  import { buildBaotingWaitBannerModel } from "./lib/table/baotingWaits";
   import {
     buildHumanVoicePackSyncKey,
     resolveHumanVoicePackSyncTarget,
     shouldHideBanterBubbles,
   } from "./lib/table/banterVisibility";
+  import type { DiscardPreviewCandidate } from "./lib/table/discardInteraction";
   import MatchHud from "./lib/table/MatchHud.svelte";
   import MatchSummaryView from "./lib/table/MatchSummaryView.svelte";
   import {
@@ -417,6 +419,15 @@
   });
 
   let baotingSelecting = $state(false);
+  let baotingPreviewCandidate = $state<DiscardPreviewCandidate | null>(null);
+
+  const baotingWaitBanner = $derived(
+    buildBaotingWaitBannerModel({
+      playerView: presentedPlayerView,
+      baotingSelecting,
+      previewCandidate: baotingPreviewCandidate,
+    }),
+  );
 
   $effect(() => {
     if (
@@ -426,6 +437,13 @@
       !hasLegalBaotingAction(playerView.legal_actions)
     ) {
       baotingSelecting = false;
+      baotingPreviewCandidate = null;
+    }
+  });
+
+  $effect(() => {
+    if (!baotingSelecting) {
+      baotingPreviewCandidate = null;
     }
   });
 
@@ -743,6 +761,7 @@
                 tile,
                 fromDrawn,
               })}
+            onPreviewChange={(candidate) => (baotingPreviewCandidate = candidate)}
           />
 
           <MatchHud
@@ -785,6 +804,7 @@
             onOpenRemoteAccess={openRemoteAccessModal}
             onToggleAiAssist={(seat, enabled) => client.toggleAiAssist(seat, enabled)}
             {baotingSelecting}
+            {baotingWaitBanner}
             onEnterBaotingSelect={() => (baotingSelecting = true)}
             onCancelBaotingSelect={() => (baotingSelecting = false)}
             onAction={handleActionBar}

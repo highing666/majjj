@@ -11,6 +11,7 @@
     DEFAULT_TABLE_FELT_THEME_ID,
     type TableFeltThemeId,
   } from "./feltTheme";
+  import type { DiscardPreviewCandidate } from "./discardInteraction";
   import { TableSceneRenderer, type TableRenderParams } from "./tableRenderer";
   import type { TableLayout } from "./layout";
   import { loadTileAtlas, type TileAtlas } from "./tileAtlas";
@@ -33,6 +34,7 @@
     onDiscard: (tile: Tile, fromDrawn: boolean) => void;
     onTileHover?: (tile: Tile, fromDrawn: boolean) => void;
     onTileSelect?: (tile: Tile, fromDrawn: boolean) => void;
+    onPreviewChange?: (candidate: DiscardPreviewCandidate | null) => void;
     onLayoutChange?: (layout: TableLayout) => void;
     onFrameTick?: () => void;
     onWebGLRecoveryChange?: (state: WebGLRecoveryState) => void;
@@ -52,6 +54,7 @@
     onDiscard,
     onTileHover,
     onTileSelect,
+    onPreviewChange,
     onLayoutChange,
     onFrameTick,
     onWebGLRecoveryChange,
@@ -119,6 +122,9 @@
         },
         onTileSelect: (tile, fromDrawn) => {
           onTileSelect?.(tile, fromDrawn);
+        },
+        onPreviewChange: (candidate) => {
+          onPreviewChange?.(candidate);
         },
         onLayoutChange: (layout) => {
           onLayoutChange?.(layout);

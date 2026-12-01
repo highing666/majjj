@@ -1505,4 +1505,35 @@ describe("deriveTurnCueState (4-layer turn cue)", () => {
     });
     expect(cue.mode).toBe("action_prompt");
   });
+
+  it("shows compact auto-tsumogiri cue when viewer is baoting-locked with only a drawn discard", () => {
+    const view = makePlayerView({
+      viewer: "East",
+      phase: "Playing",
+      hand: {
+        closed_tiles: [0, 1, 2, 3, 4, 5, 9, 9, 9, 22, 22, 24, 25],
+        drawn_tile: 7,
+      },
+      turn: {
+        wind_round: "East",
+        hand_number: 1,
+        dealer_streak: 0,
+        dealer: "East",
+        active_seat: "East",
+      },
+      legal_actions: [{ Discard: { tile: 7, from_drawn: true } }],
+    });
+    view.seats[0].is_baoting = true;
+    view.seats[0].baoting_seq = 12;
+
+    const cue = deriveTurnCueState({
+      playerView: view,
+      pendingAddedKong: null,
+      inputLocked: false,
+      reducedEffects: false,
+    });
+    expect(cue.mode).toBe("discard_drawn");
+    expect(cue.turnPillText).toBe("自动摸打…");
+    expect(cue.highlightDrawnTile).toBe(true);
+  });
 });
