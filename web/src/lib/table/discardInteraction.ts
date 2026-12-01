@@ -61,6 +61,7 @@ export interface DiscardInteractionController {
   syncContext(context: {
     canDiscard: boolean;
     legalSlotIds?: ReadonlySet<string>;
+    resetSelection?: boolean;
   }): void;
   resetOnRejected(): void;
   pointerEnter(slot: HandTileSlot): void;
@@ -283,7 +284,7 @@ export function createDiscardInteractionController(
       }
     },
 
-    syncContext({ canDiscard, legalSlotIds }): void {
+    syncContext({ canDiscard, legalSlotIds, resetSelection = false }): void {
       if (!canDiscard) {
         if (
           hoveredSlot !== null ||
@@ -302,8 +303,22 @@ export function createDiscardInteractionController(
         }
         return;
       }
+      let changed = false;
+      if (resetSelection) {
+        if (
+          selectedSlot !== null ||
+          drag !== null ||
+          activePointer !== null ||
+          snapBackSlotId !== null
+        ) {
+          selectedSlot = null;
+          drag = null;
+          activePointer = null;
+          snapBackSlotId = null;
+          changed = true;
+        }
+      }
       if (legalSlotIds) {
-        let changed = false;
         if (hoveredSlot !== null && !legalSlotIds.has(hoveredSlot.slotId)) {
           hoveredSlot = null;
           if (selectedSlot === null) {
@@ -316,9 +331,20 @@ export function createDiscardInteractionController(
           ghostTile = null;
           changed = true;
         }
-        if (changed) {
-          emitState();
+      }
+      if (resetSelection) {
+        const nextGhost = hoveredSlot?.tile ?? null;
+        if (ghostTile !== nextGhost) {
+          ghostTile = nextGhost;
+          changed = true;
         }
+        if (hoveredSlot !== null) {
+          lastEmittedPreview = null;
+          changed = true;
+        }
+      }
+      if (changed) {
+        emitState();
       }
     },
 

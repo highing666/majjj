@@ -70,6 +70,7 @@ export interface SeatBadgeModel {
   isOffline: boolean;
   isAiAssisted: boolean;
   isBaoting: boolean;
+  statusSuffix: string;
   name: string;
   scoreText: string;
   personaId: PersonaId | null;
@@ -109,6 +110,22 @@ export interface ShortcutContext {
   hasModalOpen: boolean;
   isInputFocused: boolean;
   suppressEscape?: boolean;
+}
+
+export interface ActionBarKeyContext extends ShortcutContext {
+  canBaoting?: boolean;
+  baotingSelecting?: boolean;
+}
+
+export type ActionBarKeyIntent =
+  | { kind: "action"; action: PlayerAction }
+  | { kind: "enter_baoting_select" }
+  | { kind: "cancel_baoting_select" };
+
+export interface BaotingSelectControl {
+  selecting: boolean;
+  onEnter: () => void;
+  onCancel: () => void;
 }
 
 export interface MatchStandingRow {
@@ -576,6 +593,38 @@ export function resolveActionBarShortcut(
 }
 
 /**
+ * Single-sourced ActionBar keyboard shortcut dispatch covering `T` toggling into/out of
+ * `baotingSelecting`, `Esc` cancel (honoring `suppressEscape`), and standard `H`/`G`/`P`/`Esc`
+ * action items.
+ */
+export function resolveActionBarKeyIntent(
+  items: readonly ActionBarItem[],
+  rawKey: string,
+  ctx: ActionBarKeyContext,
+): ActionBarKeyIntent | null {
+  if (ctx.disabled || ctx.hasModalOpen || ctx.isInputFocused) {
+    return null;
+  }
+  const key = rawKey.toLowerCase();
+  const canBaoting = Boolean(ctx.canBaoting);
+  const baotingSelecting = Boolean(ctx.baotingSelecting);
+  if (baotingSelecting && canBaoting) {
+    if (key === "t") {
+      return { kind: "cancel_baoting_select" };
+    }
+    if (key === "escape" && !ctx.suppressEscape) {
+      return { kind: "cancel_baoting_select" };
+    }
+    return null;
+  }
+  if (canBaoting && key === "t") {
+    return { kind: "enter_baoting_select" };
+  }
+  const matched = resolveActionBarShortcut(items, rawKey, ctx);
+  return matched !== null ? { kind: "action", action: matched } : null;
+}
+
+/**
  * Builds the compact corner seat badge view model (used for the self `bottom` nameplate).
  */
 export function buildSeatBadgeModel(
@@ -592,13 +641,16 @@ export function buildSeatBadgeModel(
     seatInfo.nickname.trim() ||
     (seatInfo.kind === "Ai" ? "AI" : seatNumberLabel(seat));
   const name = rawName.length > 7 ? `${rawName.slice(0, 6)}…` : rawName;
+  const isOffline = seatInfo.kind === "Human" && !seatInfo.connected;
+  const isAiAssisted = seatInfo.kind === "Human" && seatInfo.ai_assisted;
   return {
     role,
     isDealer: dealer === seat,
     isActive: activeSeat === seat,
-    isOffline: seatInfo.kind === "Human" && !seatInfo.connected,
-    isAiAssisted: seatInfo.kind === "Human" && seatInfo.ai_assisted,
+    isOffline,
+    isAiAssisted,
     isBaoting,
+    statusSuffix: formatSeatStatusSuffix(isOffline, isAiAssisted),
     name,
     scoreText: formatScoreDelta(seatView.score),
     personaId: seatInfo.kind === "Ai" ? seatInfo.persona_id : null,
@@ -616,7 +668,10 @@ function extractAvatarInitial(name: string, kind: "Ai" | "Human"): string {
   return kind === "Ai" ? "牌" : "人";
 }
 
-function formatSeatStatusSuffix(isOffline: boolean, isAiAssisted: boolean): string {
+export function formatSeatStatusSuffix(
+  isOffline: boolean,
+  isAiAssisted: boolean,
+): string {
   if (isOffline && isAiAssisted) {
     return "离线托管";
   }

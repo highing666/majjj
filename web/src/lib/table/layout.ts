@@ -1605,6 +1605,50 @@ export function computeCenterSealEdgeBars(
   };
 }
 
+const RIVER_BASE_ROTATION: Record<RelativeSlot, number> = {
+  bottom: 0,
+  top: Math.PI,
+  left: Math.PI / 2,
+  right: -Math.PI / 2,
+};
+
+const RIVER_SIDEWAYS_ROTATION: Record<RelativeSlot, number> = {
+  bottom: -Math.PI / 2,
+  top: Math.PI / 2,
+  left: 0,
+  right: Math.PI,
+};
+
+function projectRiverPoint(
+  rect: Rect,
+  side: RelativeSlot,
+  centerAlong: number,
+  rowCenterOffset: number,
+): Point {
+  switch (side) {
+    case "bottom":
+      return {
+        x: rect.x + centerAlong,
+        y: rect.y + rowCenterOffset,
+      };
+    case "top":
+      return {
+        x: rect.x + rect.width - centerAlong,
+        y: rect.y + rect.height - rowCenterOffset,
+      };
+    case "left":
+      return {
+        x: rect.x + rect.width - rowCenterOffset,
+        y: rect.y + centerAlong,
+      };
+    case "right":
+      return {
+        x: rect.x + rowCenterOffset,
+        y: rect.y + rect.height - centerAlong,
+      };
+  }
+}
+
 /**
  * Computes the center point and rotation of the `visibleIndex`-th slot in any seat's river
  * using that side's layout-declared `perLine` (10/row top & bottom, 6/col desktop or 5/col short landscape on left & right).
@@ -1619,34 +1663,16 @@ export function computeRiverSlotPoint(
   const col = safeIndex % perLine;
   const row = Math.floor(safeIndex / perLine);
   const { riverTileW: tw, riverTileH: th, riverGap: gap } = layout;
-  const rect = layout.rivers[side];
-
-  switch (side) {
-    case "bottom":
-      return {
-        x: rect.x + col * (tw + gap) + tw / 2,
-        y: rect.y + row * (th + gap) + th / 2,
-        rotation: 0,
-      };
-    case "top":
-      return {
-        x: rect.x + rect.width - col * (tw + gap) - tw / 2,
-        y: rect.y + rect.height - row * (th + gap) - th / 2,
-        rotation: Math.PI,
-      };
-    case "left":
-      return {
-        x: rect.x + rect.width - row * (th + gap) - th / 2,
-        y: rect.y + col * (tw + gap) + tw / 2,
-        rotation: Math.PI / 2,
-      };
-    case "right":
-      return {
-        x: rect.x + row * (th + gap) + th / 2,
-        y: rect.y + rect.height - col * (tw + gap) - tw / 2,
-        rotation: -Math.PI / 2,
-      };
-  }
+  const pt = projectRiverPoint(
+    layout.rivers[side],
+    side,
+    col * (tw + gap) + tw / 2,
+    row * (th + gap) + th / 2,
+  );
+  return {
+    ...pt,
+    rotation: RIVER_BASE_ROTATION[side],
+  };
 }
 
 export interface RiverTilePlacement extends RiverSlotPlacement {
@@ -1654,20 +1680,6 @@ export interface RiverTilePlacement extends RiverSlotPlacement {
   tileH: number;
   isSideways: boolean;
 }
-
-const RIVER_BASE_ROTATION: Record<RelativeSlot, number> = {
-  bottom: 0,
-  top: Math.PI,
-  left: Math.PI / 2,
-  right: -Math.PI / 2,
-};
-
-const RIVER_SIDEWAYS_ROTATION: Record<RelativeSlot, number> = {
-  bottom: -Math.PI / 2,
-  top: Math.PI / 2,
-  left: 0,
-  right: Math.PI,
-};
 
 /**
  * Computes non-overlapping, river-rect-contained tile placements for a single river row,
@@ -1700,6 +1712,7 @@ export function computeRiverRowPlacements(
   const effGap = gap * scale;
   const baseRot = RIVER_BASE_ROTATION[side];
   const sidewaysRot = RIVER_SIDEWAYS_ROTATION[side];
+  const rowCenterOffset = rowIndex * (th + gap) + th / 2;
 
   const placements: RiverTilePlacement[] = [];
   let along = 0;
@@ -1709,30 +1722,9 @@ export function computeRiverRowPlacements(
     const centerAlong = along + step / 2;
     along += step + effGap;
 
-    let x: number;
-    let y: number;
-    switch (side) {
-      case "bottom":
-        x = rect.x + centerAlong;
-        y = rect.y + rowIndex * (th + gap) + th / 2;
-        break;
-      case "top":
-        x = rect.x + rect.width - centerAlong;
-        y = rect.y + rect.height - rowIndex * (th + gap) - th / 2;
-        break;
-      case "left":
-        x = rect.x + rect.width - rowIndex * (th + gap) - th / 2;
-        y = rect.y + centerAlong;
-        break;
-      case "right":
-        x = rect.x + rowIndex * (th + gap) + th / 2;
-        y = rect.y + rect.height - centerAlong;
-        break;
-    }
-
+    const pt = projectRiverPoint(rect, side, centerAlong, rowCenterOffset);
     placements.push({
-      x,
-      y,
+      ...pt,
       rotation: isSideways ? sidewaysRot : baseRot,
       tileW,
       tileH,

@@ -143,58 +143,56 @@ pub fn fast_path_action(view: &PlayerView) -> Option<PlayerAction> {
     None
 }
 
-/// Resolves a chosen discard `tile` using Iron Rule 2 (`摸打` `from_drawn: true` when legal).
-#[must_use]
-pub fn resolve_discard_action(view: &PlayerView, best_tile: Tile) -> Option<PlayerAction> {
+fn resolve_tile_action(
+    view: &PlayerView,
+    best_tile: Tile,
+    make_action: impl Fn(Tile, bool) -> PlayerAction,
+    extract_tile: impl Fn(PlayerAction) -> Option<Tile>,
+) -> Option<PlayerAction> {
     if view.hand.drawn_tile == Some(best_tile) {
-        let tsumogiri = PlayerAction::Discard {
-            tile: best_tile,
-            from_drawn: true,
-        };
-        if view.legal_actions.contains(&tsumogiri) {
-            return Some(tsumogiri);
+        let from_drawn = make_action(best_tile, true);
+        if view.legal_actions.contains(&from_drawn) {
+            return Some(from_drawn);
         }
     }
 
-    let shouqie = PlayerAction::Discard {
-        tile: best_tile,
-        from_drawn: false,
-    };
-    if view.legal_actions.contains(&shouqie) {
-        return Some(shouqie);
+    let from_hand = make_action(best_tile, false);
+    if view.legal_actions.contains(&from_hand) {
+        return Some(from_hand);
     }
 
     view.legal_actions
         .iter()
         .copied()
-        .find(|a| matches!(a, PlayerAction::Discard { tile, .. } if *tile == best_tile))
+        .find(|&a| extract_tile(a) == Some(best_tile))
+}
+
+/// Resolves a chosen discard `tile` using Iron Rule 2 (`摸打` `from_drawn: true` when legal).
+#[must_use]
+pub fn resolve_discard_action(view: &PlayerView, best_tile: Tile) -> Option<PlayerAction> {
+    resolve_tile_action(
+        view,
+        best_tile,
+        |tile, from_drawn| PlayerAction::Discard { tile, from_drawn },
+        |action| match action {
+            PlayerAction::Discard { tile, .. } => Some(tile),
+            _ => None,
+        },
+    )
 }
 
 /// Resolves a chosen `DeclareBaoting` `tile` preferring `from_drawn: true` when legal.
 #[must_use]
 pub fn resolve_baoting_action(view: &PlayerView, best_tile: Tile) -> Option<PlayerAction> {
-    if view.hand.drawn_tile == Some(best_tile) {
-        let tsumogiri = PlayerAction::DeclareBaoting {
-            tile: best_tile,
-            from_drawn: true,
-        };
-        if view.legal_actions.contains(&tsumogiri) {
-            return Some(tsumogiri);
-        }
-    }
-
-    let hand_declare = PlayerAction::DeclareBaoting {
-        tile: best_tile,
-        from_drawn: false,
-    };
-    if view.legal_actions.contains(&hand_declare) {
-        return Some(hand_declare);
-    }
-
-    view.legal_actions
-        .iter()
-        .copied()
-        .find(|a| matches!(a, PlayerAction::DeclareBaoting { tile, .. } if *tile == best_tile))
+    resolve_tile_action(
+        view,
+        best_tile,
+        |tile, from_drawn| PlayerAction::DeclareBaoting { tile, from_drawn },
+        |action| match action {
+            PlayerAction::DeclareBaoting { tile, .. } => Some(tile),
+            _ => None,
+        },
+    )
 }
 
 /// Evaluates all legal non-fast-path candidate actions for `view` on a unified EV scale.
@@ -250,26 +248,15 @@ pub fn evaluate_candidates(
 
         if can_discard {
             if let Some(action) = resolve_discard_action(view, tile) {
-                let eval = if ctx.require_baoting && !ctx.self_baoting && eff_sh <= 0 {
-                    eval_s0_delayed_baoting(
-                        &work_hand,
-                        &melds,
-                        waits_mask,
-                        ukeire,
-                        &ctx,
-                        &mut caches,
-                    )
-                } else {
-                    eval_closed_hand_with_bd(
-                        &work_hand,
-                        &melds,
-                        bd,
-                        waits_mask,
-                        eff_sh,
-                        &ctx,
-                        &mut caches,
-                    )
-                };
+                let eval = eval_hand_without_declaring_baoting(
+                    &work_hand,
+                    &melds,
+                    bd,
+                    waits_mask,
+                    eff_sh,
+                    &ctx,
+                    &mut caches,
+                );
                 out.push(CandidateEv {
                     action,
                     ev: eval.ev,
@@ -387,36 +374,20 @@ pub fn evaluate_candidates(
                 out.push(cand);
             }
             PlayerAction::Pass => {
-                let eval = if ctx.require_baoting && !ctx.self_baoting {
-                    let (bd, waits_mask, eff_sh) = effective_shanten_and_mask(
-                        &work_hand,
-                        usize::from(melds.count),
-                        ctx.rules.allow_four_of_kind_seven_pairs,
-                    );
-                    let ukeire = ukeire_from_mask(waits_mask, ctx.remaining);
-                    if eff_sh <= 0 {
-                        eval_s0_delayed_baoting(
-                            &work_hand,
-                            &melds,
-                            waits_mask,
-                            ukeire,
-                            &ctx,
-                            &mut caches,
-                        )
-                    } else {
-                        eval_closed_hand_with_bd(
-                            &work_hand,
-                            &melds,
-                            bd,
-                            waits_mask,
-                            eff_sh,
-                            &ctx,
-                            &mut caches,
-                        )
-                    }
-                } else {
-                    eval_closed_hand(&work_hand, &melds, &ctx, &mut caches)
-                };
+                let (bd, waits_mask, eff_sh) = effective_shanten_and_mask(
+                    &work_hand,
+                    usize::from(melds.count),
+                    ctx.rules.allow_four_of_kind_seven_pairs,
+                );
+                let eval = eval_hand_without_declaring_baoting(
+                    &work_hand,
+                    &melds,
+                    bd,
+                    waits_mask,
+                    eff_sh,
+                    &ctx,
+                    &mut caches,
+                );
                 out.push(CandidateEv {
                     action,
                     ev: eval.ev,
@@ -928,6 +899,23 @@ fn fast_shanten_for_low_shanten(
         shanten: sh,
     };
     sh
+}
+
+fn eval_hand_without_declaring_baoting(
+    hand: &[u8; Tile::COUNT],
+    melds: &MeldSummary,
+    bd: ShantenBreakdown,
+    waits_mask: u64,
+    eff_sh: i8,
+    ctx: &EvalEnv<'_>,
+    caches: &mut DpCaches,
+) -> HandEval {
+    if ctx.require_baoting && !ctx.self_baoting && eff_sh <= 0 {
+        let ukeire = ukeire_from_mask(waits_mask, ctx.remaining);
+        eval_s0_delayed_baoting(hand, melds, waits_mask, ukeire, ctx, caches)
+    } else {
+        eval_closed_hand_with_bd(hand, melds, bd, waits_mask, eff_sh, ctx, caches)
+    }
 }
 
 fn eval_closed_hand(

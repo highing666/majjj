@@ -226,6 +226,7 @@ export class TableSceneRenderer {
   private readonly lastDragOffsets = new Map<string, { dx: number; dy: number }>();
   private snapBackRaf: number | null = null;
   private suppressInteractionApply = false;
+  private lastBaotingSelecting = false;
   private readonly interaction: DiscardInteractionController;
   private readonly paperGrainFilter: PaperGrainFilter | null;
 
@@ -463,6 +464,9 @@ export class TableSceneRenderer {
       view.turn.active_seat,
     );
     const legalSlotIds = this.drawViewerHand(layout, params, turnCue);
+    const baotingSelecting = Boolean(params.baotingSelecting);
+    const baotingModeChanged = baotingSelecting !== this.lastBaotingSelecting;
+    this.lastBaotingSelecting = baotingSelecting;
 
     this.suppressInteractionApply = true;
     try {
@@ -471,6 +475,7 @@ export class TableSceneRenderer {
       this.interaction.syncContext({
         canDiscard: legalSlotIds.size > 0 && !params.inputLocked,
         legalSlotIds,
+        resetSelection: baotingModeChanged,
       });
     } finally {
       this.suppressInteractionApply = false;
@@ -496,6 +501,7 @@ export class TableSceneRenderer {
   private clearAll(includeAuxiliaryLayers: boolean): void {
     this.cancelSnapBackAnimation();
     this.viewerHandVisuals = [];
+    this.lastBaotingSelecting = false;
     this.suppressInteractionApply = true;
     try {
       this.interaction.syncContext({ canDiscard: false });
@@ -1069,16 +1075,11 @@ export class TableSceneRenderer {
         scoreText.width,
         model.isBaoting,
       );
-      const statusSuffix =
-        model.isOffline && model.isAiAssisted
-          ? "·离线托管"
-          : model.isOffline
-            ? "·离线"
-            : model.isAiAssisted
-              ? "·托管"
-              : "";
+      const displayName = model.statusSuffix
+        ? `${model.name}·${model.statusSuffix}`
+        : model.name;
       const nameLabel = new Text({
-        text: `${model.name}${statusSuffix}`,
+        text: displayName,
         style: {
           fontFamily: UI_FONT,
           fontSize: badgeLayout.nameFontSize,

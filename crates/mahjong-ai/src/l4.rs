@@ -255,16 +255,7 @@ pub fn decide_with_l4<R: RngCore + ?Sized>(
     }
 
     let opp_weights = build_opponent_tile_weights(view, model);
-    // Under mandatory `报听`, an opponent who has not declared `报听` is rarely already tenpai
-    // (only confirmed `is_baoting` opponents should be dealt 0-shanten hands; un-baoting opponents
-    // fall through to realistic 1-/2-shanten mid-game hand sampling).
-    let opp_p_tenpai = Seat::ALL.map(|s| {
-        if view.rule_profile.require_baoting && !view.seats[s.index()].is_baoting {
-            0.0
-        } else {
-            model.opponent_signal(s).p_tenpai
-        }
-    });
+    let opp_p_tenpai = effective_opponent_p_tenpai(view, model);
     let mut completed_batches = 0usize;
     let mut sample_offset = 0usize;
 
@@ -389,22 +380,26 @@ pub fn decide_with_l4<R: RngCore + ?Sized>(
     select_best_from_stats(&pool_stats[..pool_len], rng).unwrap_or(view.legal_actions[0])
 }
 
+/// Under mandatory `报听`, an opponent who has not declared `报听` is rarely already tenpai
+/// (only confirmed `is_baoting` opponents should be dealt 0-shanten hands; un-baoting opponents
+/// fall through to realistic 1-/2-shanten mid-game hand sampling).
+fn effective_opponent_p_tenpai(view: &PlayerView, model: &L3DefenseModel) -> [f64; 4] {
+    Seat::ALL.map(|s| {
+        if view.rule_profile.require_baoting && !view.seats[s.index()].is_baoting {
+            0.0
+        } else {
+            model.opponent_signal(s).p_tenpai
+        }
+    })
+}
+
 /// Deterministically samples a `SimState` from public `view` and `model` with strict
 /// 136-tile conservation (including locking 4-copy tiles for opponent hidden `ConcealedKong`).
 #[cfg(test)]
 #[must_use]
 pub fn sample_sim_state(view: &PlayerView, model: &L3DefenseModel, seed: u64) -> SimState {
     let opp_weights = build_opponent_tile_weights(view, model);
-    // Under mandatory `报听`, an opponent who has not declared `报听` is rarely already tenpai
-    // (only confirmed `is_baoting` opponents should be dealt 0-shanten hands; un-baoting opponents
-    // fall through to realistic 1-/2-shanten mid-game hand sampling).
-    let opp_p_tenpai = Seat::ALL.map(|s| {
-        if view.rule_profile.require_baoting && !view.seats[s.index()].is_baoting {
-            0.0
-        } else {
-            model.opponent_signal(s).p_tenpai
-        }
-    });
+    let opp_p_tenpai = effective_opponent_p_tenpai(view, model);
     sample_sim_state_with_weights(view, &opp_weights, &opp_p_tenpai, seed)
 }
 

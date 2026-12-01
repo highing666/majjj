@@ -22,7 +22,11 @@
   import SeatControlBar from "./SeatControlBar.svelte";
   import TableSeatCards from "./TableSeatCards.svelte";
   import { formatRoundTitle } from "./tiles";
-  import type { TurnCueState } from "./viewModel";
+  import type { BaotingSelectControl, TurnCueState } from "./viewModel";
+
+  interface BaotingHudControl extends BaotingSelectControl {
+    waitBanner: BaotingWaitBannerModel | null;
+  }
 
   interface Props {
     seatSnapshot: TableSnapshot;
@@ -52,10 +56,7 @@
     remoteToolbarLabel?: string;
     onOpenRemoteAccess?: () => void;
     onToggleAiAssist: (seat: Seat, enabled: boolean) => void;
-    baotingSelecting?: boolean;
-    baotingWaitBanner?: BaotingWaitBannerModel | null;
-    onEnterBaotingSelect?: () => void;
-    onCancelBaotingSelect?: () => void;
+    baotingControl?: BaotingHudControl;
     onAction: (action: PlayerAction) => void;
     onSendQuickEmote: (emote: QuickEmote) => boolean;
     floatingBanners?: Snippet;
@@ -89,10 +90,7 @@
     remoteToolbarLabel = "远程联机",
     onOpenRemoteAccess,
     onToggleAiAssist,
-    baotingSelecting = false,
-    baotingWaitBanner = null,
-    onEnterBaotingSelect,
-    onCancelBaotingSelect,
+    baotingControl,
     onAction,
     onSendQuickEmote,
     floatingBanners,
@@ -252,8 +250,11 @@
     class:turn-dock-short={isShortDock}
     style={turnBarStyle}
   >
-    {#if baotingWaitBanner !== null}
-      <BaotingWaitStrip model={baotingWaitBanner} compact={isShortDock} />
+    {#if baotingControl?.waitBanner != null}
+      <BaotingWaitStrip
+        model={baotingControl.waitBanner}
+        compact={isShortDock}
+      />
     {/if}
     {#if turnCue.mode === "action_prompt"}
       <ActionBar
@@ -261,9 +262,7 @@
         disabled={inputLocked}
         {hasModalOpen}
         {shouldSuppressEscape}
-        {baotingSelecting}
-        {onEnterBaotingSelect}
-        {onCancelBaotingSelect}
+        {baotingControl}
         {onAction}
       />
     {:else if turnCue.turnPillText !== null}

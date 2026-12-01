@@ -1016,4 +1016,121 @@ describe("TableSceneRenderer standing vs laid bodies & Scheme B integration", ()
     renderer.destroy();
     spy.atlas.destroy();
   });
+
+  it("resets pre-existing touch selection when entering baotingSelecting and re-emits desktop hover preview for legal candidates", () => {
+    const spy = createSpyTileAtlas();
+    const stage = new Container();
+    const onDiscard = vi.fn();
+    const onPreviewChange = vi.fn();
+    const renderer = new TableSceneRenderer(stage, spy.atlas, {
+      onDiscard,
+      onPreviewChange,
+    });
+    renderer.resize(1280, 720);
+
+    const makeBaotingTurnSnap = () => {
+      const snap = makeSnapshot();
+      snap.player_view!.hand.closed_tiles = [0, 1, 31];
+      snap.player_view!.hand.drawn_tile = 5;
+      snap.player_view!.legal_actions = [
+        { Discard: { tile: 0, from_drawn: false } },
+        { Discard: { tile: 1, from_drawn: false } },
+        { Discard: { tile: 31, from_drawn: false } },
+        { Discard: { tile: 5, from_drawn: true } },
+        { DeclareBaoting: { tile: 31, from_drawn: false } },
+      ];
+      return snap;
+    };
+
+    const findTile31Sprite = () => {
+      const viewerHandLayer = stage.children[7] as Container;
+      const sprite = viewerHandLayer.children.find(
+        (c): c is Sprite =>
+          c instanceof Sprite && c.texture === spy.standingTextures.get(31),
+      );
+      expect(sprite).toBeDefined();
+      return sprite!;
+    };
+
+    // (a) Touch mode: tile 31 is lifted in normal mode before entering baotingSelecting
+    const snap = makeBaotingTurnSnap();
+    renderer.render({
+      snapshot: snap,
+      pendingAddedKong: null,
+      inputLocked: false,
+      confirmDiscard: true,
+      baotingSelecting: false,
+    });
+    const normalSprite = findTile31Sprite();
+    normalSprite.emit(
+      "pointerdown",
+      makePointerEvent(normalSprite.x, normalSprite.y),
+    );
+    stage.emit("pointerup", makePointerEvent(normalSprite.x, normalSprite.y));
+    expect(onDiscard).not.toHaveBeenCalled();
+
+    // Entering baotingSelecting clears the lifted selection
+    onPreviewChange.mockClear();
+    renderer.render({
+      snapshot: snap,
+      pendingAddedKong: null,
+      inputLocked: false,
+      confirmDiscard: true,
+      baotingSelecting: true,
+    });
+    expect(onPreviewChange).toHaveBeenCalledWith(null);
+
+    // First tap on tile 31 inside baotingSelecting previews waits instead of committing DeclareBaoting
+    onPreviewChange.mockClear();
+    const baotingSprite = findTile31Sprite();
+    baotingSprite.emit(
+      "pointerdown",
+      makePointerEvent(baotingSprite.x, baotingSprite.y),
+    );
+    stage.emit("pointerup", makePointerEvent(baotingSprite.x, baotingSprite.y));
+    expect(onDiscard).not.toHaveBeenCalled();
+    expect(onPreviewChange).toHaveBeenLastCalledWith({
+      slotId: "closed-2",
+      tile: 31,
+      fromDrawn: false,
+    });
+
+    // Second tap on tile 31 commits
+    baotingSprite.emit(
+      "pointerdown",
+      makePointerEvent(baotingSprite.x, baotingSprite.y),
+    );
+    stage.emit("pointerup", makePointerEvent(baotingSprite.x, baotingSprite.y));
+    expect(onDiscard).toHaveBeenCalledTimes(1);
+    expect(onDiscard).toHaveBeenCalledWith(31, false);
+
+    // (b) Desktop mode: hovering legal candidate tile 31 when entering baotingSelecting populates preview immediately
+    renderer.render({
+      snapshot: snap,
+      pendingAddedKong: null,
+      inputLocked: false,
+      confirmDiscard: false,
+      baotingSelecting: false,
+    });
+    const desktopNormalSprite = findTile31Sprite();
+    desktopNormalSprite.emit("pointerover", makePointerEvent());
+    onPreviewChange.mockClear();
+
+    renderer.render({
+      snapshot: snap,
+      pendingAddedKong: null,
+      inputLocked: false,
+      confirmDiscard: false,
+      baotingSelecting: true,
+    });
+    expect(onPreviewChange).toHaveBeenCalledTimes(1);
+    expect(onPreviewChange).toHaveBeenCalledWith({
+      slotId: "closed-2",
+      tile: 31,
+      fromDrawn: false,
+    });
+
+    renderer.destroy();
+    spy.atlas.destroy();
+  });
 });

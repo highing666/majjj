@@ -429,6 +429,17 @@
     }),
   );
 
+  const baotingControl = $derived({
+    selecting: baotingSelecting,
+    waitBanner: baotingWaitBanner,
+    onEnter: () => {
+      baotingSelecting = true;
+    },
+    onCancel: () => {
+      baotingSelecting = false;
+    },
+  });
+
   $effect(() => {
     if (
       !playerView ||
@@ -761,7 +772,9 @@
                 tile,
                 fromDrawn,
               })}
-            onPreviewChange={(candidate) => (baotingPreviewCandidate = candidate)}
+            onPreviewChange={(candidate) => {
+              baotingPreviewCandidate = baotingSelecting ? candidate : null;
+            }}
           />
 
           <MatchHud
@@ -803,10 +816,7 @@
             )}
             onOpenRemoteAccess={openRemoteAccessModal}
             onToggleAiAssist={(seat, enabled) => client.toggleAiAssist(seat, enabled)}
-            {baotingSelecting}
-            {baotingWaitBanner}
-            onEnterBaotingSelect={() => (baotingSelecting = true)}
-            onCancelBaotingSelect={() => (baotingSelecting = false)}
+            {baotingControl}
             onAction={handleActionBar}
             onSendQuickEmote={(emote) => client.sendQuickEmote(emote)}
           >

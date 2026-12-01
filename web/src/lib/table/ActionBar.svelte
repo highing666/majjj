@@ -5,7 +5,8 @@
   import {
     buildActionBarItems,
     hasLegalBaotingAction,
-    resolveActionBarShortcut,
+    resolveActionBarKeyIntent,
+    type BaotingSelectControl,
   } from "./viewModel";
 
   interface Props {
@@ -13,9 +14,7 @@
     disabled?: boolean;
     hasModalOpen?: boolean;
     shouldSuppressEscape?: () => boolean;
-    baotingSelecting?: boolean;
-    onEnterBaotingSelect?: () => void;
-    onCancelBaotingSelect?: () => void;
+    baotingControl?: BaotingSelectControl;
     onAction: (action: PlayerAction) => void;
   }
 
@@ -24,9 +23,7 @@
     disabled = false,
     hasModalOpen = false,
     shouldSuppressEscape,
-    baotingSelecting = false,
-    onEnterBaotingSelect,
-    onCancelBaotingSelect,
+    baotingControl,
     onAction,
   }: Props = $props();
 
@@ -35,6 +32,7 @@
     playerView.phase === "Playing" &&
       hasLegalBaotingAction(playerView.legal_actions),
   );
+  const baotingSelecting = $derived(Boolean(baotingControl?.selecting));
 
   function handleKeyDown(event: KeyboardEvent): void {
     const target = event.target as HTMLElement | null;
@@ -45,45 +43,42 @@
           target.tagName === "TEXTAREA" ||
           target.isContentEditable),
     );
-    if (disabled || hasModalOpen || isInputFocused) {
-      return;
-    }
-    const lowerKey = event.key.toLowerCase();
-    if (baotingSelecting && canBaoting) {
-      if (lowerKey === "escape" && !(shouldSuppressEscape?.() ?? false)) {
-        event.preventDefault();
-        onCancelBaotingSelect?.();
-      }
-      return;
-    }
-    if (canBaoting && lowerKey === "t" && onEnterBaotingSelect) {
-      event.preventDefault();
-      onEnterBaotingSelect();
-      return;
-    }
-    const matched = resolveActionBarShortcut(items, event.key, {
+    const intent = resolveActionBarKeyIntent(items, event.key, {
       disabled,
       hasModalOpen,
       isInputFocused,
       suppressEscape: shouldSuppressEscape?.() ?? false,
+      canBaoting: canBaoting && Boolean(baotingControl),
+      baotingSelecting,
     });
-    if (matched !== null) {
-      event.preventDefault();
-      onAction(matched);
+    if (intent === null) {
+      return;
+    }
+    event.preventDefault();
+    switch (intent.kind) {
+      case "enter_baoting_select":
+        baotingControl?.onEnter();
+        break;
+      case "cancel_baoting_select":
+        baotingControl?.onCancel();
+        break;
+      case "action":
+        onAction(intent.action);
+        break;
     }
   }
 </script>
 
 <svelte:window onkeydown={handleKeyDown} />
 
-{#if baotingSelecting && canBaoting}
+{#if baotingSelecting && canBaoting && baotingControl}
   <div class="action-bar" role="toolbar" aria-label="报听选牌操作">
     <span class="baoting-select-hint">请选择报听弃牌</span>
     <button
       class="action-btn tone-pass"
       type="button"
       {disabled}
-      onclick={() => onCancelBaotingSelect?.()}
+      onclick={() => baotingControl.onCancel()}
     >
       <span class="action-label">取消</span>
       <kbd class="action-kbd">Esc</kbd>
@@ -91,12 +86,12 @@
   </div>
 {:else if items.length > 0 || canBaoting}
   <div class="action-bar" role="toolbar" aria-label="可执行操作">
-    {#if canBaoting && onEnterBaotingSelect}
+    {#if canBaoting && baotingControl}
       <button
         class="action-btn tone-baoting"
         type="button"
         {disabled}
-        onclick={() => onEnterBaotingSelect()}
+        onclick={() => baotingControl.onEnter()}
       >
         <span class="action-label">报听</span>
         <kbd class="action-kbd">T</kbd>

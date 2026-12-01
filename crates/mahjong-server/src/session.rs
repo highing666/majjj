@@ -9,7 +9,7 @@ use std::time::Duration;
 use mahjong_ai::{AiStyle, DecisionBudget, DecisionContext};
 use mahjong_core::{
     AnyRuleset, HandOutcome, HandSettlement, Match, MatchMode, PlayerAction, PlayerEvent,
-    PlayerEventKind, PlayerView, PublicPhase, RecordedEvent, Seat, SeededWallProvider, Tile,
+    PlayerEventKind, PlayerView, PublicPhase, RecordedEvent, Seat, SeededWallProvider,
     WallProvider,
 };
 use rand_chacha::ChaCha8Rng;
@@ -31,9 +31,8 @@ use crate::history_dto::{
 use crate::lan::{discover_lan_urls, read_local_hostname, read_system_interfaces};
 use crate::llm::{LlmClient, LlmError};
 use crate::pacing::{
-    apply_discard_to_view, baoting_auto_discard_delay, compute_ai_turn_trigger,
-    discard_release_delay, target_ai_delay, AiTurnTrigger, BaotingAutoDiscardTicket, PacingMode,
-    ReleaseTicket,
+    apply_discard_to_view, compute_ai_turn_trigger, discard_release_delay, target_ai_delay,
+    AiTurnTrigger, BaotingAutoDiscardTicket, PacingMode, ReleaseTicket,
 };
 use crate::persona::{is_valid_human_voice_pack_id, PersonaId};
 use crate::persona_memory::{
@@ -1288,7 +1287,11 @@ impl TableSession {
         self.apply_match_step(seat, action, Some((tx, client_action_id)));
     }
 
-    fn apply_match_step(
+    pub(crate) fn pacing_mode(&self) -> PacingMode {
+        self.options.pacing()
+    }
+
+    pub(crate) fn apply_match_step(
         &mut self,
         seat: Seat,
         action: PlayerAction,
@@ -1743,74 +1746,6 @@ impl TableSession {
         jobs
     }
 
-    fn baoting_auto_discard_tile(view: &PlayerView, seat: Seat) -> Option<Tile> {
-        if !view.seats[seat.index()].is_baoting {
-            return None;
-        }
-        match view.legal_actions.as_slice() {
-            [PlayerAction::Discard {
-                tile,
-                from_drawn: true,
-            }] => Some(*tile),
-            _ => None,
-        }
-    }
-
-    fn collect_baoting_auto_discard(&mut self) -> Option<BaotingAutoDiscardTicket> {
-        if self.phase != TablePhase::InMatch {
-            self.in_flight_auto_discard = None;
-            return None;
-        }
-        let Some(active) = self.active_match.as_ref() else {
-            self.in_flight_auto_discard = None;
-            return None;
-        };
-        if active.pending_release.is_some() {
-            return None;
-        }
-        if active.game.project_view(Seat::East).phase != PublicPhase::Playing {
-            self.in_flight_auto_discard = None;
-            return None;
-        }
-        let match_id = active.match_id;
-        let seq = active.game.seq();
-
-        for seat in Seat::ALL {
-            let info = &self.seats[seat.index()].info;
-            if info.kind != SeatKind::Human || info.ai_assisted {
-                continue;
-            }
-            let view = active.game.project_view(seat);
-            let Some(tile) = Self::baoting_auto_discard_tile(&view, seat) else {
-                continue;
-            };
-            let seat_generation = self.seat_generation[seat.index()];
-            if self.in_flight_auto_discard.is_some_and(|existing| {
-                existing.match_id == match_id
-                    && existing.seq == seq
-                    && existing.seat == seat
-                    && existing.seat_generation == seat_generation
-                    && existing.tile == tile
-            }) {
-                return None;
-            }
-            let delay = baoting_auto_discard_delay(self.options.pacing);
-            let ticket = BaotingAutoDiscardTicket {
-                match_id,
-                seq,
-                seat,
-                seat_generation,
-                tile,
-                fire_at: tokio::time::Instant::now() + delay,
-            };
-            self.in_flight_auto_discard = Some(ticket);
-            return Some(ticket);
-        }
-
-        self.in_flight_auto_discard = None;
-        None
-    }
-
     pub(crate) fn find_waiting_human_seat(&self, active: &ActiveMatchState) -> Option<Seat> {
         let sample_view = active.game.project_view(Seat::East);
         if sample_view.phase != PublicPhase::Playing {
@@ -1839,7 +1774,7 @@ impl TableSession {
         waiting.first().copied()
     }
 
-    fn collect_scheduled_work(&mut self) -> ScheduledWork {
+    pub(crate) fn collect_scheduled_work(&mut self) -> ScheduledWork {
         let pending_release = self.take_unscheduled_pending_release();
         let auto_discard = self.collect_baoting_auto_discard();
         let ai_jobs = self.collect_pending_ai_jobs();
@@ -1974,47 +1909,6 @@ impl TableSession {
         }
 
         self.apply_match_step(key.seat, action, None);
-        self.collect_scheduled_work()
-    }
-
-    pub(crate) fn complete_baoting_auto_discard(
-        &mut self,
-        ticket: BaotingAutoDiscardTicket,
-    ) -> ScheduledWork {
-        if self.in_flight_auto_discard == Some(ticket) {
-            self.in_flight_auto_discard = None;
-        }
-        if self.phase != TablePhase::InMatch {
-            return ScheduledWork::default();
-        }
-        let info = &self.seats[ticket.seat.index()].info;
-        if info.kind != SeatKind::Human
-            || info.ai_assisted
-            || self.seat_generation[ticket.seat.index()] != ticket.seat_generation
-        {
-            return ScheduledWork::default();
-        }
-        let matches_state = self.active_match.as_ref().is_some_and(|active| {
-            active.match_id == ticket.match_id
-                && active.pending_release.is_none()
-                && active.game.seq() == ticket.seq
-                && Self::baoting_auto_discard_tile(
-                    &active.game.project_view(ticket.seat),
-                    ticket.seat,
-                ) == Some(ticket.tile)
-        });
-        if !matches_state {
-            return ScheduledWork::default();
-        }
-
-        self.apply_match_step(
-            ticket.seat,
-            PlayerAction::Discard {
-                tile: ticket.tile,
-                from_drawn: true,
-            },
-            None,
-        );
         self.collect_scheduled_work()
     }
 

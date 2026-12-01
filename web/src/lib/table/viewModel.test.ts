@@ -30,9 +30,11 @@ import {
   extractContentBoxSize,
   findLegalBaotingAction,
   findLegalDiscardAction,
-  hasLegalBaotingAction,
   formatScoreDelta,
+  formatSeatStatusSuffix,
   getRelativeSeats,
+  hasLegalBaotingAction,
+  resolveActionBarKeyIntent,
   resolveActionBarShortcut,
   resolveBaotingRiverSeq,
   seatRelativeSlot,
@@ -537,6 +539,133 @@ describe("table viewModel helpers", () => {
     ).toBeNull();
   });
 
+  it("single-sources ActionBar keyboard intent including T toggle in/out of baotingSelecting and Escape guard", () => {
+    const view = makePlayerView({
+      legal_actions: [
+        { Discard: { tile: 31, from_drawn: false } },
+        { DeclareBaoting: { tile: 31, from_drawn: false } },
+        { ConcealedKong: { tile: 9 } },
+        "Pass",
+      ],
+    });
+    const items = buildActionBarItems(view);
+
+    // T enters baotingSelecting when legal baoting is available
+    expect(
+      resolveActionBarKeyIntent(items, "t", {
+        disabled: false,
+        hasModalOpen: false,
+        isInputFocused: false,
+        canBaoting: true,
+        baotingSelecting: false,
+      }),
+    ).toEqual({ kind: "enter_baoting_select" });
+    expect(
+      resolveActionBarKeyIntent(items, "T", {
+        disabled: false,
+        hasModalOpen: false,
+        isInputFocused: false,
+        canBaoting: true,
+        baotingSelecting: false,
+      }),
+    ).toEqual({ kind: "enter_baoting_select" });
+
+    // T toggles back OUT of baotingSelecting even when suppressEscape is true
+    expect(
+      resolveActionBarKeyIntent(items, "t", {
+        disabled: false,
+        hasModalOpen: false,
+        isInputFocused: false,
+        suppressEscape: true,
+        canBaoting: true,
+        baotingSelecting: true,
+      }),
+    ).toEqual({ kind: "cancel_baoting_select" });
+
+    // Escape cancels baotingSelecting unless suppressEscape is set
+    expect(
+      resolveActionBarKeyIntent(items, "Escape", {
+        disabled: false,
+        hasModalOpen: false,
+        isInputFocused: false,
+        canBaoting: true,
+        baotingSelecting: true,
+      }),
+    ).toEqual({ kind: "cancel_baoting_select" });
+    expect(
+      resolveActionBarKeyIntent(items, "Escape", {
+        disabled: false,
+        hasModalOpen: false,
+        isInputFocused: false,
+        suppressEscape: true,
+        canBaoting: true,
+        baotingSelecting: true,
+      }),
+    ).toBeNull();
+
+    // While in baotingSelecting, other action shortcuts (e.g. G for Kong) are suppressed
+    expect(
+      resolveActionBarKeyIntent(items, "g", {
+        disabled: false,
+        hasModalOpen: false,
+        isInputFocused: false,
+        canBaoting: true,
+        baotingSelecting: true,
+      }),
+    ).toBeNull();
+
+    // Outside baotingSelecting, regular action shortcuts still dispatch
+    expect(
+      resolveActionBarKeyIntent(items, "g", {
+        disabled: false,
+        hasModalOpen: false,
+        isInputFocused: false,
+        canBaoting: true,
+        baotingSelecting: false,
+      }),
+    ).toEqual({ kind: "action", action: { ConcealedKong: { tile: 9 } } });
+
+    // Without legal baoting, T does nothing
+    expect(
+      resolveActionBarKeyIntent(items, "t", {
+        disabled: false,
+        hasModalOpen: false,
+        isInputFocused: false,
+        canBaoting: false,
+        baotingSelecting: false,
+      }),
+    ).toBeNull();
+
+    // Modal, disabled, or focused input blocks T and Escape alike
+    for (const guard of [
+      { disabled: true, hasModalOpen: false, isInputFocused: false },
+      { disabled: false, hasModalOpen: true, isInputFocused: false },
+      { disabled: false, hasModalOpen: false, isInputFocused: true },
+    ]) {
+      expect(
+        resolveActionBarKeyIntent(items, "t", {
+          ...guard,
+          canBaoting: true,
+          baotingSelecting: false,
+        }),
+      ).toBeNull();
+      expect(
+        resolveActionBarKeyIntent(items, "t", {
+          ...guard,
+          canBaoting: true,
+          baotingSelecting: true,
+        }),
+      ).toBeNull();
+      expect(
+        resolveActionBarKeyIntent(items, "Escape", {
+          ...guard,
+          canBaoting: true,
+          baotingSelecting: true,
+        }),
+      ).toBeNull();
+    }
+  });
+
   it("builds corner seat badge view models with 2-char relative role, dealer, active, offline, and score tags", () => {
     const model = buildSeatBadgeModel(
       "South",
@@ -574,11 +703,16 @@ describe("table viewModel helpers", () => {
       isOffline: true,
       isAiAssisted: false,
       isBaoting: false,
+      statusSuffix: "离线",
       name: "小红",
       scoreText: "+8",
       personaId: null,
       mood: null,
     });
+    expect(formatSeatStatusSuffix(false, false)).toBe("");
+    expect(formatSeatStatusSuffix(true, false)).toBe("离线");
+    expect(formatSeatStatusSuffix(false, true)).toBe("托管");
+    expect(formatSeatStatusSuffix(true, true)).toBe("离线托管");
     expect("wind" in model).toBe(false);
 
     const baotingModel = buildSeatBadgeModel(

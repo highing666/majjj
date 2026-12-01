@@ -276,6 +276,10 @@
     flex: 0 0 auto;
   }
 
+  .seat-card-avatar-wrap :global(.persona-avatar) {
+    box-sizing: border-box;
+  }
+
   .human-avatar-badge {
     position: relative;
     display: inline-flex;

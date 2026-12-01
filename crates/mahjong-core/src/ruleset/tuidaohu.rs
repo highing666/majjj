@@ -769,6 +769,8 @@ fn partition_melds(
     }
 }
 
+/// Fast zero-allocation early-exit standard hand check for hot wait-mask generation
+/// (kept separate from `analyze_standard_decompositions`, which exhaustively searches for all-pungs).
 fn has_standard_decomposition(counts: &mut [u8; Tile::COUNT]) -> bool {
     for pair_idx in 0..Tile::COUNT {
         if counts[pair_idx] >= 2 {
