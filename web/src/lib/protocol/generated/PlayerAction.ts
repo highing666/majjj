@@ -4,4 +4,4 @@ import type { Tile } from "./Tile";
 /**
  * Actions a player can submit to the table engine.
  */
-export type PlayerAction = { "Discard": { tile: Tile, from_drawn: boolean, } } | "Tsumo" | { "Ron": { tile: Tile, } } | { "RobKongHu": { tile: Tile, } } | { "Pon": { tile: Tile, } } | { "ExposedKong": { tile: Tile, } } | { "AddedKong": { tile: Tile, } } | { "ConcealedKong": { tile: Tile, } } | { "Chi": { tile: Tile, with: [Tile, Tile], } } | "Pass" | "ConfirmNextHand" | "EndMatch";
+export type PlayerAction = { "Discard": { tile: Tile, from_drawn: boolean, } } | { "DeclareBaoting": { tile: Tile, from_drawn: boolean, } } | "Tsumo" | { "Ron": { tile: Tile, } } | { "RobKongHu": { tile: Tile, } } | { "Pon": { tile: Tile, } } | { "ExposedKong": { tile: Tile, } } | { "AddedKong": { tile: Tile, } } | { "ConcealedKong": { tile: Tile, } } | { "Chi": { tile: Tile, with: [Tile, Tile], } } | "Pass" | "ConfirmNextHand" | "EndMatch";

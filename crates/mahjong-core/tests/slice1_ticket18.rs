@@ -48,6 +48,7 @@ fn slice1_precise_windowing_zero_leakage_and_all_pass_continuation() {
             seat: Seat::East,
             tile,
             is_tsumogiri: false,
+            is_baoting: false,
         } if tile == t("9m")
     ));
     assert!(matches!(

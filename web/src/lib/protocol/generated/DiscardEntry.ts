@@ -21,4 +21,8 @@ claimed_by: Seat | null,
 /**
  * Strictly monotonic table event sequence number of this discard.
  */
-seq: number, };
+seq: number, 
+/**
+ * Whether this discard was the seat's `报听` declaration.
+ */
+is_baoting_declare: boolean, };

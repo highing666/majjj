@@ -447,6 +447,7 @@ mod tests {
                 seating: SeatingRule::FixedAdjacent,
                 ai_difficulty: mahjong_ai::AiDifficulty::Strong,
                 pace: TablePace::Standard,
+                require_baoting: false,
             },
         );
         session.handle_start_match(c1);
@@ -530,6 +531,7 @@ mod tests {
                 seating: SeatingRule::FixedAdjacent,
                 ai_difficulty: mahjong_ai::AiDifficulty::Strong,
                 pace: TablePace::Standard,
+                require_baoting: false,
             },
         );
         session.handle_start_match(c1);

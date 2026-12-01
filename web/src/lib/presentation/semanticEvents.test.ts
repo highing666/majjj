@@ -46,6 +46,7 @@ describe("semanticEvents", () => {
           seat: "South",
           tile: 15,
           is_tsumogiri: true,
+          is_baoting: false,
         },
       },
     };

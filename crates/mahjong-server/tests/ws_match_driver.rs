@@ -97,6 +97,7 @@ async fn start_match_validates_human_seat_applies_seating_rules_fills_distinct_a
             seating: SeatingRule::FixedOpposite,
             ai_difficulty: AiDifficulty::Intermediate,
             pace: TablePace::Fast,
+            require_baoting: false,
         },
     )
     .await;
@@ -182,6 +183,7 @@ async fn start_match_validates_human_seat_applies_seating_rules_fills_distinct_a
             seating: SeatingRule::FixedAdjacent,
             ai_difficulty: AiDifficulty::Strong,
             pace: TablePace::Standard,
+            require_baoting: false,
         },
     )
     .await;
@@ -206,6 +208,7 @@ async fn start_match_validates_human_seat_applies_seating_rules_fills_distinct_a
             seating: SeatingRule::Random,
             ai_difficulty: AiDifficulty::Strong,
             pace: TablePace::Standard,
+            require_baoting: false,
         },
     )
     .await;
@@ -273,6 +276,7 @@ async fn submit_action_enforces_seq_idempotency_zero_leakage_and_empty_partial_r
             seating: SeatingRule::FixedAdjacent,
             ai_difficulty: AiDifficulty::Strong,
             pace: TablePace::Standard,
+            require_baoting: false,
         },
     )
     .await;
@@ -726,6 +730,7 @@ async fn multi_ai_concurrent_reaction_window_on_same_seq_resolves_cleanly() {
             seating: SeatingRule::FixedOpposite,
             ai_difficulty: AiDifficulty::Strong,
             pace: TablePace::Standard,
+            require_baoting: false,
         },
     )
     .await;
@@ -822,6 +827,7 @@ async fn added_kong_attempted_two_phase_pass_and_rob_kong_hu_over_websocket() {
             seating: SeatingRule::FixedAdjacent,
             ai_difficulty: AiDifficulty::Strong,
             pace: TablePace::Standard,
+            require_baoting: false,
         },
     )
     .await;
@@ -1016,6 +1022,7 @@ async fn added_kong_attempted_two_phase_pass_and_rob_kong_hu_over_websocket() {
             seating: SeatingRule::FixedAdjacent,
             ai_difficulty: AiDifficulty::Strong,
             pace: TablePace::Standard,
+            require_baoting: false,
         },
     )
     .await;
@@ -1127,6 +1134,7 @@ async fn destructive_ops_end_free_table_and_disband_match_mutual_confirm_and_off
             seating: SeatingRule::FixedOpposite,
             ai_difficulty: AiDifficulty::Strong,
             pace: TablePace::Standard,
+            require_baoting: false,
         },
     )
     .await;
@@ -1360,6 +1368,7 @@ async fn two_player_two_ai_full_east_only_with_reconnect_then_free_table_rematch
             seating: SeatingRule::FixedOpposite,
             ai_difficulty: AiDifficulty::Strong,
             pace: TablePace::Fast,
+            require_baoting: false,
         },
     )
     .await;
@@ -1526,6 +1535,7 @@ async fn two_player_two_ai_full_east_only_with_reconnect_then_free_table_rematch
             seating: SeatingRule::FixedAdjacent,
             ai_difficulty: AiDifficulty::Intermediate,
             pace: TablePace::Standard,
+            require_baoting: false,
         },
     )
     .await;
@@ -1806,6 +1816,7 @@ async fn bounded_rayon_pool_drives_one_player_matches_with_deterministic_budget_
             seating: SeatingRule::FixedOpposite,
             ai_difficulty: AiDifficulty::Strong,
             pace: TablePace::Fast,
+            require_baoting: false,
         },
     )
     .await;
@@ -1948,6 +1959,7 @@ async fn bounded_rayon_pool_drives_two_player_east_only_and_free_table_with_dete
             seating: SeatingRule::FixedOpposite,
             ai_difficulty: AiDifficulty::Strong,
             pace: TablePace::Fast,
+            require_baoting: false,
         },
     )
     .await;
@@ -2123,6 +2135,7 @@ async fn bounded_rayon_pool_drives_two_player_east_only_and_free_table_with_dete
             seating: SeatingRule::FixedAdjacent,
             ai_difficulty: AiDifficulty::Intermediate,
             pace: TablePace::Standard,
+            require_baoting: false,
         },
     )
     .await;
@@ -2240,6 +2253,7 @@ async fn bounded_rayon_pool_one_thread_handles_concurrent_multi_ai_reaction_wind
             seating: SeatingRule::FixedOpposite,
             ai_difficulty: AiDifficulty::Strong,
             pace: TablePace::Standard,
+            require_baoting: false,
         },
     )
     .await;
@@ -2382,6 +2396,7 @@ async fn realtime_budget_drives_strong_ai_east_only_and_intermediate_ai_free_tab
             seating: SeatingRule::FixedOpposite,
             ai_difficulty: AiDifficulty::Strong,
             pace: TablePace::Fast,
+            require_baoting: false,
         },
     )
     .await;
@@ -2589,6 +2604,7 @@ async fn realtime_budget_drives_strong_ai_east_only_and_intermediate_ai_free_tab
             seating: SeatingRule::FixedAdjacent,
             ai_difficulty: AiDifficulty::Intermediate,
             pace: TablePace::Fast,
+            require_baoting: false,
         },
     )
     .await;
@@ -2737,6 +2753,7 @@ async fn keep_lobby_seats_preserves_arbitrary_human_seats_fills_ai_and_rematches
             seating: SeatingRule::KeepLobbySeats,
             ai_difficulty: AiDifficulty::Strong,
             pace: TablePace::Fast,
+            require_baoting: false,
         },
     )
     .await;

@@ -28,7 +28,9 @@ import {
   computeCanvasResolution,
   deriveTurnCueState,
   extractContentBoxSize,
+  findLegalBaotingAction,
   findLegalDiscardAction,
+  hasLegalBaotingAction,
   formatScoreDelta,
   getRelativeSeats,
   resolveActionBarShortcut,
@@ -145,14 +147,14 @@ describe("table viewModel helpers", () => {
 
   it("omits claimed discards and chunks rivers strictly into 6-tile rows", () => {
     const river: DiscardEntry[] = [
-      { tile: 0, is_tsumogiri: false, claimed_by: null, seq: 1 },
-      { tile: 1, is_tsumogiri: true, claimed_by: "South", seq: 2 },
-      { tile: 2, is_tsumogiri: false, claimed_by: null, seq: 3 },
-      { tile: 3, is_tsumogiri: true, claimed_by: null, seq: 4 },
-      { tile: 4, is_tsumogiri: false, claimed_by: null, seq: 5 },
-      { tile: 5, is_tsumogiri: false, claimed_by: null, seq: 6 },
-      { tile: 6, is_tsumogiri: true, claimed_by: null, seq: 7 },
-      { tile: 7, is_tsumogiri: false, claimed_by: null, seq: 8 },
+      { tile: 0, is_tsumogiri: false, claimed_by: null, seq: 1, is_baoting_declare: false },
+      { tile: 1, is_tsumogiri: true, claimed_by: "South", seq: 2, is_baoting_declare: false },
+      { tile: 2, is_tsumogiri: false, claimed_by: null, seq: 3, is_baoting_declare: false },
+      { tile: 3, is_tsumogiri: true, claimed_by: null, seq: 4, is_baoting_declare: false },
+      { tile: 4, is_tsumogiri: false, claimed_by: null, seq: 5, is_baoting_declare: false },
+      { tile: 5, is_tsumogiri: false, claimed_by: null, seq: 6, is_baoting_declare: false },
+      { tile: 6, is_tsumogiri: true, claimed_by: null, seq: 7, is_baoting_declare: false },
+      { tile: 7, is_tsumogiri: false, claimed_by: null, seq: 8, is_baoting_declare: false },
     ];
 
     const rows = buildVisibleRiverRows(river);
@@ -267,6 +269,7 @@ describe("table viewModel helpers", () => {
           seating: "Random",
           ai_difficulty: "Strong",
           pace: "Standard",
+      require_baoting: true,
         },
         { mode: "FreeTable", pace: "Fast" },
       ),
@@ -275,6 +278,7 @@ describe("table viewModel helpers", () => {
       seating: "Random",
       ai_difficulty: "Strong",
       pace: "Fast",
+      require_baoting: true,
     });
 
     // BetweenHands actions are excluded from in-play ActionBar
@@ -542,6 +546,8 @@ describe("table viewModel helpers", () => {
         river: [],
         melds: [],
         last_draw_or_meld_seq: 0,
+      is_baoting: false,
+      baoting_seq: null,
       },
       {
         seat: "South",
@@ -582,6 +588,8 @@ describe("table viewModel helpers", () => {
         river: [],
         melds: [],
         last_draw_or_meld_seq: 0,
+      is_baoting: false,
+      baoting_seq: null,
       },
       {
         seat: "South",
@@ -612,6 +620,8 @@ describe("table viewModel helpers", () => {
         river: [],
         melds: [],
         last_draw_or_meld_seq: 0,
+      is_baoting: false,
+      baoting_seq: null,
       },
       {
         seat: "South",
@@ -641,6 +651,8 @@ describe("table viewModel helpers", () => {
         river: [],
         melds: [],
         last_draw_or_meld_seq: 0,
+      is_baoting: false,
+      baoting_seq: null,
       },
       {
         seat: "West",
@@ -670,6 +682,8 @@ describe("table viewModel helpers", () => {
         river: [],
         melds: [],
         last_draw_or_meld_seq: 0,
+      is_baoting: false,
+      baoting_seq: null,
       },
       {
         seat: "North",
@@ -712,6 +726,8 @@ describe("table viewModel helpers", () => {
             river: [],
             melds: [],
             last_draw_or_meld_seq: 0,
+      is_baoting: false,
+      baoting_seq: null,
           },
           {
             seat,
@@ -762,6 +778,7 @@ describe("table viewModel helpers", () => {
         seating: "KeepLobbySeats" as const,
         ai_difficulty: "Strong" as const,
         pace: "Standard" as const,
+      require_baoting: true,
       },
       pace: "Standard" as const,
       seats: [
@@ -1192,5 +1209,33 @@ describe("deriveTurnCueState (4-layer turn cue)", () => {
     expect(cue.turnPillText).toBe("轮到你出牌");
     expect(cue.dimViewerHand).toBe(false);
     expect(cue.centerEdgeGlowSlot).toBe("bottom");
+  });
+
+  it("detects legal baoting actions and enters action_prompt when DeclareBaoting is available", () => {
+    const baotingActions = [
+      { Discard: { tile: 31, from_drawn: false } },
+      { DeclareBaoting: { tile: 31, from_drawn: false } },
+    ];
+    expect(hasLegalBaotingAction(baotingActions)).toBe(true);
+    expect(findLegalBaotingAction(baotingActions, 31, false)).toEqual({
+      DeclareBaoting: { tile: 31, from_drawn: false },
+    });
+    expect(findLegalBaotingAction(baotingActions, 31, true)).toBeNull();
+    expect(
+      hasLegalBaotingAction([{ Discard: { tile: 31, from_drawn: false } }]),
+    ).toBe(false);
+
+    const view = makePlayerView({
+      viewer: "East",
+      phase: "Playing",
+      legal_actions: baotingActions,
+    });
+    const cue = deriveTurnCueState({
+      playerView: view,
+      pendingAddedKong: null,
+      inputLocked: false,
+      reducedEffects: false,
+    });
+    expect(cue.mode).toBe("action_prompt");
   });
 });

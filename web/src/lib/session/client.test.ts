@@ -162,6 +162,7 @@ function makeLobbyConfig(): LobbyConfig {
     seating: "Random",
     ai_difficulty: "Strong",
     pace: "Standard",
+      require_baoting: true,
   };
 }
 
@@ -189,6 +190,7 @@ function makePlayerView(seq: number): PlayerView {
       allow_chi: false,
       allow_four_of_kind_seven_pairs: true,
       allow_multi_ron: true,
+      require_baoting: false,
       fan_cap: 8,
       wall_size: 136,
       dead_wall_size: 14,
@@ -208,6 +210,8 @@ function makePlayerView(seq: number): PlayerView {
         river: [],
         melds: [],
         last_draw_or_meld_seq: 0,
+      is_baoting: false,
+      baoting_seq: null,
       },
       {
         seat: "South",
@@ -216,6 +220,8 @@ function makePlayerView(seq: number): PlayerView {
         river: [],
         melds: [],
         last_draw_or_meld_seq: 0,
+      is_baoting: false,
+      baoting_seq: null,
       },
       {
         seat: "West",
@@ -224,6 +230,8 @@ function makePlayerView(seq: number): PlayerView {
         river: [],
         melds: [],
         last_draw_or_meld_seq: 0,
+      is_baoting: false,
+      baoting_seq: null,
       },
       {
         seat: "North",
@@ -232,6 +240,8 @@ function makePlayerView(seq: number): PlayerView {
         river: [],
         melds: [],
         last_draw_or_meld_seq: 0,
+      is_baoting: false,
+      baoting_seq: null,
       },
     ] satisfies [PublicSeatView, PublicSeatView, PublicSeatView, PublicSeatView],
     wall_remaining: 69,
@@ -498,7 +508,7 @@ describe("TableClient", () => {
           {
             seq: 6,
             kind: {
-              TileDiscarded: { seat: "South", tile: 1, is_tsumogiri: true },
+              TileDiscarded: { seat: "South", tile: 1, is_tsumogiri: true, is_baoting: false },
             },
           },
         ],
@@ -516,6 +526,7 @@ describe("TableClient", () => {
       seating: "FixedOpposite",
       ai_difficulty: "Intermediate",
       pace: "Fast",
+      require_baoting: true,
     });
     client.handlePageHide();
 
@@ -538,6 +549,7 @@ describe("TableClient", () => {
         seating: "FixedOpposite",
         ai_difficulty: "Intermediate",
         pace: "Fast",
+      require_baoting: true,
       },
     });
     expect(sent[sent.length - 1]).toBe("ClientLeaving");
@@ -598,7 +610,7 @@ describe("TableClient", () => {
           {
             seq: 5,
             kind: {
-              TileDiscarded: { seat: "East", tile: 0, is_tsumogiri: false },
+              TileDiscarded: { seat: "East", tile: 0, is_tsumogiri: false, is_baoting: false },
             },
           },
           {
@@ -697,7 +709,7 @@ describe("TableClient", () => {
           {
             seq: 2,
             kind: {
-              TileDiscarded: { seat: "East", tile: 5, is_tsumogiri: true },
+              TileDiscarded: { seat: "East", tile: 5, is_tsumogiri: true, is_baoting: false },
             },
           },
         ],

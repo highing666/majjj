@@ -885,6 +885,7 @@ fn multi_winner_hand_progression_and_ruleset_vs_any_ruleset_parity() {
         melds: &[],
         source: TurnSource::NormalDraw,
         wall_remaining: 15,
+        is_baoting: false,
     };
     assert_eq!(
         any.legal_turn_actions(&turn_ctx),
@@ -900,6 +901,7 @@ fn multi_winner_hand_progression_and_ruleset_vs_any_ruleset_parity() {
         passed_hu_lock: false,
         passed_pon_locked: false,
         is_next_seat: true,
+        is_baoting: false,
     };
     assert_eq!(
         any.legal_discard_reactions(&discard_ctx),
@@ -913,6 +915,7 @@ fn multi_winner_hand_progression_and_ruleset_vs_any_ruleset_parity() {
         melds: &[],
         wall_remaining: 15,
         passed_hu_lock: false,
+        is_baoting: false,
     };
     assert_eq!(
         any.legal_rob_kong_reactions(&rob_ctx),

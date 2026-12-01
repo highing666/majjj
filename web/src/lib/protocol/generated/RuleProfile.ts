@@ -21,6 +21,10 @@ allow_four_of_kind_seven_pairs: boolean,
  */
 allow_multi_ron: boolean, 
 /**
+ * Whether seats must declare `报听` before winning (exempting dealer initial 14-tile tenhou).
+ */
+require_baoting: boolean, 
+/**
  * Maximum capped fan per winning hand.
  */
 fan_cap: number, 

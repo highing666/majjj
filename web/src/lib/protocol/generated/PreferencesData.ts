@@ -33,6 +33,10 @@ default_ai_difficulty: AiDifficulty,
  */
 default_pace: TablePace, 
 /**
+ * Default mandatory `报听` rule toggle (defaults to `true` for legacy preferences files).
+ */
+default_require_baoting: boolean, 
+/**
  * Optional persisted base URL for the LAN `llama-server` endpoint.
  */
 llm_base_url: string | null, 

@@ -29,6 +29,9 @@ pub struct PreferencesData {
     pub default_ai_difficulty: AiDifficulty,
     /// Default table-wide animation and AI pacing tier.
     pub default_pace: TablePace,
+    /// Default mandatory `报听` rule toggle (defaults to `true` for legacy preferences files).
+    #[serde(default = "default_true")]
+    pub default_require_baoting: bool,
     /// Optional persisted base URL for the LAN `llama-server` endpoint.
     #[serde(default)]
     pub llm_base_url: Option<String>,
@@ -54,6 +57,7 @@ impl Default for PreferencesData {
             default_seating: lobby.seating,
             default_ai_difficulty: lobby.ai_difficulty,
             default_pace: lobby.pace,
+            default_require_baoting: lobby.require_baoting,
             llm_base_url: None,
             tts_base_url: None,
             slow_think_nudge_enabled: true,
@@ -69,6 +73,7 @@ impl From<&PreferencesData> for LobbyConfig {
             seating: prefs.default_seating,
             ai_difficulty: prefs.default_ai_difficulty,
             pace: prefs.default_pace,
+            require_baoting: prefs.default_require_baoting,
         }
     }
 }

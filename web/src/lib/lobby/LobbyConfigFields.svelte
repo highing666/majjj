@@ -109,6 +109,26 @@
       {/each}
     </select>
   </label>
+
+  <label class="config-field config-toggle-field">
+    <div class="toggle-copy">
+      <span class="field-label">报听规则</span>
+      <span class="toggle-hint">须先报听方可胡牌，报听后锁牌（庄家起手天胡除外）</span>
+    </div>
+    <span class="toggle-switch">
+      <input
+        type="checkbox"
+        checked={config.require_baoting}
+        onchange={(e) =>
+          updateField(
+            "require_baoting",
+            (e.currentTarget as HTMLInputElement).checked,
+          )}
+        {disabled}
+      />
+      <span class="toggle-state">{config.require_baoting ? "开启" : "关闭"}</span>
+    </span>
+  </label>
 </div>
 
 <style>
@@ -156,6 +176,53 @@
   .config-compact .select-input {
     padding: 7px 10px;
     font-size: 13px;
+  }
+
+  .config-toggle-field {
+    grid-column: 1 / -1;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 9px 12px;
+    border: 1px solid var(--input-border, var(--border));
+    border-radius: 10px;
+    background: var(--input-bg, #fff);
+    cursor: pointer;
+  }
+
+  .config-compact .config-toggle-field {
+    padding: 7px 10px;
+  }
+
+  .toggle-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .toggle-hint {
+    font-size: 11px;
+    color: var(--ink-muted);
+    line-height: 1.35;
+  }
+
+  .toggle-switch {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: 0 0 auto;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--input-ink, var(--ink));
+  }
+
+  .toggle-switch input[type="checkbox"] {
+    width: 16px;
+    height: 16px;
+    accent-color: #c88d2c;
+    cursor: pointer;
   }
 
   @media (max-width: 540px) {

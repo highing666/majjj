@@ -211,6 +211,7 @@ async fn multi_client_join_leave_reconnect_and_peer_config_broadcast() {
             seating: SeatingRule::FixedOpposite,
             ai_difficulty: AiDifficulty::Intermediate,
             pace: TablePace::Fast,
+            require_baoting: false,
         },
     )
     .await;
@@ -227,6 +228,7 @@ async fn multi_client_join_leave_reconnect_and_peer_config_broadcast() {
             seating: SeatingRule::FixedOpposite,
             ai_difficulty: AiDifficulty::Intermediate,
             pace: TablePace::Fast,
+            require_baoting: false,
         },
     )
     .await;
@@ -837,6 +839,7 @@ async fn start_match_random_backfill_is_duplicate_free_and_remapped_seating_pres
             seating: SeatingRule::FixedOpposite,
             ai_difficulty: AiDifficulty::Strong,
             pace: TablePace::Standard,
+            require_baoting: false,
         },
     )
     .await;
@@ -859,4 +862,111 @@ async fn start_match_random_backfill_is_duplicate_free_and_remapped_seating_pres
     let _ = c1.close(None).await;
     let _ = c2.close(None).await;
     server_remap.shutdown().await;
+}
+
+#[tokio::test]
+async fn lobby_require_baoting_defaults_true_syncs_live_and_wires_match_ruleset() {
+    let server = spawn_seeded_server(999, None).await;
+    let mut c1 = connect_ws(server.addr()).await;
+    let mut c2 = connect_ws(server.addr()).await;
+
+    send_msg(
+        &mut c1,
+        &ClientMessage::Hello {
+            client_id: "bt-1".to_string(),
+            nickname: "东家".to_string(),
+            table_id: None,
+            seat_token: None,
+        },
+    )
+    .await;
+    let snap1 = recv_snapshot(&mut c1).await;
+
+    send_msg(
+        &mut c2,
+        &ClientMessage::Hello {
+            client_id: "bt-2".to_string(),
+            nickname: "南家".to_string(),
+            table_id: None,
+            seat_token: None,
+        },
+    )
+    .await;
+    let snap2 = recv_snapshot(&mut c2).await;
+
+    assert!(
+        snap1.config.require_baoting,
+        "default LobbyConfig.require_baoting must be true"
+    );
+    assert!(snap2.config.require_baoting);
+
+    send_msg(
+        &mut c1,
+        &ClientMessage::JoinSeat {
+            seat: Some(Seat::East),
+        },
+    )
+    .await;
+    let _ = recv_snapshot(&mut c1).await;
+    let _ = recv_lobby_updated(&mut c2).await;
+
+    // Toggle require_baoting OFF -> synced live to both clients.
+    send_msg(
+        &mut c1,
+        &ClientMessage::UpdateLobbyConfig {
+            mode: MatchMode::EastOnly,
+            seating: SeatingRule::KeepLobbySeats,
+            ai_difficulty: AiDifficulty::Strong,
+            pace: TablePace::Standard,
+            require_baoting: false,
+        },
+    )
+    .await;
+    let upd1 = recv_lobby_updated(&mut c1).await;
+    let upd2 = recv_lobby_updated(&mut c2).await;
+    assert!(matches!(
+        upd1,
+        ServerMessage::LobbyUpdated { config, .. } if !config.require_baoting
+    ));
+    assert!(matches!(
+        upd2,
+        ServerMessage::LobbyUpdated { config, .. } if !config.require_baoting
+    ));
+
+    // Toggle require_baoting ON -> synced live and propagated into Match rule_profile.
+    send_msg(
+        &mut c1,
+        &ClientMessage::UpdateLobbyConfig {
+            mode: MatchMode::EastOnly,
+            seating: SeatingRule::KeepLobbySeats,
+            ai_difficulty: AiDifficulty::Strong,
+            pace: TablePace::Standard,
+            require_baoting: true,
+        },
+    )
+    .await;
+    let upd1_on = recv_lobby_updated(&mut c1).await;
+    let upd2_on = recv_lobby_updated(&mut c2).await;
+    assert!(matches!(
+        upd1_on,
+        ServerMessage::LobbyUpdated { config, .. } if config.require_baoting
+    ));
+    assert!(matches!(
+        upd2_on,
+        ServerMessage::LobbyUpdated { config, .. } if config.require_baoting
+    ));
+
+    send_msg(&mut c1, &ClientMessage::StartMatch).await;
+    let match_snap = recv_snapshot(&mut c1).await;
+    let pv = match_snap
+        .player_view
+        .expect("started match snapshot includes player_view");
+    assert!(
+        pv.rule_profile.require_baoting,
+        "started match must reflect require_baoting=true"
+    );
+
+    let _ = c1.close(None).await;
+    let _ = c2.close(None).await;
+    server.shutdown().await;
 }

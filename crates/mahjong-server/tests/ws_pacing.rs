@@ -67,6 +67,7 @@ async fn real_ws_two_beat_unclaimed_discard_set_pace_snapshot_and_disband_safety
             seating: SeatingRule::FixedAdjacent,
             ai_difficulty: AiDifficulty::Strong,
             pace: TablePace::Standard,
+            require_baoting: false,
         },
     )
     .await;
@@ -343,6 +344,7 @@ async fn real_ws_ai_only_all_pass_alignment_and_realtime_overlapped_thinking() {
             seating: SeatingRule::FixedAdjacent,
             ai_difficulty: AiDifficulty::Strong,
             pace: TablePace::Standard,
+            require_baoting: false,
         },
     )
     .await;

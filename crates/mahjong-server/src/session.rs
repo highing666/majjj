@@ -10,7 +10,7 @@ use mahjong_ai::{AiStyle, DecisionBudget, DecisionContext};
 use mahjong_core::{
     AnyRuleset, HandOutcome, HandSettlement, Match, MatchMode, PlayerAction, PlayerEvent,
     PlayerEventKind, PlayerView, PublicPhase, RecordedEvent, Seat, SeededWallProvider,
-    TuidaohuRuleset, WallProvider,
+    WallProvider,
 };
 use rand_chacha::ChaCha8Rng;
 use rand_core::{RngCore, SeedableRng};
@@ -1027,7 +1027,7 @@ impl TableSession {
         let wall_provider = (self.options.wall_factory)();
         let game = match ActiveMatch::new(
             self.config.mode,
-            AnyRuleset::Tuidaohu(TuidaohuRuleset),
+            AnyRuleset::tuidaohu(self.config.require_baoting),
             wall_provider,
         ) {
             Ok(game) => game,
@@ -1297,12 +1297,14 @@ impl TableSession {
         };
         let prev_seq = active.game.seq();
         let capture_pre_views = humanized
-            && (matches!(action, PlayerAction::Discard { .. })
-                || (action == PlayerAction::Pass
-                    && active
-                        .active_discard_window
-                        .as_ref()
-                        .is_some_and(|w| !w.had_human_reactor)));
+            && (matches!(
+                action,
+                PlayerAction::Discard { .. } | PlayerAction::DeclareBaoting { .. }
+            ) || (action == PlayerAction::Pass
+                && active
+                    .active_discard_window
+                    .as_ref()
+                    .is_some_and(|w| !w.had_human_reactor)));
         let mut pre_views =
             capture_pre_views.then(|| Seat::ALL.map(|s| active.game.project_view(s)));
 
@@ -1342,7 +1344,10 @@ impl TableSession {
 
         let release_delay = discard_release_delay(self.options.pacing, pace);
 
-        if let PlayerAction::Discard { tile, from_drawn } = action {
+        if let PlayerAction::Discard { tile, from_drawn }
+        | PlayerAction::DeclareBaoting { tile, from_drawn } = action
+        {
+            let is_baoting = matches!(action, PlayerAction::DeclareBaoting { .. });
             if emitted.len() >= 2 && !release_delay.is_zero() {
                 let discard_event = emitted.remove(0);
                 let discard_seq = discard_event.seq();
@@ -1354,7 +1359,7 @@ impl TableSession {
                 });
                 let mut public_views = pre_views.take().expect("captured for discard");
                 for view in &mut public_views {
-                    apply_discard_to_view(view, seat, tile, from_drawn, discard_seq);
+                    apply_discard_to_view(view, seat, tile, from_drawn, discard_seq, is_baoting);
                 }
                 let release_at = tokio::time::Instant::now() + release_delay;
                 self.stage_pending_release(discard_seq, public_views, emitted, release_at);
@@ -2335,6 +2340,7 @@ impl TableRuntime {
                             seating,
                             ai_difficulty,
                             pace,
+                            require_baoting,
                         } => {
                             session.handle_update_lobby_config(
                                 conn_id,
@@ -2343,6 +2349,7 @@ impl TableRuntime {
                                     seating,
                                     ai_difficulty,
                                     pace,
+                                    require_baoting,
                                 },
                             );
                         }

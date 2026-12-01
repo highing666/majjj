@@ -317,6 +317,42 @@ export function findLegalDiscardAction(
   return null;
 }
 
+/**
+ * Returns `true` when `legalActions` contains at least one `DeclareBaoting` action.
+ */
+export function hasLegalBaotingAction(
+  legalActions: readonly PlayerAction[],
+): boolean {
+  return legalActions.some(
+    (action) =>
+      typeof action === "object" &&
+      action !== null &&
+      "DeclareBaoting" in action,
+  );
+}
+
+/**
+ * Finds an exact matching `DeclareBaoting` action in `legalActions`, preserving `from_drawn`.
+ */
+export function findLegalBaotingAction(
+  legalActions: readonly PlayerAction[],
+  tile: Tile,
+  fromDrawn: boolean,
+): PlayerAction | null {
+  for (const action of legalActions) {
+    if (
+      typeof action === "object" &&
+      action !== null &&
+      "DeclareBaoting" in action &&
+      action.DeclareBaoting.tile === tile &&
+      action.DeclareBaoting.from_drawn === fromDrawn
+    ) {
+      return action;
+    }
+  }
+  return null;
+}
+
 function createActionItem(
   key: string,
   label: string,
@@ -626,7 +662,11 @@ export function deriveTurnCueState(
     activeSeat !== null ? seatRelativeSlot(playerView.viewer, activeSeat) : null;
   const centerEdgeGlowSlot = activeSlot;
 
-  if (!inputLocked && buildActionBarItems(playerView).length > 0) {
+  if (
+    !inputLocked &&
+    (buildActionBarItems(playerView).length > 0 ||
+      hasLegalBaotingAction(playerView.legal_actions))
+  ) {
     return {
       mode: "action_prompt",
       activeSlot,

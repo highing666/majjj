@@ -284,6 +284,8 @@ function applyPlayerEvent(
         river: [],
         melds: [],
         last_draw_or_meld_seq: 0,
+        is_baoting: false,
+        baoting_seq: null,
       };
     }
     return null;
@@ -303,14 +305,19 @@ function applyPlayerEvent(
   }
 
   if ("TileDiscarded" in kind) {
-    const { seat, tile, is_tsumogiri } = kind.TileDiscarded;
+    const { seat, tile, is_tsumogiri, is_baoting } = kind.TileDiscarded;
     const seatView = view.seats[seatIndex(seat)];
     seatView.hand_count = Math.max(0, seatView.hand_count - 1);
+    if (is_baoting) {
+      seatView.is_baoting = true;
+      seatView.baoting_seq = event.seq;
+    }
     seatView.river.push({
       tile,
       is_tsumogiri,
       claimed_by: null,
       seq: event.seq,
+      is_baoting_declare: is_baoting,
     });
     if (seat === view.viewer) {
       view.hand = discardViewerTile(view.hand, tile, is_tsumogiri);

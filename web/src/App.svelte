@@ -78,7 +78,9 @@
   import type { TableLayout } from "./lib/table/layout";
   import {
     deriveTurnCueState,
+    findLegalBaotingAction,
     findLegalDiscardAction,
+    hasLegalBaotingAction,
   } from "./lib/table/viewModel";
   import type { WebGLRecoveryState } from "./lib/table/webglRecovery";
   import AudioResumeCapsule from "./lib/ui/AudioResumeCapsule.svelte";
@@ -414,12 +416,37 @@
     viewportDisplay.setModalOpen(hasModalOpen);
   });
 
+  let baotingSelecting = $state(false);
+
+  $effect(() => {
+    if (
+      !playerView ||
+      inputLocked ||
+      playerView.phase !== "Playing" ||
+      !hasLegalBaotingAction(playerView.legal_actions)
+    ) {
+      baotingSelecting = false;
+    }
+  });
+
   function reloadPage(): void {
     window.location.reload();
   }
 
   function handleCanvasDiscard(tile: Tile, fromDrawn: boolean): void {
     if (!playerView || inputLocked) {
+      return;
+    }
+    if (baotingSelecting) {
+      const baotingAction = findLegalBaotingAction(
+        playerView.legal_actions,
+        tile,
+        fromDrawn,
+      );
+      if (baotingAction) {
+        baotingSelecting = false;
+        client.submitAction(baotingAction);
+      }
       return;
     }
     const action = findLegalDiscardAction(
@@ -436,6 +463,7 @@
     if (inputLocked) {
       return;
     }
+    baotingSelecting = false;
     if (action === "Pass") {
       presentationQueue.emitLocalUiAction({ type: "UiPassClicked" });
     }
@@ -693,6 +721,7 @@
             snapshot={presentedSnapshot}
             pendingAddedKong={presentationState.pendingAddedKong}
             {inputLocked}
+            {baotingSelecting}
             safeArea={viewportState.safeArea}
             confirmDiscard={devicePrefs.confirm_discard}
             paperGrainEnabled={renderQualityState.paperGrainEnabled}
@@ -755,6 +784,9 @@
             )}
             onOpenRemoteAccess={openRemoteAccessModal}
             onToggleAiAssist={(seat, enabled) => client.toggleAiAssist(seat, enabled)}
+            {baotingSelecting}
+            onEnterBaotingSelect={() => (baotingSelecting = true)}
+            onCancelBaotingSelect={() => (baotingSelecting = false)}
             onAction={handleActionBar}
             onSendQuickEmote={(emote) => client.sendQuickEmote(emote)}
           >

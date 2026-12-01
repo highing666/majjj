@@ -55,6 +55,7 @@ import {
   buildSeatBadgeModel,
   buildVisibleRiverRows,
   deriveTurnCueState,
+  findLegalBaotingAction,
   findLegalDiscardAction,
   getRelativeSeats,
   type RelativeSlot,
@@ -78,6 +79,7 @@ export interface TableRenderParams {
   snapshot: TableSnapshot;
   pendingAddedKong: PendingAddedKong | null;
   inputLocked: boolean;
+  baotingSelecting?: boolean;
   confirmDiscard?: boolean;
   paperGrainEnabled?: boolean;
   reducedEffects?: boolean;
@@ -106,6 +108,9 @@ interface ViewerHandVisual {
   restY: number;
   width: number;
   height: number;
+  baseAlpha: number;
+  baseTint: number;
+  baseShadowAlpha: number;
 }
 
 function addShadowedTilePair(
@@ -1059,6 +1064,11 @@ export class TableSceneRenderer {
       hasDrawn,
     );
 
+    const baotingSelecting = Boolean(params.baotingSelecting);
+    const isViewerBaotingLocked = Boolean(
+      view.seats.find((s) => s.seat === view.viewer)?.is_baoting,
+    );
+
     const addInteractiveHandTile = (
       slotId: string,
       tile: Tile,
@@ -1068,16 +1078,42 @@ export class TableSceneRenderer {
     ) => {
       const legal =
         !params.inputLocked &&
-        findLegalDiscardAction(view.legal_actions, tile, fromDrawn) !== null;
+        (baotingSelecting
+          ? findLegalBaotingAction(view.legal_actions, tile, fromDrawn) !== null
+          : findLegalDiscardAction(view.legal_actions, tile, fromDrawn) !== null);
       const slot: HandTileSlot = { slotId, tile, fromDrawn, legal };
       if (legal) {
         legalSlotIds.add(slotId);
       }
 
+      const isDimmedForBaotingSelect = baotingSelecting && !legal;
+      const isHighlightedForBaotingSelect = baotingSelecting && legal;
+      const isLockedClosedTile =
+        !baotingSelecting && isViewerBaotingLocked && !fromDrawn;
+
+      const baseAlpha = isDimmedForBaotingSelect
+        ? 0.42
+        : isLockedClosedTile
+          ? 0.72
+          : 1;
+      const baseTint = isDimmedForBaotingSelect
+        ? 0x9aa6b2
+        : isHighlightedForBaotingSelect
+          ? 0xfff5d4
+          : isLockedClosedTile
+            ? 0xd6deea
+            : 0xffffff;
+      const baseShadowAlpha = isDimmedForBaotingSelect
+        ? 0.25
+        : isLockedClosedTile
+          ? 0.45
+          : 0.65;
+
       const { x, y, width: tw, height: th } = geom;
-      const visualY = y - liftY;
+      const totalLiftY = liftY + (isHighlightedForBaotingSelect ? 4 : 0);
+      const visualY = y - totalLiftY;
       const restX = geom.restX;
-      const restY = geom.restY - liftY;
+      const restY = geom.restY - totalLiftY;
 
       const { sprite, shadow } = addShadowedTilePair(
         this.viewerHandLayer,
@@ -1108,6 +1144,9 @@ export class TableSceneRenderer {
         restY,
         width: tw,
         height: th,
+        baseAlpha,
+        baseTint,
+        baseShadowAlpha,
       });
 
       if (legal) {
@@ -1245,10 +1284,10 @@ export class TableSceneRenderer {
       v.sprite.width = v.width;
       v.sprite.height = v.height;
       v.sprite.rotation = 0;
-      v.sprite.tint = 0xffffff;
-      v.sprite.alpha = 1;
+      v.sprite.tint = v.baseTint;
+      v.sprite.alpha = v.baseAlpha;
       v.shadow.position.set(v.restX, v.restY + 3);
-      v.shadow.alpha = 0.65;
+      v.shadow.alpha = v.baseShadowAlpha;
       v.selectRing.visible = false;
 
       if (isDragging && state.drag) {

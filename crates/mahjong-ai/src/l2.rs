@@ -69,7 +69,7 @@ pub struct CandidateEv {
 /// Fixed-capacity stack buffer holding candidate evaluations with zero heap allocations.
 #[derive(Debug, Clone, Copy)]
 pub struct CandidateBuffer {
-    items: [CandidateEv; 40],
+    items: [CandidateEv; 48],
     len: usize,
 }
 
@@ -94,7 +94,7 @@ impl CandidateBuffer {
             tie_priority: 0,
         };
         Self {
-            items: [EMPTY; 40],
+            items: [EMPTY; 48],
             len: 0,
         }
     }
@@ -166,6 +166,33 @@ pub fn resolve_discard_action(view: &PlayerView, best_tile: Tile) -> Option<Play
         .find(|a| matches!(a, PlayerAction::Discard { tile, .. } if *tile == best_tile))
 }
 
+/// Resolves a chosen `DeclareBaoting` `tile` preferring `from_drawn: true` when legal.
+#[must_use]
+pub fn resolve_baoting_action(view: &PlayerView, best_tile: Tile) -> Option<PlayerAction> {
+    if view.hand.drawn_tile == Some(best_tile) {
+        let tsumogiri = PlayerAction::DeclareBaoting {
+            tile: best_tile,
+            from_drawn: true,
+        };
+        if view.legal_actions.contains(&tsumogiri) {
+            return Some(tsumogiri);
+        }
+    }
+
+    let hand_declare = PlayerAction::DeclareBaoting {
+        tile: best_tile,
+        from_drawn: false,
+    };
+    if view.legal_actions.contains(&hand_declare) {
+        return Some(hand_declare);
+    }
+
+    view.legal_actions
+        .iter()
+        .copied()
+        .find(|a| matches!(a, PlayerAction::DeclareBaoting { tile, .. } if *tile == best_tile))
+}
+
 /// Evaluates all legal non-fast-path candidate actions for `view` on a unified EV scale.
 #[must_use]
 pub fn evaluate_candidates(
@@ -187,37 +214,61 @@ pub fn evaluate_candidates(
         rules,
     };
 
-    // 1. Deduplicated Discard candidates (Iron Rule 2 baked into each action).
+    // 1. Deduplicated Discard and DeclareBaoting candidates (Iron Rule 2 baked into each action).
     let mut discardable = [false; Tile::COUNT];
+    let mut baotingable = [false; Tile::COUNT];
     for &action in &view.legal_actions {
-        if let PlayerAction::Discard { tile, .. } = action {
-            discardable[tile.index()] = true;
+        match action {
+            PlayerAction::Discard { tile, .. } => discardable[tile.index()] = true,
+            PlayerAction::DeclareBaoting { tile, .. } => baotingable[tile.index()] = true,
+            _ => {}
         }
     }
 
     let mut work_hand = pre_hand;
-    for (idx, &can_discard) in discardable.iter().enumerate() {
-        if !can_discard || work_hand[idx] == 0 {
+    for idx in 0..Tile::COUNT {
+        let can_discard = discardable[idx];
+        let can_baoting = baotingable[idx];
+        if (!can_discard && !can_baoting) || work_hand[idx] == 0 {
             continue;
         }
         let tile = Tile::new(idx as u8).expect("idx bounded by Tile::COUNT");
-        let Some(action) = resolve_discard_action(view, tile) else {
-            continue;
-        };
         work_hand[idx] -= 1;
         let eval = eval_closed_hand(&work_hand, &melds, &ctx, &mut caches);
         work_hand[idx] += 1;
+        let tie_priority = discard_tie_priority(tile, &pre_hand);
 
-        out.push(CandidateEv {
-            action,
-            ev: eval.ev,
-            p_tenpai: eval.p_tenpai,
-            p_win: eval.p_win,
-            expected_win_score: eval.expected_win_score,
-            shanten_after: eval.shanten,
-            ukeire: eval.ukeire,
-            tie_priority: discard_tie_priority(tile, &pre_hand),
-        });
+        if can_discard {
+            if let Some(action) = resolve_discard_action(view, tile) {
+                out.push(CandidateEv {
+                    action,
+                    ev: eval.ev,
+                    p_tenpai: eval.p_tenpai,
+                    p_win: eval.p_win,
+                    expected_win_score: eval.expected_win_score,
+                    shanten_after: eval.shanten,
+                    ukeire: eval.ukeire,
+                    tie_priority,
+                });
+            }
+        }
+        if can_baoting {
+            if let Some(action) = resolve_baoting_action(view, tile) {
+                // Minimal baseline preference for live-wait baoting under mandatory baoting;
+                // Ticket #151 replaces this with full baoting EV & lock-in valuation.
+                let baoting_tie_bonus = if eval.ukeire > 0 { 0.05 } else { -0.05 };
+                out.push(CandidateEv {
+                    action,
+                    ev: eval.ev + baoting_tie_bonus,
+                    p_tenpai: eval.p_tenpai,
+                    p_win: eval.p_win,
+                    expected_win_score: eval.expected_win_score,
+                    shanten_after: eval.shanten,
+                    ukeire: eval.ukeire,
+                    tie_priority,
+                });
+            }
+        }
     }
 
     // 2. Turn Kongs (ConcealedKong, AddedKong) and Discard Reactions (ExposedKong, Pon, Pass).

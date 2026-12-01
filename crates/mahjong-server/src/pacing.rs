@@ -84,11 +84,17 @@ pub fn action_delay_range_ms(action: PlayerAction, pace: TablePace) -> Option<(u
         (
             PlayerAction::Discard {
                 from_drawn: true, ..
+            }
+            | PlayerAction::DeclareBaoting {
+                from_drawn: true, ..
             },
             TablePace::Standard,
         ) => Some((1_400, 2_600)),
         (
             PlayerAction::Discard {
+                from_drawn: true, ..
+            }
+            | PlayerAction::DeclareBaoting {
                 from_drawn: true, ..
             },
             TablePace::Fast,
@@ -96,11 +102,17 @@ pub fn action_delay_range_ms(action: PlayerAction, pace: TablePace) -> Option<(u
         (
             PlayerAction::Discard {
                 from_drawn: false, ..
+            }
+            | PlayerAction::DeclareBaoting {
+                from_drawn: false, ..
             },
             TablePace::Standard,
         ) => Some((2_000, 4_000)),
         (
             PlayerAction::Discard {
+                from_drawn: false, ..
+            }
+            | PlayerAction::DeclareBaoting {
                 from_drawn: false, ..
             },
             TablePace::Fast,
@@ -184,6 +196,9 @@ pub fn sample_humanized_delay_ms(
         PlayerAction::Discard {
             from_drawn: false,
             ..
+        } | PlayerAction::DeclareBaoting {
+            from_drawn: false,
+            ..
         }
     );
     let triggers_long_think = is_tedashi
@@ -243,6 +258,7 @@ pub(crate) fn apply_discard_to_view(
     tile: Tile,
     from_drawn: bool,
     discard_seq: u64,
+    is_baoting: bool,
 ) {
     view.phase = PublicPhase::Playing;
     view.turn.active_seat = Some(discarder);
@@ -251,11 +267,16 @@ pub(crate) fn apply_discard_to_view(
 
     let seat_view = &mut view.seats[discarder.index()];
     seat_view.hand_count = seat_view.hand_count.saturating_sub(1);
+    if is_baoting {
+        seat_view.is_baoting = true;
+        seat_view.baoting_seq = Some(discard_seq);
+    }
     seat_view.river.push(DiscardEntry {
         tile,
         is_tsumogiri: from_drawn,
         claimed_by: None,
         seq: discard_seq,
+        is_baoting_declare: is_baoting,
     });
 
     if view.viewer == discarder {

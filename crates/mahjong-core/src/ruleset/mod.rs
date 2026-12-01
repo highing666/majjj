@@ -9,7 +9,7 @@ use crate::protocol::{
 use crate::seat::{Seat, Wind};
 use crate::tile::Tile;
 
-pub use tuidaohu::TuidaohuRuleset;
+pub use tuidaohu::{TuidaohuBaotingRuleset, TuidaohuRuleset};
 
 /// Arbitration tier for discard reactions (`Hu > Pon / ExposedKong > Chi > Pass`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -37,6 +37,8 @@ pub struct TurnContext<'a> {
     pub source: TurnSource,
     /// Remaining drawable tiles in the wall.
     pub wall_remaining: u8,
+    /// Whether the active seat has declared `报听` in this hand.
+    pub is_baoting: bool,
 }
 
 /// Inputs required to enumerate legal reactions to another seat's discard.
@@ -60,6 +62,8 @@ pub struct DiscardReactionContext<'a> {
     pub passed_pon_locked: bool,
     /// Whether `actor == discarder.next()` (for rulesets enabling `Chi`).
     pub is_next_seat: bool,
+    /// Whether the reacting seat has declared `报听` in this hand.
+    pub is_baoting: bool,
 }
 
 /// Inputs required to enumerate legal reactions to another seat's attempted `AddedKong`.
@@ -79,6 +83,8 @@ pub struct RobKongContext<'a> {
     pub wall_remaining: u8,
     /// Whether `过水胡` currently blocks `RobKongHu` for this seat.
     pub passed_hu_lock: bool,
+    /// Whether the reacting seat has declared `报听` in this hand.
+    pub is_baoting: bool,
 }
 
 /// Inputs required to evaluate a candidate winning hand.
@@ -220,8 +226,22 @@ pub trait Ruleset {
 /// Dynamic dispatch-free wrapper enabling runtime ruleset selection without `dyn Ruleset`.
 #[derive(Debug, Clone, Copy)]
 pub enum AnyRuleset {
-    /// Standard 4-player Tuidaohu ruleset.
+    /// Standard 4-player classic Tuidaohu ruleset (`require_baoting = false`).
     Tuidaohu(TuidaohuRuleset),
+    /// 4-player Tuidaohu ruleset with mandatory `报听` enabled (`require_baoting = true`).
+    TuidaohuBaoting(TuidaohuBaotingRuleset),
+}
+
+impl AnyRuleset {
+    /// Constructs a Tuidaohu ruleset with `报听` either enabled or disabled.
+    #[must_use]
+    pub const fn tuidaohu(require_baoting: bool) -> Self {
+        if require_baoting {
+            Self::TuidaohuBaoting(TuidaohuBaotingRuleset)
+        } else {
+            Self::Tuidaohu(TuidaohuRuleset)
+        }
+    }
 }
 
 impl Default for AnyRuleset {
@@ -234,60 +254,70 @@ impl Ruleset for AnyRuleset {
     fn profile(&self) -> RuleProfile {
         match self {
             Self::Tuidaohu(r) => r.profile(),
+            Self::TuidaohuBaoting(r) => r.profile(),
         }
     }
 
     fn deck(&self) -> Vec<Tile> {
         match self {
             Self::Tuidaohu(r) => r.deck(),
+            Self::TuidaohuBaoting(r) => r.deck(),
         }
     }
 
     fn legal_turn_actions(&self, ctx: &TurnContext<'_>) -> Vec<PlayerAction> {
         match self {
             Self::Tuidaohu(r) => r.legal_turn_actions(ctx),
+            Self::TuidaohuBaoting(r) => r.legal_turn_actions(ctx),
         }
     }
 
     fn legal_discard_reactions(&self, ctx: &DiscardReactionContext<'_>) -> Vec<PlayerAction> {
         match self {
             Self::Tuidaohu(r) => r.legal_discard_reactions(ctx),
+            Self::TuidaohuBaoting(r) => r.legal_discard_reactions(ctx),
         }
     }
 
     fn legal_rob_kong_reactions(&self, ctx: &RobKongContext<'_>) -> Vec<PlayerAction> {
         match self {
             Self::Tuidaohu(r) => r.legal_rob_kong_reactions(ctx),
+            Self::TuidaohuBaoting(r) => r.legal_rob_kong_reactions(ctx),
         }
     }
 
     fn reaction_priority(&self, action: &PlayerAction) -> ReactionPriority {
         match self {
             Self::Tuidaohu(r) => r.reaction_priority(action),
+            Self::TuidaohuBaoting(r) => r.reaction_priority(action),
         }
     }
 
     fn evaluate_win(&self, input: &WinEvalInput<'_>) -> Option<EvaluatedWin> {
         match self {
             Self::Tuidaohu(r) => r.evaluate_win(input),
+            Self::TuidaohuBaoting(r) => r.evaluate_win(input),
         }
     }
 
     fn kong_score_deltas(&self, kind: KongKind, actor: Seat, from_seat: Option<Seat>) -> [i32; 4] {
         match self {
             Self::Tuidaohu(r) => r.kong_score_deltas(kind, actor, from_seat),
+            Self::TuidaohuBaoting(r) => r.kong_score_deltas(kind, actor, from_seat),
         }
     }
 
     fn settle_hand(&self, input: SettleHandInput) -> HandSettlement {
         match self {
             Self::Tuidaohu(r) => r.settle_hand(input),
+            Self::TuidaohuBaoting(r) => r.settle_hand(input),
         }
     }
 
     fn advance_hand(&self, input: HandProgressionInput<'_>) -> HandProgression {
         match self {
             Self::Tuidaohu(r) => r.advance_hand(input),
+            Self::TuidaohuBaoting(r) => r.advance_hand(input),
         }
     }
 }

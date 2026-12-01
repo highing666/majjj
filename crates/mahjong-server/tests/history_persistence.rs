@@ -106,6 +106,7 @@ async fn between_hands_persists_hands_free_table_persists_matches_and_restart_re
         seating: SeatingRule::FixedAdjacent,
         ai_difficulty: AiDifficulty::Intermediate,
         pace: TablePace::Fast,
+        require_baoting: false,
     };
     send_msg(
         &mut ws,
@@ -114,6 +115,7 @@ async fn between_hands_persists_hands_free_table_persists_matches_and_restart_re
             seating: desired_config.seating,
             ai_difficulty: desired_config.ai_difficulty,
             pace: desired_config.pace,
+            require_baoting: false,
         },
     )
     .await;
@@ -344,6 +346,7 @@ async fn disbanded_east_only_marks_settled_hands_aborted_and_skips_matches_jsonl
             seating: SeatingRule::FixedAdjacent,
             ai_difficulty: AiDifficulty::Strong,
             pace: TablePace::Standard,
+            require_baoting: false,
         },
     )
     .await;
@@ -440,6 +443,7 @@ async fn completed_east_only_and_mid_hand_ai_takeover_attribute_from_takeover_ha
             seating: SeatingRule::FixedAdjacent,
             ai_difficulty: AiDifficulty::Strong,
             pace: TablePace::Standard,
+            require_baoting: false,
         },
     )
     .await;

@@ -22,6 +22,7 @@ function makeLobbyConfig(pace: TablePace = "Standard"): LobbyConfig {
     seating: "Random",
     ai_difficulty: "Strong",
     pace,
+    require_baoting: true,
   };
 }
 
@@ -49,6 +50,7 @@ function makePlayerView(overrides: Partial<PlayerView> = {}): PlayerView {
       allow_chi: false,
       allow_four_of_kind_seven_pairs: true,
       allow_multi_ron: true,
+      require_baoting: false,
       fan_cap: 4,
       wall_size: 136,
       dead_wall_size: 14,
@@ -67,6 +69,8 @@ function makePlayerView(overrides: Partial<PlayerView> = {}): PlayerView {
       river: [],
       melds: [],
       last_draw_or_meld_seq: 0,
+      is_baoting: false,
+      baoting_seq: null,
     })) as unknown as [
       PublicSeatView,
       PublicSeatView,
@@ -178,7 +182,7 @@ describe("PresentationQueue", () => {
           {
             seq: 3,
             kind: {
-              TileDiscarded: { seat: "South", tile: 5, is_tsumogiri: false },
+              TileDiscarded: { seat: "South", tile: 5, is_tsumogiri: false, is_baoting: false },
             },
           },
         ],
@@ -278,7 +282,7 @@ describe("PresentationQueue", () => {
           {
             seq: 3,
             kind: {
-              TileDiscarded: { seat: "South", tile: 1, is_tsumogiri: true },
+              TileDiscarded: { seat: "South", tile: 1, is_tsumogiri: true, is_baoting: false },
             },
           },
           {
@@ -295,7 +299,7 @@ describe("PresentationQueue", () => {
           {
             seq: 5,
             kind: {
-              TileDiscarded: { seat: "West", tile: 2, is_tsumogiri: false },
+              TileDiscarded: { seat: "West", tile: 2, is_tsumogiri: false, is_baoting: false },
             },
           },
         ],
@@ -742,7 +746,7 @@ describe("PresentationQueue", () => {
           {
             seq: 2,
             kind: {
-              TileDiscarded: { seat: "South", tile: 5, is_tsumogiri: false },
+              TileDiscarded: { seat: "South", tile: 5, is_tsumogiri: false, is_baoting: false },
             },
           },
         ],
@@ -1197,7 +1201,7 @@ describe("PresentationQueue", () => {
         events: [
           {
             seq: 4,
-            kind: { TileDiscarded: { seat: "East", tile: 0, is_tsumogiri: false } },
+            kind: { TileDiscarded: { seat: "East", tile: 0, is_tsumogiri: false, is_baoting: false } },
           },
         ],
         updated_legal_actions: [],

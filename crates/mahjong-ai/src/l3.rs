@@ -752,7 +752,7 @@ pub fn evaluate_l3_candidates(
     for cand in buf.as_mut_slice() {
         let off = style_adjusted_offense(cand, profile);
         match cand.action {
-            PlayerAction::Discard { tile, .. } => {
+            PlayerAction::Discard { tile, .. } | PlayerAction::DeclareBaoting { tile, .. } => {
                 let eff_w =
                     effective_risk_weight(cand, view, threat, effective_fold_threat, profile);
                 let risk = model.discard_risk(tile);

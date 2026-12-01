@@ -315,7 +315,9 @@ pub fn decide_with_l4<R: RngCore + ?Sized>(
                 let cand_stat = &pool_stats[cand_idx];
                 let action = cand_stat.cand.action;
                 let mut sim = base_states[offset];
-                if let PlayerAction::Discard { tile, .. } = action {
+                if let PlayerAction::Discard { tile, .. }
+                | PlayerAction::DeclareBaoting { tile, .. } = action
+                {
                     let eff_w = crate::l3::candidate_effective_risk_weight(
                         &cand_stat.cand,
                         view,
@@ -448,7 +450,7 @@ fn candidate_style_offset(
     let mut offset = 1.6 * profile.speed_bias * cand.p_win
         + 1.4 * profile.big_hand_bias * cand.p_win * (cand.expected_win_score - 2.0).max(0.0);
     match cand.action {
-        PlayerAction::Discard { tile, .. } => {
+        PlayerAction::Discard { tile, .. } | PlayerAction::DeclareBaoting { tile, .. } => {
             // Preserve L3's multi-turn Betaori / fold risk penalty when `eff_w > 1.0`,
             // since a greedy L1 rollout only observes single-turn deal-in loss at 1.0x.
             let eff_w = crate::l3::candidate_effective_risk_weight(cand, view, model, profile);
@@ -1200,7 +1202,7 @@ fn evaluate_rollout(
     let viewer = usize::from(sim.viewer);
 
     match root_action {
-        PlayerAction::Discard { tile, .. } => {
+        PlayerAction::Discard { tile, .. } | PlayerAction::DeclareBaoting { tile, .. } => {
             let t_idx = tile.index();
             debug_assert!(sim.hands[viewer][t_idx] > 0);
             sim.hands[viewer][t_idx] -= 1;

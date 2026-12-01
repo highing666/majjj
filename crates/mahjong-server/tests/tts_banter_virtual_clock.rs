@@ -325,6 +325,7 @@ async fn start_solo_match(
             seating: SeatingRule::KeepLobbySeats,
             ai_difficulty: AiDifficulty::Strong,
             pace: TablePace::Standard,
+            require_baoting: false,
         },
     )
     .await;

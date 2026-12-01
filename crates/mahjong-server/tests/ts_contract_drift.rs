@@ -223,6 +223,7 @@ fn frozen_server_protocol_types_roundtrip_serde_json_without_loss() {
         seating: SeatingRule::FixedOpposite,
         ai_difficulty: AiDifficulty::Intermediate,
         pace: TablePace::Fast,
+        require_baoting: false,
     };
     let seats = [
         SeatInfo {
@@ -307,6 +308,7 @@ fn frozen_server_protocol_types_roundtrip_serde_json_without_loss() {
             seating: SeatingRule::FixedAdjacent,
             ai_difficulty: AiDifficulty::Strong,
             pace: TablePace::Standard,
+            require_baoting: false,
         },
         ClientMessage::SetSeatPersona {
             seat: Seat::South,

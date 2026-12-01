@@ -1843,6 +1843,8 @@ mod tests {
                 river: Vec::new(),
                 melds: Vec::new(),
                 last_draw_or_meld_seq: 0,
+                is_baoting: false,
+                baoting_seq: None,
             }),
             wall_remaining: 60,
             turn: TurnView {

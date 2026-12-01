@@ -222,6 +222,14 @@ fn rich_contract_types_roundtrip_serde_json_without_loss() {
             tile: t(33),
             from_drawn: false,
         },
+        PlayerAction::DeclareBaoting {
+            tile: t(12),
+            from_drawn: false,
+        },
+        PlayerAction::DeclareBaoting {
+            tile: t(13),
+            from_drawn: true,
+        },
         PlayerAction::Tsumo,
         PlayerAction::Ron { tile: t(8) },
         PlayerAction::RobKongHu { tile: t(17) },
@@ -422,6 +430,7 @@ fn rich_contract_types_roundtrip_serde_json_without_loss() {
             allow_chi: false,
             allow_four_of_kind_seven_pairs: true,
             allow_multi_ron: true,
+            require_baoting: true,
             fan_cap: 4,
             wall_size: 136,
             dead_wall_size: 0,
@@ -443,6 +452,7 @@ fn rich_contract_types_roundtrip_serde_json_without_loss() {
                     is_tsumogiri: true,
                     claimed_by: Some(Seat::South),
                     seq: 17,
+                    is_baoting_declare: true,
                 }],
                 melds: vec![
                     MeldView::Pon {
@@ -466,6 +476,8 @@ fn rich_contract_types_roundtrip_serde_json_without_loss() {
                     },
                 ],
                 last_draw_or_meld_seq: 29,
+                is_baoting: true,
+                baoting_seq: Some(17),
             },
             PublicSeatView {
                 seat: Seat::South,
@@ -485,6 +497,8 @@ fn rich_contract_types_roundtrip_serde_json_without_loss() {
                     },
                 ],
                 last_draw_or_meld_seq: 34,
+                is_baoting: false,
+                baoting_seq: None,
             },
             PublicSeatView {
                 seat: Seat::West,
@@ -493,6 +507,8 @@ fn rich_contract_types_roundtrip_serde_json_without_loss() {
                 river: Vec::new(),
                 melds: Vec::new(),
                 last_draw_or_meld_seq: 10,
+                is_baoting: false,
+                baoting_seq: None,
             },
             PublicSeatView {
                 seat: Seat::North,
@@ -501,6 +517,8 @@ fn rich_contract_types_roundtrip_serde_json_without_loss() {
                 river: Vec::new(),
                 melds: Vec::new(),
                 last_draw_or_meld_seq: 11,
+                is_baoting: false,
+                baoting_seq: None,
             },
         ],
         wall_remaining: 42,
@@ -555,6 +573,7 @@ fn rich_contract_types_roundtrip_serde_json_without_loss() {
                 seat: Seat::South,
                 tile: t(15),
                 is_tsumogiri: true,
+                is_baoting: true,
             },
         },
         PlayerEvent {

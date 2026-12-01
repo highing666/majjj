@@ -72,6 +72,7 @@ async fn real_ws_quick_emotes_broadcast_trigger_ai_replies_and_nudge_persists_ac
             seating: SeatingRule::KeepLobbySeats,
             ai_difficulty: AiDifficulty::Strong,
             pace: TablePace::Standard,
+            require_baoting: false,
         },
     )
     .await;

@@ -50,6 +50,9 @@
     remoteToolbarLabel?: string;
     onOpenRemoteAccess?: () => void;
     onToggleAiAssist: (seat: Seat, enabled: boolean) => void;
+    baotingSelecting?: boolean;
+    onEnterBaotingSelect?: () => void;
+    onCancelBaotingSelect?: () => void;
     onAction: (action: PlayerAction) => void;
     onSendQuickEmote: (emote: QuickEmote) => boolean;
     floatingBanners?: Snippet;
@@ -83,6 +86,9 @@
     remoteToolbarLabel = "远程联机",
     onOpenRemoteAccess,
     onToggleAiAssist,
+    baotingSelecting = false,
+    onEnterBaotingSelect,
+    onCancelBaotingSelect,
     onAction,
     onSendQuickEmote,
     floatingBanners,
@@ -248,6 +254,9 @@
         disabled={inputLocked}
         {hasModalOpen}
         {shouldSuppressEscape}
+        {baotingSelecting}
+        {onEnterBaotingSelect}
+        {onCancelBaotingSelect}
         {onAction}
       />
     {:else if turnCue.turnPillText !== null}

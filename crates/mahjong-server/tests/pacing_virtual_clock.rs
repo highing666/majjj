@@ -356,6 +356,7 @@ async fn setup_four_human_match(
                 seating: SeatingRule::FixedAdjacent,
                 ai_difficulty: AiDifficulty::Strong,
                 pace,
+                require_baoting: false,
             },
         )
         .await;
@@ -411,6 +412,7 @@ async fn unclaimed_discard_splits_into_two_beats_and_switches_live_with_set_pace
                 seat: Seat::East,
                 tile: t,
                 is_tsumogiri: false,
+                ..
             } if t == tile("C")
         ));
         assert!(
@@ -923,6 +925,7 @@ async fn setup_seated_humans_match(
                 seating: SeatingRule::FixedAdjacent,
                 ai_difficulty: AiDifficulty::Strong,
                 pace,
+                require_baoting: false,
             },
         )
         .await;
@@ -1198,6 +1201,7 @@ async fn assert_ai_tsumogiri_and_tedashi_and_live_pace_switch() {
             seat: Seat::South,
             tile: t,
             is_tsumogiri: true,
+            ..
         } if t == tile("F")
     ));
     let south_elapsed = tokio::time::Instant::now()
@@ -1218,6 +1222,7 @@ async fn assert_ai_tsumogiri_and_tedashi_and_live_pace_switch() {
             seat: Seat::West,
             tile: t,
             is_tsumogiri: false,
+            ..
         } if t == tile("B")
     ));
     let west_elapsed = tokio::time::Instant::now()
@@ -1592,6 +1597,7 @@ async fn ai_rob_kong_hu_matches_win_window_standard() {
             seating: SeatingRule::FixedOpposite,
             ai_difficulty: AiDifficulty::Strong,
             pace: TablePace::Standard,
+            require_baoting: false,
         },
     )
     .await;
@@ -1996,6 +2002,7 @@ async fn async_banter_never_blocks_post_pon_ai_turn_pacing() {
             seating: SeatingRule::KeepLobbySeats,
             ai_difficulty: AiDifficulty::Intermediate,
             pace: TablePace::Fast,
+            require_baoting: false,
         },
     )
     .await;
@@ -2079,4 +2086,122 @@ async fn async_banter_never_blocks_post_pon_ai_turn_pacing() {
         "post-Pon AI follow-up must wait only its Fast [900..1800]ms without blocking on in-flight LLM, got {elapsed_after_pon_ms}ms"
     );
     llm_gate.notify_waiters();
+}
+
+#[tokio::test(start_paused = true)]
+async fn declare_baoting_uses_two_beat_release_and_projects_baoting_state() {
+    // East holds a 14-tile hand tenpai after discarding C (31): 123m 456m 789s 234p 5p C.
+    let east = [0, 1, 2, 3, 4, 5, 15, 16, 17, 19, 20, 21, 22, 31].map(|i| Tile::new(i).unwrap());
+    let south = [9, 9, 9, 10, 10, 10, 18, 18, 18, 25, 25, 25, 27].map(|i| Tile::new(i).unwrap());
+    let west = [6, 6, 6, 7, 7, 7, 23, 23, 23, 24, 24, 24, 28].map(|i| Tile::new(i).unwrap());
+    let north = [27, 27, 27, 28, 28, 28, 29, 29, 29, 30, 30, 30, 32].map(|i| Tile::new(i).unwrap());
+    let wall = build_preset_wall(&east, &south, &west, &north, &[Tile::new(33).unwrap()], &[])
+        .expect("valid baoting preset wall");
+
+    let factory: WallProviderFactory = Arc::new(move || {
+        BoxedWallProvider(Box::new(PresetWallProvider::single(
+            Seat::East,
+            wall.clone(),
+        )))
+    });
+    let runtime = TableRuntime::try_with_options_and_threads(
+        0,
+        None,
+        TableOptions::with_wall_factory(148, factory),
+        1,
+    )
+    .expect("create runtime");
+    let mut clients = [
+        TestClient::connect(&runtime, "bt-e", "东家").await,
+        TestClient::connect(&runtime, "bt-s", "南家").await,
+        TestClient::connect(&runtime, "bt-w", "西家").await,
+        TestClient::connect(&runtime, "bt-n", "北家").await,
+    ];
+    for (idx, seat) in Seat::ALL.into_iter().enumerate() {
+        clients[idx]
+            .send(&runtime, &ClientMessage::JoinSeat { seat: Some(seat) })
+            .await;
+        let _ = clients[idx].recv_snapshot().await;
+    }
+    for c in &mut clients {
+        c.drain_pending();
+    }
+    clients[0]
+        .send(
+            &runtime,
+            &ClientMessage::UpdateLobbyConfig {
+                mode: MatchMode::FreeTable,
+                seating: SeatingRule::KeepLobbySeats,
+                ai_difficulty: AiDifficulty::Strong,
+                pace: TablePace::Standard,
+                require_baoting: true,
+            },
+        )
+        .await;
+    for c in &mut clients {
+        c.drain_pending();
+    }
+
+    clients[0].send(&runtime, &ClientMessage::StartMatch).await;
+    let snap_e = clients[0].recv_snapshot().await;
+    let _ = clients[1].recv_snapshot().await;
+    let _ = clients[2].recv_snapshot().await;
+    let _ = clients[3].recv_snapshot().await;
+
+    let pv_e = snap_e.player_view.expect("East player_view");
+    assert!(pv_e.rule_profile.require_baoting);
+    let bt_action = PlayerAction::DeclareBaoting {
+        tile: Tile::new(31).unwrap(),
+        from_drawn: false,
+    };
+    assert!(pv_e.legal_actions.contains(&bt_action));
+
+    // Submit DeclareBaoting -> Beat 1 emits TileDiscarded { is_baoting: true } immediately.
+    clients[0]
+        .send(
+            &runtime,
+            &ClientMessage::SubmitAction {
+                expected_seq: pv_e.seq,
+                client_action_id: "bt-1".to_string(),
+                action: bt_action,
+            },
+        )
+        .await;
+    let (_, beat1_to_seq, beat1_events, beat1_legal) = clients[0].recv_event_batch().await;
+    let _ = clients[1].recv_event_batch().await;
+    let _ = clients[2].recv_event_batch().await;
+    let _ = clients[3].recv_event_batch().await;
+
+    assert_eq!(beat1_events.len(), 1);
+    assert!(beat1_legal.is_empty());
+    assert!(matches!(
+        beat1_events[0].kind,
+        PlayerEventKind::TileDiscarded {
+            seat: Seat::East,
+            tile,
+            is_tsumogiri: false,
+            is_baoting: true,
+        } if tile == Tile::new(31).unwrap()
+    ));
+
+    // RequestSnapshot during two-beat window reflects baoting state accurately!
+    clients[1]
+        .send(&runtime, &ClientMessage::RequestSnapshot)
+        .await;
+    let mid_snap = clients[1].recv_snapshot().await;
+    let mid_east = &mid_snap.player_view.unwrap().seats[Seat::East.index()];
+    assert!(mid_east.is_baoting);
+    assert_eq!(mid_east.baoting_seq, Some(beat1_to_seq));
+    assert!(mid_east.river.last().unwrap().is_baoting_declare);
+
+    // Beat 2 releases South's draw after Standard discard_release_delay.
+    let (_, _, beat2_events, beat2_legal_s) = clients[1].recv_event_batch().await;
+    assert!(matches!(
+        beat2_events[0].kind,
+        PlayerEventKind::TileDrawn {
+            seat: Seat::South,
+            ..
+        }
+    ));
+    assert!(!beat2_legal_s.is_empty());
 }

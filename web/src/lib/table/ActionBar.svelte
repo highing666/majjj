@@ -2,13 +2,20 @@
   import type { PlayerAction } from "../protocol/generated/PlayerAction";
   import type { PlayerView } from "../protocol/generated/PlayerView";
   import TileBadge from "./TileBadge.svelte";
-  import { buildActionBarItems, resolveActionBarShortcut } from "./viewModel";
+  import {
+    buildActionBarItems,
+    hasLegalBaotingAction,
+    resolveActionBarShortcut,
+  } from "./viewModel";
 
   interface Props {
     playerView: PlayerView;
     disabled?: boolean;
     hasModalOpen?: boolean;
     shouldSuppressEscape?: () => boolean;
+    baotingSelecting?: boolean;
+    onEnterBaotingSelect?: () => void;
+    onCancelBaotingSelect?: () => void;
     onAction: (action: PlayerAction) => void;
   }
 
@@ -17,10 +24,17 @@
     disabled = false,
     hasModalOpen = false,
     shouldSuppressEscape,
+    baotingSelecting = false,
+    onEnterBaotingSelect,
+    onCancelBaotingSelect,
     onAction,
   }: Props = $props();
 
   const items = $derived(buildActionBarItems(playerView));
+  const canBaoting = $derived(
+    playerView.phase === "Playing" &&
+      hasLegalBaotingAction(playerView.legal_actions),
+  );
 
   function handleKeyDown(event: KeyboardEvent): void {
     const target = event.target as HTMLElement | null;
@@ -31,6 +45,22 @@
           target.tagName === "TEXTAREA" ||
           target.isContentEditable),
     );
+    if (disabled || hasModalOpen || isInputFocused) {
+      return;
+    }
+    const lowerKey = event.key.toLowerCase();
+    if (baotingSelecting && canBaoting) {
+      if (lowerKey === "escape" && !(shouldSuppressEscape?.() ?? false)) {
+        event.preventDefault();
+        onCancelBaotingSelect?.();
+      }
+      return;
+    }
+    if (canBaoting && lowerKey === "t" && onEnterBaotingSelect) {
+      event.preventDefault();
+      onEnterBaotingSelect();
+      return;
+    }
     const matched = resolveActionBarShortcut(items, event.key, {
       disabled,
       hasModalOpen,
@@ -46,8 +76,32 @@
 
 <svelte:window onkeydown={handleKeyDown} />
 
-{#if items.length > 0}
+{#if baotingSelecting && canBaoting}
+  <div class="action-bar" role="toolbar" aria-label="报听选牌操作">
+    <span class="baoting-select-hint">请选择报听弃牌</span>
+    <button
+      class="action-btn tone-pass"
+      type="button"
+      {disabled}
+      onclick={() => onCancelBaotingSelect?.()}
+    >
+      <span class="action-label">取消</span>
+      <kbd class="action-kbd">Esc</kbd>
+    </button>
+  </div>
+{:else if items.length > 0 || canBaoting}
   <div class="action-bar" role="toolbar" aria-label="可执行操作">
+    {#if canBaoting && onEnterBaotingSelect}
+      <button
+        class="action-btn tone-baoting"
+        type="button"
+        {disabled}
+        onclick={() => onEnterBaotingSelect()}
+      >
+        <span class="action-label">报听</span>
+        <kbd class="action-kbd">T</kbd>
+      </button>
+    {/if}
     {#each items as item (item.key)}
       <button
         class="action-btn tone-{item.tone}"
@@ -112,6 +166,20 @@
   .tone-hu {
     background: linear-gradient(180deg, #d83d2e 0%, #9f2518 100%);
     border-color: #f5be58;
+  }
+
+  .tone-baoting {
+    background: linear-gradient(180deg, #e7a936 0%, #b46c13 100%);
+    border-color: #ffe39b;
+    color: #181a20;
+  }
+
+  .baoting-select-hint {
+    font-size: 13px;
+    font-weight: 700;
+    color: #ffe39b;
+    padding: 0 4px;
+    white-space: nowrap;
   }
 
   .tone-kong {

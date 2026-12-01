@@ -178,7 +178,9 @@ fn evaluate_best_discard<R: RngCore + ?Sized>(
     let mut discardable = [false; Tile::COUNT];
     let mut any_discard = false;
     for action in &view.legal_actions {
-        if let PlayerAction::Discard { tile, .. } = *action {
+        if let PlayerAction::Discard { tile, .. } | PlayerAction::DeclareBaoting { tile, .. } =
+            *action
+        {
             discardable[tile.index()] = true;
             any_discard = true;
         }
@@ -230,11 +232,12 @@ fn evaluate_best_discard<R: RngCore + ?Sized>(
     }
 
     let best_tile = if tied_tiles.is_empty() {
-        let fallback = view
-            .legal_actions
-            .iter()
-            .copied()
-            .find(|a| matches!(a, PlayerAction::Discard { .. }))?;
+        let fallback = view.legal_actions.iter().copied().find(|a| {
+            matches!(
+                a,
+                PlayerAction::Discard { .. } | PlayerAction::DeclareBaoting { .. }
+            )
+        })?;
         return Some(DiscardChoice {
             shanten: i8::MAX,
             action: fallback,
@@ -245,7 +248,13 @@ fn evaluate_best_discard<R: RngCore + ?Sized>(
         tied_tiles[shared::gen_range_usize(rng, tied_tiles.len())]
     };
 
-    let action = l2::resolve_discard_action(view, best_tile)?;
+    let action = if view.rule_profile.require_baoting && best_shanten == 0 {
+        l2::resolve_baoting_action(view, best_tile)
+            .or_else(|| l2::resolve_discard_action(view, best_tile))?
+    } else {
+        l2::resolve_discard_action(view, best_tile)
+            .or_else(|| l2::resolve_baoting_action(view, best_tile))?
+    };
     Some(DiscardChoice {
         shanten: best_shanten,
         action,

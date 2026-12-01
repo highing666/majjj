@@ -1234,6 +1234,8 @@ mod tests {
                 river: Vec::new(),
                 melds: Vec::new(),
                 last_draw_or_meld_seq: 0,
+                is_baoting: false,
+                baoting_seq: None,
             }),
             wall_remaining: 42,
             turn: TurnView {
@@ -1340,24 +1342,28 @@ mod tests {
                 is_tsumogiri: false,
                 claimed_by: None,
                 seq: 1,
+                is_baoting_declare: false,
             },
             DiscardEntry {
                 tile: Tile::new(1).unwrap(),
                 is_tsumogiri: true,
                 claimed_by: None,
                 seq: 2,
+                is_baoting_declare: false,
             },
             DiscardEntry {
                 tile: Tile::new(2).unwrap(),
                 is_tsumogiri: true,
                 claimed_by: None,
                 seq: 3,
+                is_baoting_declare: false,
             },
             DiscardEntry {
                 tile: Tile::new(3).unwrap(),
                 is_tsumogiri: true,
                 claimed_by: None,
                 seq: 4,
+                is_baoting_declare: false,
             },
         ];
         // South (speaker) has own ConcealedKong of 红中 — own concealed kong MAY be shown!

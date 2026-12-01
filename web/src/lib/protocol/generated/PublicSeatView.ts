@@ -30,4 +30,12 @@ melds: Array<MeldView>,
 /**
  * Sequence number of this seat's most recent draw or confirmed meld (`0` at hand start).
  */
-last_draw_or_meld_seq: number, };
+last_draw_or_meld_seq: number, 
+/**
+ * Whether this seat has declared `报听` in the current hand.
+ */
+is_baoting: boolean, 
+/**
+ * Table event sequence number of this seat's `报听` declaration discard, if any.
+ */
+baoting_seq: number | null, };

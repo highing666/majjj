@@ -41,6 +41,7 @@ function makeSnapshot(overrides: Partial<TableSnapshot> = {}): TableSnapshot {
             is_tsumogiri: idx % 3 === 0,
             claimed_by: null,
             seq: idx + 1,
+            is_baoting_declare: false,
           })),
           melds: [
             { Pon: { tile: 27, from_seat: "South", seq: 20 } },
@@ -55,6 +56,7 @@ function makeSnapshot(overrides: Partial<TableSnapshot> = {}): TableSnapshot {
             is_tsumogiri: false,
             claimed_by: null,
             seq: 30 + idx,
+            is_baoting_declare: false,
           })),
           last_draw_or_meld_seq: 30,
         }),
@@ -65,6 +67,7 @@ function makeSnapshot(overrides: Partial<TableSnapshot> = {}): TableSnapshot {
             is_tsumogiri: false,
             claimed_by: null,
             seq: 40 + idx,
+            is_baoting_declare: false,
           })),
           melds: [{ ConcealedKong: { tile: null, seq: 55 } }],
           last_draw_or_meld_seq: 40,
@@ -76,6 +79,7 @@ function makeSnapshot(overrides: Partial<TableSnapshot> = {}): TableSnapshot {
             is_tsumogiri: true,
             claimed_by: null,
             seq: 60 + idx,
+            is_baoting_declare: false,
           })),
           last_draw_or_meld_seq: 60,
         }),
@@ -824,6 +828,78 @@ describe("TableSceneRenderer standing vs laid bodies & Scheme B integration", ()
           child instanceof Graphics && child.label === "table-felt-fallback",
       ),
     ).toBeDefined();
+
+    renderer.destroy();
+    spy.atlas.destroy();
+  });
+
+  it("highlights only legal baoting candidate tiles in baotingSelecting mode and locks closed tiles after baoting", () => {
+    const spy = createSpyTileAtlas();
+    const stage = new Container();
+    const renderer = new TableSceneRenderer(stage, spy.atlas, {
+      onDiscard: vi.fn(),
+    });
+    renderer.resize(1280, 720);
+
+    // 1. Baoting selection mode: closed_tiles=[0, 1, 31], drawn=5; only tile 31 (from_drawn=false) is a legal baoting candidate.
+    const selectingSnap = makeSnapshot();
+    selectingSnap.player_view!.hand.closed_tiles = [0, 1, 31];
+    selectingSnap.player_view!.hand.drawn_tile = 5;
+    selectingSnap.player_view!.legal_actions = [
+      { Discard: { tile: 0, from_drawn: false } },
+      { Discard: { tile: 1, from_drawn: false } },
+      { Discard: { tile: 31, from_drawn: false } },
+      { Discard: { tile: 5, from_drawn: true } },
+      { DeclareBaoting: { tile: 31, from_drawn: false } },
+    ];
+    renderer.render({
+      snapshot: selectingSnap,
+      pendingAddedKong: null,
+      inputLocked: false,
+      baotingSelecting: true,
+    });
+
+    const viewerHandLayer = stage.children[7] as Container;
+    const faceSprites = viewerHandLayer.children.filter(
+      (c): c is Sprite => c instanceof Sprite && c.texture !== spy.atlas.shadowTexture,
+    );
+    expect(faceSprites).toHaveLength(4);
+    // Index 0 (tile 0), index 1 (tile 1), index 3 (drawn tile 5) are dimmed and disabled; index 2 (tile 31) is active & bright.
+    expect(faceSprites[0].eventMode).toBe("none");
+    expect(faceSprites[0].alpha).toBeLessThan(0.5);
+    expect(faceSprites[1].eventMode).toBe("none");
+    expect(faceSprites[1].alpha).toBeLessThan(0.5);
+    expect(faceSprites[2].eventMode).toBe("static");
+    expect(faceSprites[2].alpha).toBe(1);
+    expect(faceSprites[3].eventMode).toBe("none");
+    expect(faceSprites[3].alpha).toBeLessThan(0.5);
+
+    // 2. After baoting lock: viewer seat has is_baoting=true, only drawn tile 5 is legal; closed tiles are locked & dimmed.
+    const lockedSnap = makeSnapshot();
+    lockedSnap.player_view!.seats[0].is_baoting = true;
+    lockedSnap.player_view!.seats[0].baoting_seq = 12;
+    lockedSnap.player_view!.hand.closed_tiles = [0, 1, 2];
+    lockedSnap.player_view!.hand.drawn_tile = 5;
+    lockedSnap.player_view!.legal_actions = [
+      { Discard: { tile: 5, from_drawn: true } },
+    ];
+    renderer.render({
+      snapshot: lockedSnap,
+      pendingAddedKong: null,
+      inputLocked: false,
+      baotingSelecting: false,
+    });
+
+    const lockedSprites = viewerHandLayer.children.filter(
+      (c): c is Sprite => c instanceof Sprite && c.texture !== spy.atlas.shadowTexture,
+    );
+    expect(lockedSprites).toHaveLength(4);
+    for (let i = 0; i < 3; i += 1) {
+      expect(lockedSprites[i].eventMode).toBe("none");
+      expect(lockedSprites[i].alpha).toBeLessThan(0.8);
+    }
+    expect(lockedSprites[3].eventMode).toBe("static");
+    expect(lockedSprites[3].alpha).toBe(1);
 
     renderer.destroy();
     spy.atlas.destroy();

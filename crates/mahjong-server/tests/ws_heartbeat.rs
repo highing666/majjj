@@ -68,6 +68,7 @@ async fn heartbeat_timeout_disconnects_silent_client_and_reconciles_pending_dest
             seating: SeatingRule::FixedAdjacent,
             ai_difficulty: AiDifficulty::Strong,
             pace: TablePace::Standard,
+            require_baoting: false,
         },
     )
     .await;
@@ -200,6 +201,7 @@ async fn valid_inbound_frames_refresh_liveness_while_invalid_frames_do_not() {
             seating: SeatingRule::FixedAdjacent,
             ai_difficulty: AiDifficulty::Strong,
             pace: TablePace::Standard,
+            require_baoting: false,
         },
     )
     .await;

@@ -735,6 +735,7 @@ async fn remote_session_sanitizes_snapshot_blocks_offline_human_takeover_allows_
             seating: SeatingRule::KeepLobbySeats,
             ai_difficulty: AiDifficulty::Strong,
             pace: TablePace::Standard,
+            require_baoting: false,
         },
     )
     .await;
@@ -960,6 +961,7 @@ async fn remote_human_match_records_into_history_and_persona_memory() {
                 seating: SeatingRule::KeepLobbySeats,
                 ai_difficulty: AiDifficulty::Strong,
                 pace: TablePace::Standard,
+                require_baoting: false,
             },
         )
         .await;

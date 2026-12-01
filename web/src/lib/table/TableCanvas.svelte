@@ -24,6 +24,7 @@
     snapshot: TableSnapshot;
     pendingAddedKong: PendingAddedKong | null;
     inputLocked: boolean;
+    baotingSelecting?: boolean;
     safeArea?: SafeAreaInsets;
     confirmDiscard?: boolean;
     paperGrainEnabled?: boolean;
@@ -42,6 +43,7 @@
     snapshot,
     pendingAddedKong,
     inputLocked,
+    baotingSelecting = false,
     safeArea = ZERO_SAFE_AREA_INSETS,
     confirmDiscard = false,
     paperGrainEnabled = true,
@@ -69,6 +71,7 @@
     snapshot,
     pendingAddedKong,
     inputLocked,
+    baotingSelecting,
     confirmDiscard,
     paperGrainEnabled,
     reducedEffects,

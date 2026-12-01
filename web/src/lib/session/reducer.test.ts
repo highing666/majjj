@@ -18,6 +18,7 @@ function makeLobbyConfig(overrides: Partial<LobbyConfig> = {}): LobbyConfig {
     seating: "Random",
     ai_difficulty: "Strong",
     pace: "Standard",
+      require_baoting: true,
     ...overrides,
   };
 }
@@ -46,6 +47,7 @@ function makePlayerView(overrides: Partial<PlayerView> = {}): PlayerView {
       allow_chi: false,
       allow_four_of_kind_seven_pairs: true,
       allow_multi_ron: true,
+      require_baoting: false,
       fan_cap: 8,
       wall_size: 136,
       dead_wall_size: 14,
@@ -65,6 +67,8 @@ function makePlayerView(overrides: Partial<PlayerView> = {}): PlayerView {
         river: [],
         melds: [],
         last_draw_or_meld_seq: 0,
+      is_baoting: false,
+      baoting_seq: null,
       },
       {
         seat: "South",
@@ -73,6 +77,8 @@ function makePlayerView(overrides: Partial<PlayerView> = {}): PlayerView {
         river: [],
         melds: [],
         last_draw_or_meld_seq: 0,
+      is_baoting: false,
+      baoting_seq: null,
       },
       {
         seat: "West",
@@ -81,6 +87,8 @@ function makePlayerView(overrides: Partial<PlayerView> = {}): PlayerView {
         river: [],
         melds: [],
         last_draw_or_meld_seq: 0,
+      is_baoting: false,
+      baoting_seq: null,
       },
       {
         seat: "North",
@@ -89,6 +97,8 @@ function makePlayerView(overrides: Partial<PlayerView> = {}): PlayerView {
         river: [],
         melds: [],
         last_draw_or_meld_seq: 0,
+      is_baoting: false,
+      baoting_seq: null,
       },
     ] satisfies [PublicSeatView, PublicSeatView, PublicSeatView, PublicSeatView],
     wall_remaining: 69,
@@ -194,6 +204,7 @@ describe("session reducer — snapshot, lobby sync, and session lifecycle", () =
       seating: "FixedOpposite",
       ai_difficulty: "Intermediate",
       pace: "Fast",
+      require_baoting: true,
     });
 
     const result = reduceServerMessage(start, {
@@ -257,7 +268,7 @@ describe("session reducer — EventBatch folding, gap recovery, and ActionReject
           {
             seq: 3,
             kind: {
-              TileDiscarded: { seat: "East", tile: 1, is_tsumogiri: false },
+              TileDiscarded: { seat: "East", tile: 1, is_tsumogiri: false, is_baoting: false },
             },
           },
           {
@@ -284,7 +295,7 @@ describe("session reducer — EventBatch folding, gap recovery, and ActionReject
     });
     expect(state.snapshot?.player_view?.seats[0].hand_count).toBe(13);
     expect(state.snapshot?.player_view?.seats[0].river).toEqual([
-      { tile: 1, is_tsumogiri: false, claimed_by: null, seq: 3 },
+      { tile: 1, is_tsumogiri: false, claimed_by: null, seq: 3, is_baoting_declare: false },
     ]);
     expect(state.snapshot?.player_view?.seats[1].hand_count).toBe(14);
     expect(state.snapshot?.player_view?.seats[1].last_draw_or_meld_seq).toBe(4);
@@ -300,7 +311,7 @@ describe("session reducer — EventBatch folding, gap recovery, and ActionReject
           {
             seq: 5,
             kind: {
-              TileDiscarded: { seat: "South", tile: 27, is_tsumogiri: true },
+              TileDiscarded: { seat: "South", tile: 27, is_tsumogiri: true, is_baoting: false },
             },
           },
           {
@@ -400,6 +411,8 @@ describe("session reducer — EventBatch folding, gap recovery, and ActionReject
               river: [],
               melds: [{ Pon: { tile: 27, from_seat: "South", seq: 6 } }],
               last_draw_or_meld_seq: 10,
+              is_baoting: false,
+              baoting_seq: null,
             },
             {
               seat: "South",
@@ -408,6 +421,8 @@ describe("session reducer — EventBatch folding, gap recovery, and ActionReject
               river: [],
               melds: [],
               last_draw_or_meld_seq: 10,
+      is_baoting: false,
+      baoting_seq: null,
             },
             {
               seat: "West",
@@ -416,6 +431,8 @@ describe("session reducer — EventBatch folding, gap recovery, and ActionReject
               river: [],
               melds: [],
               last_draw_or_meld_seq: 10,
+      is_baoting: false,
+      baoting_seq: null,
             },
             {
               seat: "North",
@@ -424,6 +441,8 @@ describe("session reducer — EventBatch folding, gap recovery, and ActionReject
               river: [],
               melds: [],
               last_draw_or_meld_seq: 10,
+      is_baoting: false,
+      baoting_seq: null,
             },
           ] satisfies [
             PublicSeatView,
@@ -591,7 +610,7 @@ describe("session reducer — EventBatch folding, gap recovery, and ActionReject
           {
             seq: 8,
             kind: {
-              TileDiscarded: { seat: "West", tile: 12, is_tsumogiri: true },
+              TileDiscarded: { seat: "West", tile: 12, is_tsumogiri: true, is_baoting: false },
             },
           },
           {
@@ -890,6 +909,8 @@ describe("session reducer — EventBatch folding, gap recovery, and ActionReject
               river: [],
               melds: [{ Pon: { tile: 27, from_seat: "West", seq: 6 } }],
               last_draw_or_meld_seq: 10,
+              is_baoting: false,
+              baoting_seq: null,
             },
             {
               seat: "South",
@@ -898,6 +919,8 @@ describe("session reducer — EventBatch folding, gap recovery, and ActionReject
               river: [],
               melds: [],
               last_draw_or_meld_seq: 9,
+      is_baoting: false,
+      baoting_seq: null,
             },
             {
               seat: "West",
@@ -906,6 +929,8 @@ describe("session reducer — EventBatch folding, gap recovery, and ActionReject
               river: [],
               melds: [],
               last_draw_or_meld_seq: 7,
+      is_baoting: false,
+      baoting_seq: null,
             },
             {
               seat: "North",
@@ -914,6 +939,8 @@ describe("session reducer — EventBatch folding, gap recovery, and ActionReject
               river: [],
               melds: [],
               last_draw_or_meld_seq: 8,
+      is_baoting: false,
+      baoting_seq: null,
             },
           ],
         }),
@@ -1107,6 +1134,7 @@ describe("session reducer — EventBatch folding, gap recovery, and ActionReject
           seating: "FixedOpposite",
           ai_difficulty: "Intermediate",
           pace: "Fast",
+      require_baoting: true,
         }),
         seats: makeLobbySeats(),
         slow_think_nudge_enabled: true,
@@ -1118,6 +1146,7 @@ describe("session reducer — EventBatch folding, gap recovery, and ActionReject
       seating: "FixedOpposite",
       ai_difficulty: "Intermediate",
       pace: "Fast",
+      require_baoting: true,
     });
     expect(updatedConfigInFinished.snapshot?.pace).toBe("Fast");
     expect(
@@ -1455,6 +1484,83 @@ describe("session reducer — TableBanter and LlmStatusNotice", () => {
     );
     expect(res.state.pendingActionId).toBeNull();
     expect(res.effects).toEqual([{ type: "stop_reconnect" }]);
+  });
+
+  it("tracks baoting state on TileDiscarded and resets it on HandStarted", () => {
+    const start = reduceServerMessage(createInitialSessionState(), {
+      TableSnapshot: makeSnapshot({
+        phase: "InMatch",
+        seq: 10,
+        player_view: makePlayerView({
+          viewer: "East",
+          seq: 10,
+          hand: {
+            closed_tiles: [0, 1, 2, 3, 4, 5, 15, 16, 17, 19, 20, 21, 22, 31],
+            drawn_tile: null,
+          },
+        }),
+      }),
+    }).state;
+
+    const afterBaoting = reduceServerMessage(start, {
+      EventBatch: {
+        from_seq: 11,
+        to_seq: 11,
+        events: [
+          {
+            seq: 11,
+            kind: {
+              TileDiscarded: {
+                seat: "East",
+                tile: 31,
+                is_tsumogiri: false,
+                is_baoting: true,
+              },
+            },
+          },
+        ],
+        updated_legal_actions: [],
+      },
+    }).state;
+
+    const eastSeat = afterBaoting.snapshot?.player_view?.seats[0];
+    expect(eastSeat?.is_baoting).toBe(true);
+    expect(eastSeat?.baoting_seq).toBe(11);
+    expect(eastSeat?.river.at(-1)).toMatchObject({
+      tile: 31,
+      is_tsumogiri: false,
+      claimed_by: null,
+      seq: 11,
+      is_baoting_declare: true,
+    });
+
+    const nextHand = reduceServerMessage(afterBaoting, {
+      EventBatch: {
+        from_seq: 12,
+        to_seq: 12,
+        events: [
+          {
+            seq: 12,
+            kind: {
+              HandStarted: {
+                wind_round: "East",
+                hand_number: 2,
+                dealer_streak: 0,
+                dealer: "South",
+                hand: { closed_tiles: [0, 1, 2], drawn_tile: null },
+                wall_remaining: 83,
+                scores: [100, 100, 100, 100],
+              },
+            },
+          },
+        ],
+        updated_legal_actions: [],
+      },
+    }).state;
+
+    const resetEast = nextHand.snapshot?.player_view?.seats[0];
+    expect(resetEast?.is_baoting).toBe(false);
+    expect(resetEast?.baoting_seq).toBeNull();
   });
 });
 

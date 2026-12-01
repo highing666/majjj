@@ -37,6 +37,7 @@ export function makeLobbyConfig(
     seating: "KeepLobbySeats",
     ai_difficulty: "Intermediate",
     pace: "Standard",
+      require_baoting: true,
     ...overrides,
   };
 }
@@ -72,6 +73,8 @@ export function makePublicSeatView(
     river: [],
     melds: [],
     last_draw_or_meld_seq: 0,
+      is_baoting: false,
+      baoting_seq: null,
     ...overrides,
   };
 }
@@ -87,6 +90,7 @@ export function makePlayerView(
       allow_chi: false,
       allow_four_of_kind_seven_pairs: true,
       allow_multi_ron: true,
+      require_baoting: false,
       fan_cap: 8,
       wall_size: 136,
       dead_wall_size: 14,
