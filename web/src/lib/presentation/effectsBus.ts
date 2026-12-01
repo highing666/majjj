@@ -16,6 +16,7 @@ import type {
 import { resolveWinTier, type WinTier } from "./winTier";
 
 export type PiltoverImpactKind =
+  | "baoting"
   | "pon"
   | "kong"
   | "hu"
@@ -63,7 +64,7 @@ export interface PiltoverImpactFrame {
   id: number;
   kind: PiltoverImpactKind;
   tier: ImpactTier;
-  emblemKey: CalligraphyEmblemKey;
+  emblemKey: CalligraphyEmblemKey | null;
   actorCutIn: ImpactActorCutIn;
   label: string;
   sublabel: string;
@@ -116,6 +117,7 @@ export interface PiltoverImpactCallbacks {
 }
 
 export const IMPACT_DURATION_MS = {
+  BaotingDeclared: 650,
   MeldDeclared: 700,
   HandSettledWin: 1100,
   HandSettledDraw: 600,
@@ -286,6 +288,38 @@ export function buildPiltoverImpactFrame(
   },
 ): PiltoverImpactFrame | null {
   const { id, reducedEffects } = options;
+
+  if (event.type === "BaotingDeclared") {
+    const actorSeats = event.seat !== null ? [event.seat] : [];
+    const actorCutIn = resolveSingleActorCutIn(
+      event.seat,
+      event.relativeRole,
+      event.actor,
+    );
+    return {
+      id,
+      kind: "baoting",
+      tier: 1,
+      emblemKey: null,
+      actorCutIn,
+      label: "报听！",
+      sublabel: joinSublabel([
+        resolveActorText(event.actor, event.relativeRole, event.seat),
+        event.tile !== null && getTileLabel(event.tile),
+      ]),
+      accentColor: "#F5BE58",
+      speedlines: !reducedEffects,
+      particles: !reducedEffects,
+      darkBackdrop: false,
+      skewDeg: PILTOVER_SKEW_DEG,
+      dampedShake: !reducedEffects,
+      warmFlash: !reducedEffects,
+      reducedEffects,
+      seats: actorSeats,
+      durationMs: options.durationMs ?? IMPACT_DURATION_MS.BaotingDeclared,
+      skippable: options.skippable ?? false,
+    };
+  }
 
   if (event.type === "MeldDeclared" && event.meldKind !== null) {
     const spec = MELD_IMPACT_SPEC[event.meldKind];
@@ -511,7 +545,9 @@ export function createPresentationEffectsBus(
           ? event.isDrawGame
             ? IMPACT_DURATION_MS.HandSettledDraw
             : IMPACT_DURATION_MS.HandSettledWin
-          : IMPACT_DURATION_MS.MeldDeclared;
+          : event.type === "BaotingDeclared"
+            ? IMPACT_DURATION_MS.BaotingDeclared
+            : IMPACT_DURATION_MS.MeldDeclared;
       publish({
         type: "semantic_event",
         event,

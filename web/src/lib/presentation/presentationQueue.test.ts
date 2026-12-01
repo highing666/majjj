@@ -2391,4 +2391,94 @@ describe("PresentationQueue", () => {
 
     queue.dispose();
   });
+
+  it("serializes baoting declaration with lightweight impact cut-in, highlight banter priority, and reduced-effects downgrade", () => {
+    const effectsBus = createPresentationEffectsBus(false);
+    const queue = createPresentationQueue({ effectsBus });
+    const semantics: SemanticGameEvent[] = [];
+    queue.onSemanticEvent((event) => semantics.push(event));
+
+    const snap = makeSnapshot(3, "Standard");
+    snap.seats[1] = {
+      ...snap.seats[1],
+      kind: "Ai",
+      nickname: "大川",
+      persona_id: "QuickHothead",
+      mood: "Smug",
+    };
+    queue.enqueueServerMessage({ TableSnapshot: snap });
+
+    queue.enqueueServerMessage({
+      EventBatch: {
+        from_seq: 4,
+        to_seq: 4,
+        events: [
+          {
+            seq: 4,
+            kind: {
+              TileDiscarded: {
+                seat: "South",
+                tile: 9,
+                is_tsumogiri: false,
+                is_baoting: true,
+              },
+            },
+          },
+        ],
+        updated_legal_actions: [],
+      },
+    });
+
+    expect(semantics.at(-1)).toMatchObject({
+      type: "BaotingDeclared",
+      seat: "South",
+      tile: 9,
+    });
+    expect(queue.getState().activeImpact).toMatchObject({
+      kind: "baoting",
+      emblemKey: null,
+      label: "报听！",
+      durationMs: 650,
+      skippable: false,
+      reducedEffects: false,
+    });
+    expect(queue.getState().snapshot?.player_view?.seats[1].is_baoting).toBe(true);
+    expect(queue.getState().snapshot?.player_view?.seats[1].baoting_seq).toBe(4);
+
+    // Banter referencing the baoting seq receives highlight priority
+    queue.enqueueServerMessage({
+      TableBanter: {
+        banter_id: "b-baoting",
+        seat: "South",
+        persona_id: "QuickHothead",
+        mood: "Smug",
+        text: "报听！你们小心点打！",
+        event_seq: 4,
+        reply_to_seat: null,
+      },
+    });
+    expect(queue.getState().activeBubbles.South).toMatchObject({
+      banterId: "b-baoting",
+      priority: "highlight",
+    });
+
+    // Live reducedEffects downgrade clears motion while preserving the active frame
+    effectsBus.setReducedEffects(true);
+    expect(queue.getState().activeImpact).toMatchObject({
+      kind: "baoting",
+      dampedShake: false,
+      warmFlash: false,
+      particles: false,
+      speedlines: false,
+      reducedEffects: true,
+    });
+
+    // Impact clears automatically once the 650ms window elapses
+    vi.advanceTimersByTime(649);
+    expect(queue.getState().activeImpact).not.toBeNull();
+    vi.advanceTimersByTime(1);
+    expect(queue.getState().activeImpact).toBeNull();
+
+    queue.dispose();
+  });
 });

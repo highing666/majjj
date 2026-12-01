@@ -909,4 +909,111 @@ describe("TableSceneRenderer standing vs laid bodies & Scheme B integration", ()
     renderer.destroy();
     spy.atlas.destroy();
   });
+
+  it("renders the golden 听 pill on self bottom nameplate iff viewer seat is_baoting is true", () => {
+    const spy = createSpyTileAtlas();
+    const stage = new Container();
+    const renderer = new TableSceneRenderer(stage, spy.atlas, {
+      onDiscard: vi.fn(),
+    });
+    renderer.resize(1280, 720);
+
+    const normalSnap = makeSnapshot();
+    renderer.render({
+      snapshot: normalSnap,
+      pendingAddedKong: null,
+      inputLocked: false,
+    });
+    const badgeLayer = stage.children[6] as Container;
+    expect(collectTexts(badgeLayer)).not.toContain("听");
+
+    const baotingSnap = makeSnapshot();
+    baotingSnap.player_view!.seats[0].is_baoting = true;
+    baotingSnap.player_view!.seats[0].baoting_seq = 12;
+    renderer.render({
+      snapshot: baotingSnap,
+      pendingAddedKong: null,
+      inputLocked: false,
+    });
+    expect(collectTexts(badgeLayer)).toContain("听");
+
+    renderer.destroy();
+    spy.atlas.destroy();
+  });
+
+  it("renders sideways baoting discard in riverLayer, shifts when claimed, and restores on reconnect snapshot", () => {
+    const spy = createSpyTileAtlas();
+    const stage = new Container();
+    const renderer = new TableSceneRenderer(stage, spy.atlas, {
+      onDiscard: vi.fn(),
+    });
+    renderer.resize(1280, 720);
+
+    // East (bottom) declares baoting on seq 10 (tile 5) which is still unclaimed;
+    // South (right) declared baoting on seq 30 (tile 9) which was claimed by West Pon, so seq 31 (tile 10) shifts sideways.
+    const snap = makeSnapshot();
+    snap.player_view!.seats[0] = makePublicSeatView("East", {
+      score: 12,
+      hand_count: 13,
+      is_baoting: true,
+      baoting_seq: 10,
+      river: [
+        { tile: 0, is_tsumogiri: false, claimed_by: null, seq: 1, is_baoting_declare: false },
+        { tile: 5, is_tsumogiri: false, claimed_by: null, seq: 10, is_baoting_declare: true },
+        { tile: 7, is_tsumogiri: true, claimed_by: null, seq: 14, is_baoting_declare: false },
+      ],
+    });
+    snap.player_view!.seats[1] = makePublicSeatView("South", {
+      score: -4,
+      hand_count: 13,
+      is_baoting: true,
+      baoting_seq: 30,
+      river: [
+        { tile: 9, is_tsumogiri: false, claimed_by: "West", seq: 30, is_baoting_declare: true },
+        { tile: 10, is_tsumogiri: true, claimed_by: null, seq: 31, is_baoting_declare: false },
+      ],
+    });
+    snap.player_view!.seats[2] = makePublicSeatView("West", { river: [] });
+    snap.player_view!.seats[3] = makePublicSeatView("North", { river: [] });
+
+    renderer.render({
+      snapshot: snap,
+      pendingAddedKong: null,
+      inputLocked: false,
+    });
+
+    const riverLayer = stage.children[2] as Container;
+    const faceSprites = riverLayer.children.filter(
+      (c): c is Sprite => c instanceof Sprite && c.texture !== spy.atlas.shadowTexture,
+    );
+    // East visible: 3 tiles (tile 0, tile 5 sideways, tile 7); South visible: 1 tile (tile 10 sideways)
+    expect(faceSprites).toHaveLength(4);
+    expect(faceSprites[0].rotation).toBeCloseTo(0, 4); // East normal
+    expect(faceSprites[1].rotation).toBeCloseTo(-Math.PI / 2, 4); // East baoting sideways
+    expect(faceSprites[2].rotation).toBeCloseTo(0, 4); // East subsequent normal
+    expect(faceSprites[3].rotation).toBeCloseTo(Math.PI, 4); // South claimed-shift sideways
+
+    // Fresh renderer from reconnect snapshot restores identical sideways rotations & self 听 badge
+    const reconnectStage = new Container();
+    const reconnectRenderer = new TableSceneRenderer(reconnectStage, spy.atlas, {
+      onDiscard: vi.fn(),
+    });
+    reconnectRenderer.resize(1280, 720);
+    reconnectRenderer.render({
+      snapshot: structuredClone(snap),
+      pendingAddedKong: null,
+      inputLocked: false,
+    });
+    const reconnectRiverSprites = (reconnectStage.children[2] as Container).children.filter(
+      (c): c is Sprite => c instanceof Sprite && c.texture !== spy.atlas.shadowTexture,
+    );
+    expect(reconnectRiverSprites.map((s) => s.rotation)).toEqual(
+      faceSprites.map((s) => s.rotation),
+    );
+    expect(collectTexts(reconnectStage.children[6] as Container)).toContain("听");
+
+    reconnectRenderer.destroy();
+    renderer.destroy();
+    spy.atlas.destroy();
+  });
 });

@@ -5,6 +5,7 @@ import {
   computeCenterSealEdgeBars,
   computeCenterSealLayout,
   computeOpponentHandSlots,
+  computeRiverRowPlacements,
   computeRiverSlotPoint,
   computeSeatBadgeLayout,
   computeSeatCardAvatarSize,
@@ -406,6 +407,77 @@ describe("Cross-column enlarged theater computeTableLayout (ADR-0013)", () => {
     const shortLayout = computeTableLayout(844, 390);
     expect(shortLayout.riverGrid.left).toEqual({ perLine: 5, maxLines: 2 });
     expect(shortLayout.riverGrid.right).toEqual({ perLine: 5, maxLines: 2 });
+  });
+
+  it("places sideways baoting river tiles rotated 90 degrees without overlapping or overflowing river bounds across all 4 seats", () => {
+    const expectedSidewaysRotations = {
+      bottom: -Math.PI / 2,
+      top: Math.PI / 2,
+      left: 0,
+      right: Math.PI,
+    } as const;
+
+    for (const [w, h] of [
+      [1280, 720],
+      [844, 390],
+      [390, 844],
+    ] as const) {
+      const layout = computeTableLayout(w, h);
+      for (const side of ["bottom", "top", "left", "right"] as const) {
+        const rect = layout.rivers[side];
+        const perLine = layout.riverGrid[side].perLine;
+
+        // No sideways tile -> exact match with computeRiverSlotPoint
+        const normalRow = computeRiverRowPlacements(layout, side, 0, perLine, null);
+        expect(normalRow).toHaveLength(perLine);
+        normalRow.forEach((slot, idx) => {
+          const base = computeRiverSlotPoint(layout, side, idx);
+          expect(slot.x).toBeCloseTo(base.x, 4);
+          expect(slot.y).toBeCloseTo(base.y, 4);
+          expect(slot.rotation).toBeCloseTo(base.rotation, 4);
+          expect(slot.isSideways).toBe(false);
+        });
+
+        // Both partial row and full perLine row with a sideways tile stay strictly inside rect with zero overlap
+        for (const count of [Math.min(3, perLine), perLine]) {
+          const sidewaysIdx = Math.min(1, count - 1);
+          const placed = computeRiverRowPlacements(layout, side, 0, count, sidewaysIdx);
+          expect(placed).toHaveLength(count);
+          expect(placed[sidewaysIdx].isSideways).toBe(true);
+          expect(placed[sidewaysIdx].rotation).toBeCloseTo(
+            expectedSidewaysRotations[side],
+            4,
+          );
+
+          const boxes = placed.map((p) => {
+            const verticalSprite = Math.abs(Math.cos(p.rotation)) > 0.5;
+            const bw = verticalSprite ? p.tileW : p.tileH;
+            const bh = verticalSprite ? p.tileH : p.tileW;
+            return {
+              x: p.x - bw / 2,
+              y: p.y - bh / 2,
+              width: bw,
+              height: bh,
+            };
+          });
+
+          for (const box of boxes) {
+            expect(box.x).toBeGreaterThanOrEqual(rect.x - 0.5);
+            expect(box.x + box.width).toBeLessThanOrEqual(rect.x + rect.width + 0.5);
+            expect(box.y).toBeGreaterThanOrEqual(rect.y - 0.5);
+            expect(box.y + box.height).toBeLessThanOrEqual(rect.y + rect.height + 0.5);
+          }
+
+          for (let i = 0; i < boxes.length - 1; i += 1) {
+            const a = boxes[i];
+            const b = boxes[i + 1];
+            const overlapX = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+            const overlapY = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+            expect(overlapX > 0.5 && overlapY > 0.5).toBe(false);
+          }
+        }
+      }
+    }
   });
 
   it("computes opponent hand slots and viewer 13+1 hand slots inside layout bounds", () => {

@@ -255,6 +255,20 @@ export function createProceduralSfx(): ProceduralSfx {
         case "confirm":
           playNoteChime(ctx, target, now, [523.25, 659.25], 0.045, 0.16, 0.2, pitch);
           break;
+        case "baoting":
+          playDiscardSlam(ctx, target, noise, now, pitch * 1.05);
+          playTone(ctx, target, now + 0.015, 220 * pitch, 130 * pitch, 0.3, 0.14, "sine");
+          playNoteChime(
+            ctx,
+            target,
+            now + 0.025,
+            [587.33, 880.0, 1174.66],
+            0.036,
+            0.24,
+            0.22,
+            pitch,
+          );
+          break;
       }
     },
 

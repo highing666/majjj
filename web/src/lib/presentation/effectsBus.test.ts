@@ -919,4 +919,98 @@ describe("PresentationEffectsBus", () => {
       },
     });
   });
+
+  it("builds a lightweight typographic 报听！ impact frame reusing AI slash portrait or human banner and degrades under reducedEffects", () => {
+    const seats = makeSeats();
+    seats[1] = {
+      ...seats[1],
+      kind: "Ai",
+      nickname: "大川",
+      persona_id: "QuickHothead",
+      mood: "Smug",
+    };
+    const tableCtx: SemanticMappingContext = {
+      viewer: "East",
+      seats,
+      wallRemaining: 24,
+    };
+
+    const aiBaotingEvent = mapPlayerEventToSemanticEvent(
+      {
+        seq: 310,
+        kind: {
+          TileDiscarded: {
+            seat: "South",
+            tile: 18,
+            is_tsumogiri: false,
+            is_baoting: true,
+          },
+        },
+      },
+      tableCtx,
+    );
+    const aiFrame = buildPiltoverImpactFrame(aiBaotingEvent, {
+      id: 10,
+      reducedEffects: false,
+    });
+    expect(aiFrame).toMatchObject({
+      kind: "baoting",
+      tier: 1,
+      emblemKey: null,
+      label: "报听！",
+      sublabel: "下家 · 大川 · 一筒",
+      accentColor: "#F5BE58",
+      speedlines: true,
+      particles: true,
+      dampedShake: true,
+      warmFlash: true,
+      darkBackdrop: false,
+      skippable: false,
+      seats: ["South"],
+      actorCutIn: {
+        mode: "ai_portrait",
+        seat: "South",
+        personaId: "QuickHothead",
+        mood: "Smug",
+      },
+    });
+
+    const humanBaotingEvent = mapPlayerEventToSemanticEvent(
+      {
+        seq: 311,
+        kind: {
+          TileDiscarded: {
+            seat: "East",
+            tile: 0,
+            is_tsumogiri: false,
+            is_baoting: true,
+          },
+        },
+      },
+      tableCtx,
+    );
+    const reducedHumanFrame = buildPiltoverImpactFrame(humanBaotingEvent, {
+      id: 11,
+      reducedEffects: true,
+    });
+    expect(reducedHumanFrame).toMatchObject({
+      kind: "baoting",
+      tier: 1,
+      emblemKey: null,
+      label: "报听！",
+      sublabel: "自家 · 玩家 1 · 一万",
+      speedlines: false,
+      particles: false,
+      dampedShake: false,
+      warmFlash: false,
+      darkBackdrop: false,
+      reducedEffects: true,
+      actorCutIn: {
+        mode: "human_banner",
+        seat: "East",
+        isSelf: true,
+        aiAssisted: false,
+      },
+    });
+  });
 });

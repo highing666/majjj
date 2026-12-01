@@ -35,7 +35,7 @@ import {
   computeCenterSealEdgeBars,
   computeCenterSealLayout,
   computeOpponentHandSlots,
-  computeRiverSlotPoint,
+  computeRiverRowPlacements,
   computeSeatBadgeLayout,
   computeTableLayout,
   computeViewerHandSlots,
@@ -58,6 +58,7 @@ import {
   findLegalBaotingAction,
   findLegalDiscardAction,
   getRelativeSeats,
+  resolveBaotingRiverSeq,
   type RelativeSlot,
   type TurnCueState,
 } from "./viewModel";
@@ -623,15 +624,17 @@ export class TableSceneRenderer {
     activeSlot: RelativeSlot | null,
   ): void {
     disposeContainerChildren(this.riverLayer);
-    const { riverTileW: tw, riverTileH: th } = layout;
 
     const placeRiverTile = (
       tile: Tile,
       x: number,
       y: number,
+      tileW: number,
+      tileH: number,
       rotation: number,
       isTsumogiri: boolean,
       isLatest: boolean,
+      isBaotingSideways: boolean,
     ) => {
       const sprite = addShadowedTileSprite(
         this.riverLayer,
@@ -639,15 +642,15 @@ export class TableSceneRenderer {
         tile,
         x,
         y,
-        tw,
-        th,
+        tileW,
+        tileH,
         rotation,
         1.5,
         "laid",
       );
-      const isHorizontal = rotation === 0 || Math.abs(rotation - Math.PI) < 0.01;
-      const rw = isHorizontal ? tw : th;
-      const rh = isHorizontal ? th : tw;
+      const isVerticalSprite = Math.abs(Math.cos(rotation)) > 0.5;
+      const rw = isVerticalSprite ? tileW : tileH;
+      const rh = isVerticalSprite ? tileH : tileW;
 
       if (isTsumogiri) {
         sprite.alpha = 0.84;
@@ -655,9 +658,17 @@ export class TableSceneRenderer {
 
         const dot = new Graphics();
         dot
-          .circle(x + rw * 0.28, y - rh * 0.28, Math.max(1.5, tw * 0.08))
+          .circle(x + rw * 0.28, y - rh * 0.28, Math.max(1.5, tileW * 0.08))
           .fill({ color: INK_DARK, alpha: 0.42 });
         this.riverLayer.addChild(dot);
+      }
+
+      if (isBaotingSideways && !isLatest) {
+        const baotingFrame = new Graphics();
+        baotingFrame
+          .roundRect(x - rw / 2 - 1, y - rh / 2 - 1, rw + 2, rh + 2, 4)
+          .stroke({ width: 1.5, color: ACTIVE_GLOW, alpha: 0.75 });
+        this.riverLayer.addChild(baotingFrame);
       }
 
       if (isLatest) {
@@ -703,25 +714,34 @@ export class TableSceneRenderer {
         .stroke({ width: 1, color: 0x020608, alpha: 0.55 });
       this.riverLayer.addChild(troughBg);
 
+      const seatView = seatByName.get(relative[side]);
+      const baotingRiverSeq = resolveBaotingRiverSeq(seatView);
       const perLine = layout.riverGrid[side].perLine;
-      const rows = buildVisibleRiverRows(
-        seatByName.get(relative[side])?.river ?? [],
-        perLine,
-      );
+      const rows = buildVisibleRiverRows(seatView?.river ?? [], perLine);
       rows.forEach((row, rIdx) => {
+        const sidewaysIdx =
+          baotingRiverSeq !== null
+            ? row.findIndex((entry) => entry.seq === baotingRiverSeq)
+            : -1;
+        const placements = computeRiverRowPlacements(
+          layout,
+          side,
+          rIdx,
+          row.length,
+          sidewaysIdx >= 0 ? sidewaysIdx : null,
+        );
         row.forEach((entry, cIdx) => {
-          const slot = computeRiverSlotPoint(
-            layout,
-            side,
-            rIdx * perLine + cIdx,
-          );
+          const slot = placements[cIdx];
           placeRiverTile(
             entry.tile,
             slot.x,
             slot.y,
+            slot.tileW,
+            slot.tileH,
             slot.rotation,
             entry.is_tsumogiri,
             entry.seq === latestSeq,
+            slot.isSideways,
           );
         });
       });
