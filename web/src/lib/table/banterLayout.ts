@@ -98,13 +98,12 @@ function resolveAnchorBox(layout: TableLayout, slot: RelativeSlot): Rect {
   if (slot === "bottom") {
     return layout.badges.bottom;
   }
-  const pocket = layout.personaPockets[slot];
-  return pocket.width > 0 && pocket.height > 0 ? pocket : layout.badges[slot];
+  return layout.seatCards[slot];
 }
 
 /**
  * Computes a viewport-clamped comic speech bubble anchor anchored to the speaker's
- * persona pocket / badge while staying strictly clear of `viewerHandRect`.
+ * unified seat card (or bottom self badge) while staying strictly clear of `viewerHandRect`.
  */
 export function computeBanterBubbleAnchor(
   layout: TableLayout,
@@ -180,12 +179,11 @@ export function computeBanterBubbleAnchor(
 
   if (slot === "top") {
     const maxWidthPx = clamp(
-      Math.round(Math.max(anchor.width + 72, layout.centerStage.width * 0.42)),
+      Math.round(Math.max(anchor.width + 48, layout.centerStage.width * 0.42)),
       Math.min(132, bounds.width),
       Math.min(250, bounds.width),
     );
-    const preferredLeft = anchor.x + anchor.width - maxWidthPx;
-    const leftPx = clamp(preferredLeft, bounds.left, bounds.right - maxWidthPx);
+    const leftPx = clamp(anchor.x, bounds.left, bounds.right - maxWidthPx);
     const rawTop = anchor.y + anchor.height + GAP;
     const maxHeightPx = clamp(maxAllowedBottom - rawTop, 36, defaultMaxH);
     const topPx = clamp(rawTop, bounds.top, maxAllowedBottom - maxHeightPx);
@@ -195,9 +193,9 @@ export function computeBanterBubbleAnchor(
       topPx,
       maxWidthPx,
       maxHeightPx,
-      alignRight: true,
+      alignRight: false,
       alignBottom: false,
-      tail: "top-right",
+      tail: "top-left",
     };
   }
 

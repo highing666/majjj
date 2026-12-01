@@ -918,7 +918,12 @@ export class TableSceneRenderer {
         dealer,
         activeSeat,
       );
-      const badgeLayout = computeSeatBadgeLayout(rect, model.isDealer);
+      const badgeLayout = computeSeatBadgeLayout(
+        rect,
+        model.isDealer,
+        0,
+        model.isBaoting,
+      );
       const box = new Graphics();
       box
         .roundRect(rect.x, rect.y, rect.width, rect.height, badgeLayout.cornerRadius)
@@ -986,6 +991,29 @@ export class TableSceneRenderer {
         this.badgeLayer.addChild(dealerLabel);
       }
 
+      if (badgeLayout.baotingPillRect) {
+        const bp = badgeLayout.baotingPillRect;
+        const baotingPill = new Graphics();
+        baotingPill
+          .roundRect(bp.x, bp.y, bp.width, bp.height, 5)
+          .fill({ color: ACTIVE_GLOW });
+        this.badgeLayer.addChild(baotingPill);
+
+        const baotingLabel = new Text({
+          text: "听",
+          style: {
+            fontFamily: UI_FONT,
+            fontSize: pillFontSize,
+            fontWeight: "900",
+            fill: 0x181a20,
+          },
+        });
+        baotingLabel.anchor.set(0.5);
+        baotingLabel.position.set(bp.x + bp.width / 2, centerY);
+        fitTextToWidth(baotingLabel, bp.width - 2);
+        this.badgeLayer.addChild(baotingLabel);
+      }
+
       const scoreText = new Text({
         text: model.scoreText,
         style: {
@@ -1003,6 +1031,7 @@ export class TableSceneRenderer {
         rect,
         model.isDealer,
         scoreText.width,
+        model.isBaoting,
       );
       const statusSuffix =
         model.isOffline && model.isAiAssisted
@@ -1027,9 +1056,8 @@ export class TableSceneRenderer {
       this.badgeLayer.addChild(nameLabel);
     };
 
-    drawBadge(relative.top, layout.badges.top);
-    drawBadge(relative.right, layout.badges.right);
-    drawBadge(relative.left, layout.badges.left);
+    // Only draw compact self (`bottom`) nameplate on Canvas;
+    // opponents (`top`, `left`, `right`) render via unified DOM `TableSeatCards` (ADR-0020).
     drawBadge(relative.bottom, layout.badges.bottom);
   }
 

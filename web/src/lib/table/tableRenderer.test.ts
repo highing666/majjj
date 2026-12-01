@@ -218,12 +218,17 @@ describe("TableSceneRenderer standing vs laid bodies & Scheme B integration", ()
     const texts = collectTexts(stage).join(" | ");
     expect(texts).toContain("东2");
     expect(texts).toContain("牌墙余 42");
-    expect(texts).toContain("自家");
-    expect(texts).toContain("下家");
-    expect(texts).toContain("对门");
-    expect(texts).toContain("上家");
-    expect(texts).toContain("庄");
-    expect(texts).toContain("离线托管");
+
+    // Canvas badgeLayer (stage.children[6]) draws ONLY compact bottom 自家 nameplate;
+    // opponent cards (上家/对门/下家) are rendered via unified DOM TableSeatCards (ADR-0020).
+    const badgeTexts = collectTexts(stage.children[6] as Container).join(" | ");
+    expect(badgeTexts).toContain("自家");
+    expect(badgeTexts).toContain("庄");
+    expect(badgeTexts).toContain("阿东");
+    expect(badgeTexts).not.toContain("下家");
+    expect(badgeTexts).not.toContain("对门");
+    expect(badgeTexts).not.toContain("上家");
+    expect(badgeTexts).not.toContain("离线托管");
 
     renderer.destroy();
     spy.atlas.destroy();

@@ -69,33 +69,40 @@ export interface SeatBadgeModel {
   isActive: boolean;
   isOffline: boolean;
   isAiAssisted: boolean;
+  isBaoting: boolean;
   name: string;
   scoreText: string;
   personaId: PersonaId | null;
   mood: PersonaMood | null;
 }
 
-export type OpponentPocketSlot = "top" | "left" | "right";
+export type OpponentSeatSlot = "top" | "left" | "right";
 
-export interface TablePersonaPocketModel {
-  slot: OpponentPocketSlot;
+export interface TableSeatCardModel {
+  slot: OpponentSeatSlot;
   seat: Seat;
-  personaId: PersonaId;
-  mood: PersonaMood;
+  kind: "Ai" | "Human";
+  role: RelativeRole;
   name: string;
-  styleLabel: string;
-  moodLabel: string;
-  moodShortLabel: string;
-  accentHex: string;
-  badgeBg: string;
-  badgeFg: string;
+  avatarInitial: string;
+  scoreText: string;
+  isDealer: boolean;
   isActive: boolean;
+  isOffline: boolean;
+  isAiAssisted: boolean;
+  isBaoting: boolean;
+  statusSuffix: string;
+  accentHex: string;
+  personaId: PersonaId | null;
+  mood: PersonaMood | null;
+  styleLabel: string | null;
+  moodLabel: string | null;
+  moodShortLabel: string | null;
+  badgeBg: string | null;
+  badgeFg: string | null;
 }
 
-export type TablePersonaPocketMap = Record<
-  OpponentPocketSlot,
-  TablePersonaPocketModel | null
->;
+export type TableSeatCardMap = Record<OpponentSeatSlot, TableSeatCardModel>;
 
 export interface ShortcutContext {
   disabled: boolean;
@@ -513,7 +520,7 @@ export function resolveActionBarShortcut(
 }
 
 /**
- * Builds the compact Scheme C corner seat badge view model.
+ * Builds the compact corner seat badge view model (used for the self `bottom` nameplate).
  */
 export function buildSeatBadgeModel(
   seat: Seat,
@@ -522,6 +529,7 @@ export function buildSeatBadgeModel(
   viewer: Seat,
   dealer: Seat,
   activeSeat: Seat | null,
+  isBaoting = false,
 ): SeatBadgeModel {
   const role = seatRelativeRole(viewer, seat);
   const rawName =
@@ -534,6 +542,7 @@ export function buildSeatBadgeModel(
     isActive: activeSeat === seat,
     isOffline: seatInfo.kind === "Human" && !seatInfo.connected,
     isAiAssisted: seatInfo.kind === "Human" && seatInfo.ai_assisted,
+    isBaoting,
     name,
     scoreText: formatScoreDelta(seatView.score),
     personaId: seatInfo.kind === "Ai" ? seatInfo.persona_id : null,
@@ -541,41 +550,111 @@ export function buildSeatBadgeModel(
   };
 }
 
+const DEFAULT_HUMAN_CARD_ACCENT = "#D4A857";
+
+function extractAvatarInitial(name: string, kind: "Ai" | "Human"): string {
+  const chars = Array.from(name.trim());
+  if (chars.length > 0) {
+    return chars[0].toUpperCase();
+  }
+  return kind === "Ai" ? "牌" : "人";
+}
+
+function formatSeatStatusSuffix(isOffline: boolean, isAiAssisted: boolean): string {
+  if (isOffline && isAiAssisted) {
+    return "离线托管";
+  }
+  if (isOffline) {
+    return "离线";
+  }
+  if (isAiAssisted) {
+    return "托管";
+  }
+  return "";
+}
+
 /**
- * Projects AI seats occupying the `top`, `left`, and `right` opponent slots into
- * `TablePersonaPocketModel` entries anchored inside `TableLayout.personaPockets`.
+ * Projects all three opponent seats (`top`, `left`, `right`) into unified seat card models
+ * anchored inside `TableLayout.seatCards`, covering both AI persona seats and non-self human seats.
  */
-export function buildTablePersonaPocketModels(
+export function buildTableSeatCardModels(
   snapshot: TableSnapshot,
   playerView: PlayerView,
-): TablePersonaPocketMap {
+): TableSeatCardMap {
   const relative = getRelativeSeats(playerView.viewer);
   const activeSeat = playerView.turn.active_seat;
+  const dealer = playerView.turn.dealer;
 
-  const projectSlot = (
-    slot: OpponentPocketSlot,
-  ): TablePersonaPocketModel | null => {
+  const projectSlot = (slot: OpponentSeatSlot): TableSeatCardModel => {
     const seat = relative[slot];
-    const seatInfo = snapshot.seats[seatIndex(seat)];
-    if (seatInfo.kind !== "Ai" || seatInfo.persona_id === null) {
-      return null;
+    const idx = seatIndex(seat);
+    const seatInfo = snapshot.seats[idx];
+    const seatView =
+      playerView.seats.find((entry) => entry.seat === seat) ??
+      playerView.seats[idx];
+    const role = seatRelativeRole(playerView.viewer, seat);
+    const scoreText = formatScoreDelta(seatView.score);
+    const isDealer = dealer === seat;
+    const isActive = activeSeat === seat;
+
+    if (seatInfo.kind === "Ai" && seatInfo.persona_id !== null) {
+      const personaMeta = getPersonaMeta(seatInfo.persona_id);
+      const mood = seatInfo.mood ?? personaMeta.initialMood;
+      const moodMeta = getPersonaMoodMeta(mood);
+      const name = seatInfo.nickname.trim() || personaMeta.name;
+      return {
+        slot,
+        seat,
+        kind: "Ai",
+        role,
+        name,
+        avatarInitial: extractAvatarInitial(name, "Ai"),
+        scoreText,
+        isDealer,
+        isActive,
+        isOffline: false,
+        isAiAssisted: false,
+        isBaoting: false,
+        statusSuffix: "",
+        accentHex: personaMeta.accentHex,
+        personaId: seatInfo.persona_id,
+        mood,
+        styleLabel: personaMeta.styleLabel,
+        moodLabel: moodMeta.label,
+        moodShortLabel: moodMeta.shortLabel,
+        badgeBg: moodMeta.badgeBg,
+        badgeFg: moodMeta.badgeFg,
+      };
     }
-    const personaMeta = getPersonaMeta(seatInfo.persona_id);
-    const mood = seatInfo.mood ?? personaMeta.initialMood;
-    const moodMeta = getPersonaMoodMeta(mood);
+
+    const cardKind: "Ai" | "Human" = seatInfo.kind === "Ai" ? "Ai" : "Human";
+    const isHuman = cardKind === "Human";
+    const isOffline = isHuman && !seatInfo.connected;
+    const isAiAssisted = isHuman && seatInfo.ai_assisted;
+    const name =
+      seatInfo.nickname.trim() || (isHuman ? seatNumberLabel(seat) : "AI");
     return {
       slot,
       seat,
-      personaId: seatInfo.persona_id,
-      mood,
-      name: seatInfo.nickname.trim() || personaMeta.name,
-      styleLabel: personaMeta.styleLabel,
-      moodLabel: moodMeta.label,
-      moodShortLabel: moodMeta.shortLabel,
-      accentHex: personaMeta.accentHex,
-      badgeBg: moodMeta.badgeBg,
-      badgeFg: moodMeta.badgeFg,
-      isActive: activeSeat === seat,
+      kind: cardKind,
+      role,
+      name,
+      avatarInitial: extractAvatarInitial(name, cardKind),
+      scoreText,
+      isDealer,
+      isActive,
+      isOffline,
+      isAiAssisted,
+      isBaoting: false,
+      statusSuffix: formatSeatStatusSuffix(isOffline, isAiAssisted),
+      accentHex: DEFAULT_HUMAN_CARD_ACCENT,
+      personaId: null,
+      mood: null,
+      styleLabel: null,
+      moodLabel: null,
+      moodShortLabel: null,
+      badgeBg: null,
+      badgeFg: null,
     };
   };
 

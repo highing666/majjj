@@ -18,7 +18,7 @@
   import type { TableLayout } from "./layout";
   import QuickEmoteBar from "./QuickEmoteBar.svelte";
   import SeatControlBar from "./SeatControlBar.svelte";
-  import TablePersonaPockets from "./TablePersonaPockets.svelte";
+  import TableSeatCards from "./TableSeatCards.svelte";
   import { formatRoundTitle } from "./tiles";
   import type { TurnCueState } from "./viewModel";
 
@@ -131,7 +131,7 @@
   });
 </script>
 
-<TablePersonaPockets
+<TableSeatCards
   snapshot={presentedSnapshot}
   {playerView}
   {tableLayout}
