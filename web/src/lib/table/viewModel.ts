@@ -766,15 +766,27 @@ export function deriveTurnCueState(
 
   if (canDiscardTurn) {
     const isDrawnTurn = playerView.hand.drawn_tile !== null;
+    const viewerSeat = playerView.seats.find(
+      (seat) => seat.seat === playerView.viewer,
+    );
+    const isBaotingAutoTsumogiri =
+      Boolean(viewerSeat?.is_baoting) &&
+      playerView.legal_actions.length === 1 &&
+      typeof playerView.legal_actions[0] === "object" &&
+      playerView.legal_actions[0] !== null &&
+      "Discard" in playerView.legal_actions[0] &&
+      playerView.legal_actions[0].Discard.from_drawn;
     return {
       mode: isDrawnTurn ? "discard_drawn" : "discard_post_pon",
       activeSlot,
       showStageWash: true,
       animateBreath: !reducedEffects,
       highlightDrawnTile: isDrawnTurn,
-      turnPillText: isDrawnTurn
-        ? "轮到你出牌"
-        : "轮到你出牌 · 碰后请择牌打出",
+      turnPillText: isBaotingAutoTsumogiri
+        ? "自动摸打…"
+        : isDrawnTurn
+          ? "轮到你出牌"
+          : "轮到你出牌 · 碰后请择牌打出",
       waitHintText: null,
       dimViewerHand: false,
       centerEdgeGlowSlot,

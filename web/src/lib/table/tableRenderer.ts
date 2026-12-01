@@ -22,6 +22,7 @@ import {
   createDiscardInteractionController,
   type DiscardInteractionController,
   type DiscardInteractionState,
+  type DiscardPreviewCandidate,
   type HandTileSlot,
 } from "./discardInteraction";
 import {
@@ -91,6 +92,7 @@ export interface TableRendererCallbacks {
   onTileHover?: (tile: Tile, fromDrawn: boolean) => void;
   onTileSelect?: (tile: Tile, fromDrawn: boolean) => void;
   onTileUnhover?: () => void;
+  onPreviewChange?: (candidate: DiscardPreviewCandidate | null) => void;
   onLayoutChange?: (layout: TableLayout) => void;
 }
 
@@ -261,6 +263,9 @@ export class TableSceneRenderer {
       },
       onTileSelect: (tile, fromDrawn) => {
         this.callbacks.onTileSelect?.(tile, fromDrawn);
+      },
+      onPreviewChange: (candidate) => {
+        this.callbacks.onPreviewChange?.(candidate);
       },
       onStateChange: (state) => {
         if (!this.suppressInteractionApply) {
@@ -490,6 +495,12 @@ export class TableSceneRenderer {
   private clearAll(includeAuxiliaryLayers: boolean): void {
     this.cancelSnapBackAnimation();
     this.viewerHandVisuals = [];
+    this.suppressInteractionApply = true;
+    try {
+      this.interaction.syncContext({ canDiscard: false });
+    } finally {
+      this.suppressInteractionApply = false;
+    }
     disposeContainerChildren(this.feltLayer);
     disposeContainerChildren(this.centerSealLayer);
     disposeContainerChildren(this.riverLayer);
