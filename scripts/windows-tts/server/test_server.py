@@ -13,6 +13,7 @@ import py_compile
 import sys
 import tempfile
 import threading
+import unicodedata
 import unittest
 import wave
 
@@ -54,6 +55,12 @@ from backends import (  # noqa: E402
     SynthesisRawAudio,
     TtsBackend,
     create_backend,
+)
+from pronunciation import (  # noqa: E402
+    DEFAULT_PRONUNCIATION_RULES,
+    QWEN3_TING_4TH_TONE,
+    PronunciationPreprocessor,
+    PronunciationRule,
 )
 from service import (  # noqa: E402
     DeadlineExceededError,
@@ -700,10 +707,12 @@ class _FakeSynthBackend(TtsBackend):
         registry: PersonaRegistry,
         *,
         clock: _DeterministicFakeClock,
+        backend_name: str = "fake-tts",
         synth_cost_ms: float = 120.0,
         gate_on_first: threading.Event | None = None,
         entered_first: threading.Event | None = None,
     ) -> None:
+        self.backend_name = backend_name
         super().__init__(
             model_path="Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice",
             registry=registry,
@@ -1279,13 +1288,450 @@ class TtsServiceContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(service.queue_depth, 0)
 
 
+class _DirectStreamRecordingBackend(_FakeSynthBackend):
+    """Fake backend overriding synthesize_stream directly (matching real GPU backends)."""
+
+    def __init__(self, registry: PersonaRegistry, *, clock: _DeterministicFakeClock, backend_name: str) -> None:
+        super().__init__(registry, clock=clock, backend_name=backend_name, synth_cost_ms=20.0)
+        self.stream_calls: list[tuple[str, str, str]] = []
+
+    def synthesize_stream(
+        self,
+        plan,
+        text: str,
+        *,
+        max_new_tokens: int = 120,
+        chunk_size: int = 6,
+        cancel_event: threading.Event | None = None,
+        chunk_bytes: int = 9600,
+    ):
+        with self._lock:
+            self.stream_calls.append((plan.persona_id, plan.mood, text))
+        yield float_samples_to_pcm16_bytes([0.0, 0.2, -0.2, 0.0] * 120)
+
+
+class PronunciationPreprocessingContractTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self.registry = PersonaRegistry.from_file(SERVER_DIR / "personas.json")
+
+    async def test_service_rewrites_core_mahjong_ting_for_both_wav_and_stream_pcm(self) -> None:
+        clock = _DeterministicFakeClock(1000.0)
+        backend = _DirectStreamRecordingBackend(
+            self.registry,
+            clock=clock,
+            backend_name=BACKEND_QWEN3_CUSTOM_VOICE,
+        )
+        service = TtsService(backend=backend, registry=self.registry, clock_ms=clock)
+        service.startup()
+
+        cases = [
+            ("我听牌了", "我t\u00ecng牌了"),
+            ("你报听了？", "你报t\u00ecng了？"),
+            ("这把听口好大", "这把t\u00ecng口好大"),
+            ("刚上听", "刚上t\u00ecng"),
+            ("单听绝张", "单t\u00ecng绝张"),
+        ]
+
+        for idx, (raw_text, expected_synth_text) in enumerate(cases):
+            wav_req = SynthesizeRequest(
+                request_id=f"wav-{idx}",
+                persona_id="QuickHothead",
+                mood="Smug",
+                text=raw_text,
+                format="wav",
+                stream=False,
+                deadline_ms=2500,
+            )
+            wav_res = await service.synthesize(wav_req)
+            self.assertEqual(wav_res.content_type, "audio/wav")
+            self.assertEqual(wav_req.text, raw_text)
+            self.assertEqual(backend.calls[-1][2], expected_synth_text)
+            for header_val in wav_res.headers.values():
+                self.assertNotIn("t\u00ecng", header_val)
+
+            stream_req = SynthesizeRequest(
+                request_id=f"stream-{idx}",
+                persona_id="TeaSarcasm",
+                mood="Mocking",
+                text=raw_text,
+                format="pcm",
+                stream=True,
+                deadline_ms=2500,
+            )
+            stream_res = await service.synthesize_stream(stream_req)
+            chunks = [chunk async for chunk in stream_res.chunks]
+            self.assertGreater(len(b"".join(chunks)), 0)
+            self.assertEqual(stream_req.text, raw_text)
+            self.assertEqual(backend.stream_calls[-1][2], expected_synth_text)
+            for header_val in stream_res.headers.values():
+                self.assertNotIn("t\u00ecng", header_val)
+
+    async def test_service_covers_full_mahjong_ting_phrases_contrastive_and_arabic_tile_ranks(self) -> None:
+        clock = _DeterministicFakeClock(2000.0)
+        backend = _DirectStreamRecordingBackend(
+            self.registry,
+            clock=clock,
+            backend_name=BACKEND_QWEN3_CUSTOM_VOICE,
+        )
+        service = TtsService(backend=backend, registry=self.registry, clock_ms=clock)
+        service.startup()
+
+        colloquial_call = "\u53eb" + "听"
+        cases = [
+            ("还没听牌呢", "还没t\u00ecng牌呢"),
+            ("这巡听胡了", "这巡t\u00ecng胡了"),
+            (f"我早{colloquial_call}了", "我早\u53ebt\u00ecng了"),
+            ("卡听五条", "卡t\u00ecng五条"),
+            ("绝张听真刺激", "绝张t\u00ecng真刺激"),
+            ("还剩几个听张", "还剩几个t\u00ecng张"),
+            ("我都听了", "我都t\u00ecng了"),
+            ("你听了吗？", "你t\u00ecng了吗？"),
+            ("你听了没？", "你t\u00ecng了没？"),
+            ("这手听啥呢？", "这手t\u00ecng啥呢？"),
+            ("你听几张啊？", "你t\u00ecng几张啊？"),
+            ("我听三万和六万", "我t\u00ecng三万和六万"),
+            ("就听一张红中", "就t\u00ecng一张红中"),
+            ("听红中还是听白板？", "t\u00ecng红中还是t\u00ecng白板？"),
+            ("听对倒二筒和发财", "t\u00ecng对倒二筒和发财"),
+            ("先听后胡，胡/听分明", "先t\u00ecng后胡，胡/t\u00ecng分明"),
+            ("只听不胡可不行", "只t\u00ecng不胡可不行"),
+            ("单听3万", "单t\u00ecng三万"),
+            ("卡听5条", "卡t\u00ecng五条"),
+            ("我听8筒呢", "我t\u00ecng八筒呢"),
+            ("报听后听口不变，单听三万", "报t\u00ecng后t\u00ecng口不变，单t\u00ecng三万"),
+        ]
+
+        for idx, (raw_text, expected_synth_text) in enumerate(cases):
+            await service.synthesize(
+                SynthesizeRequest(
+                    request_id=f"mj-{idx}",
+                    persona_id="QuickHothead",
+                    mood="Smug",
+                    text=raw_text,
+                    format="wav",
+                    stream=False,
+                    deadline_ms=2500,
+                )
+            )
+            self.assertEqual(backend.calls[-1][2], expected_synth_text, msg=f"WAV mismatch for: {raw_text}")
+
+            stream_res = await service.synthesize_stream(
+                SynthesizeRequest(
+                    request_id=f"mj-stream-{idx}",
+                    persona_id="QuickHothead",
+                    mood="Smug",
+                    text=raw_text,
+                    format="pcm",
+                    stream=True,
+                    deadline_ms=2500,
+                )
+            )
+            _ = [chunk async for chunk in stream_res.chunks]
+            self.assertEqual(
+                backend.stream_calls[-1][2],
+                expected_synth_text,
+                msg=f"Stream mismatch for: {raw_text}",
+            )
+
+    async def test_service_preserves_everyday_ting_and_handles_mixed_sentences(self) -> None:
+        clock = _DeterministicFakeClock(3000.0)
+        backend = _DirectStreamRecordingBackend(
+            self.registry,
+            clock=clock,
+            backend_name=BACKEND_QWEN3_CUSTOM_VOICE,
+        )
+        service = TtsService(backend=backend, registry=self.registry, clock_ms=clock)
+        service.startup()
+
+        everyday_cases = [
+            "听哥一句，稳住别急。",
+            "听说你连庄了？",
+            "这把听你的！",
+            "听我的没错。",
+            "我听着呢。",
+            "听起来挺悬的。",
+            "这声音真好听！",
+            "太好听了！",
+            "这话说得可难听了。",
+            "刚才没听清你说啥。",
+            "别听他瞎说！",
+            "别听了，专注打牌。",
+            "我不听了！",
+            "刚才风太大，听不见。",
+            "听懂了吗？",
+            "听话，别乱点炮。",
+            "听从安排。",
+            "听完再说。",
+            "我听出来了。",
+            "听得清清楚楚。",
+            "真听不下去了。",
+            "听人劝吃饱饭。",
+            "听谁说的？",
+            "听了半天也没明白。",
+            "听了一句就懂了。",
+            "听了这话我可不服。",
+            "打听打听，刚才打了啥？",
+            "我都打听了。",
+            "偷听了半天。",
+            "我听3遍了。",
+            "听之任之，听天由命。",
+        ]
+
+        for idx, text in enumerate(everyday_cases):
+            await service.synthesize(
+                SynthesizeRequest(
+                    request_id=f"everyday-{idx}",
+                    persona_id="StubbornBlamer",
+                    mood="Deadpan",
+                    text=text,
+                    format="wav",
+                    stream=False,
+                    deadline_ms=2500,
+                )
+            )
+            self.assertEqual(backend.calls[-1][2], text, msg=f"Everyday WAV altered: {text}")
+
+        mixed_cases = [
+            (
+                "听哥一句，你刚上听别太得意，这把听口未必有我大！",
+                "听哥一句，你刚上t\u00ecng别太得意，这把t\u00ecng口未必有我大！",
+            ),
+            (
+                "听说你已经报听了？别听他吹，我这也快听牌了！",
+                "听说你已经报t\u00ecng了？别听他吹，我这也快t\u00ecng牌了！",
+            ),
+            (
+                "听起来你单听绝张很稳啊，可我早就听了！",
+                "听起来你单t\u00ecng绝张很稳啊，可我早就t\u00ecng了！",
+            ),
+            (
+                "没听清你说啥，你是听三万还是听五条？",
+                "没听清你说啥，你是t\u00ecng三万还是t\u00ecng五条？",
+            ),
+            (
+                "真好听啊，可惜你还没听牌呢！",
+                "真好听啊，可惜你还没t\u00ecng牌呢！",
+            ),
+            (
+                "别听了，快看对门都报听了！",
+                "别听了，快看对门都报t\u00ecng了！",
+            ),
+            (
+                "听说你听了？",
+                "听说你t\u00ecng了？",
+            ),
+            (
+                "听你的，我先不报听。",
+                "听你的，我先不报t\u00ecng。",
+            ),
+        ]
+
+        for idx, (raw_text, expected_synth_text) in enumerate(mixed_cases):
+            await service.synthesize(
+                SynthesizeRequest(
+                    request_id=f"mixed-wav-{idx}",
+                    persona_id="ChaosInstigator",
+                    mood="Mocking",
+                    text=raw_text,
+                    format="wav",
+                    stream=False,
+                    deadline_ms=2500,
+                )
+            )
+            self.assertEqual(backend.calls[-1][2], expected_synth_text, msg=f"Mixed WAV mismatch: {raw_text}")
+
+            stream_res = await service.synthesize_stream(
+                SynthesizeRequest(
+                    request_id=f"mixed-stream-{idx}",
+                    persona_id="ChaosInstigator",
+                    mood="Mocking",
+                    text=raw_text,
+                    format="pcm",
+                    stream=True,
+                    deadline_ms=2500,
+                )
+            )
+            _ = [chunk async for chunk in stream_res.chunks]
+            self.assertEqual(
+                backend.stream_calls[-1][2],
+                expected_synth_text,
+                msg=f"Mixed stream mismatch: {raw_text}",
+            )
+
+    async def test_backend_routing_extensibility_nfc_idempotency_and_openai_compat(self) -> None:
+        clock = _DeterministicFakeClock(4000.0)
+
+        # 1. qwen3-base-clone shares the Qwen3 inline NFC tìng rule
+        qwen_clone_backend = _DirectStreamRecordingBackend(
+            self.registry,
+            clock=clock,
+            backend_name=BACKEND_QWEN3_BASE_CLONE,
+        )
+        qwen_clone_service = TtsService(
+            backend=qwen_clone_backend,
+            registry=self.registry,
+            clock_ms=clock,
+        )
+        qwen_clone_service.startup()
+        await qwen_clone_service.synthesize(
+            SynthesizeRequest(
+                request_id="clone-1",
+                persona_id="QuickHothead",
+                mood="Smug",
+                text="我听牌了",
+                deadline_ms=2500,
+            )
+        )
+        self.assertEqual(qwen_clone_backend.calls[-1][2], "我t\u00ecng牌了")
+        self.assertTrue(unicodedata.is_normalized("NFC", qwen_clone_backend.calls[-1][2]))
+
+        # 2. cosyvoice3 and unknown backends pass through untouched by default
+        for passthrough_backend_name in (BACKEND_COSYVOICE3, "fake-tts"):
+            passthrough_backend = _DirectStreamRecordingBackend(
+                self.registry,
+                clock=clock,
+                backend_name=passthrough_backend_name,
+            )
+            passthrough_service = TtsService(
+                backend=passthrough_backend,
+                registry=self.registry,
+                clock_ms=clock,
+            )
+            passthrough_service.startup()
+            await passthrough_service.synthesize(
+                SynthesizeRequest(
+                    request_id=f"pass-{passthrough_backend_name}",
+                    persona_id="QuickHothead",
+                    mood="Smug",
+                    text="单听3万",
+                    deadline_ms=2500,
+                )
+            )
+            self.assertEqual(passthrough_backend.calls[-1][2], "单听3万")
+
+        # 3. Declarative extensibility: add per-backend rule + new polyphone + NFD->NFC normalization
+        custom_rules = (
+            *DEFAULT_PRONUNCIATION_RULES,
+            PronunciationRule(
+                rule_id="cosyvoice3_ting_demo",
+                target="听",
+                context_patterns=(r"(?P<target>听)牌",),
+                backend_replacements={BACKEND_COSYVOICE3: "[t][ing4]"},
+            ),
+            PronunciationRule(
+                rule_id="nfd_polyphone_demo",
+                target="长",
+                context_patterns=(r"(?P<target>长)庄",),
+                backend_replacements={BACKEND_QWEN3_CUSTOM_VOICE: "cha\u0301ng"},
+            ),
+        )
+        custom_preprocessor = PronunciationPreprocessor(rules=custom_rules)
+
+        cosy_backend = _DirectStreamRecordingBackend(
+            self.registry,
+            clock=clock,
+            backend_name=BACKEND_COSYVOICE3,
+        )
+        cosy_service = TtsService(
+            backend=cosy_backend,
+            registry=self.registry,
+            clock_ms=clock,
+            pronunciation_preprocessor=custom_preprocessor,
+        )
+        cosy_service.startup()
+        await cosy_service.synthesize(
+            SynthesizeRequest(
+                request_id="cosy-custom",
+                persona_id="TeaSarcasm",
+                mood="Mocking",
+                text="我听牌了",
+                deadline_ms=2500,
+            )
+        )
+        self.assertEqual(cosy_backend.calls[-1][2], "我[t][ing4]牌了")
+
+        qwen_custom_backend = _DirectStreamRecordingBackend(
+            self.registry,
+            clock=clock,
+            backend_name=BACKEND_QWEN3_CUSTOM_VOICE,
+        )
+        qwen_custom_service = TtsService(
+            backend=qwen_custom_backend,
+            registry=self.registry,
+            clock_ms=clock,
+            pronunciation_preprocessor=custom_preprocessor,
+        )
+        qwen_custom_service.startup()
+        await qwen_custom_service.synthesize(
+            SynthesizeRequest(
+                request_id="qwen-nfd",
+                persona_id="TiltedMaster",
+                mood="Deadpan",
+                text="长庄听牌了",
+                deadline_ms=2500,
+            )
+        )
+        rewritten = qwen_custom_backend.calls[-1][2]
+        self.assertEqual(rewritten, "ch\u00e1ng庄t\u00ecng牌了")
+        self.assertTrue(unicodedata.is_normalized("NFC", rewritten))
+
+        # 4. Idempotency & OpenAI /v1/audio/speech compatibility path
+        await qwen_custom_service.synthesize_openai_speech(
+            voice="Eric",
+            input_text="你报听了？",
+            response_format="wav",
+        )
+        self.assertEqual(qwen_custom_backend.calls[-1][2], f"你报{QWEN3_TING_4TH_TONE}了？")
+
+        await qwen_custom_service.synthesize(
+            SynthesizeRequest(
+                request_id="idempotent",
+                persona_id="QuickHothead",
+                mood="Smug",
+                text=f"我{QWEN3_TING_4TH_TONE}牌了",
+                deadline_ms=2500,
+            )
+        )
+        self.assertEqual(qwen_custom_backend.calls[-1][2], f"我{QWEN3_TING_4TH_TONE}牌了")
+
+        # 5. Invalid rule definitions fail fast
+        with self.assertRaises(ValueError):
+            PronunciationPreprocessor(
+                rules=(
+                    PronunciationRule(
+                        rule_id="",
+                        target="听",
+                        context_patterns=(r"(?P<target>听)牌",),
+                        backend_replacements={BACKEND_QWEN3_CUSTOM_VOICE: QWEN3_TING_4TH_TONE},
+                    ),
+                )
+            )
+        with self.assertRaises(ValueError):
+            PronunciationPreprocessor(
+                rules=(
+                    PronunciationRule(
+                        rule_id="empty_target",
+                        target="",
+                        context_patterns=(r"(?P<target>听)牌",),
+                        backend_replacements={BACKEND_QWEN3_CUSTOM_VOICE: QWEN3_TING_4TH_TONE},
+                    ),
+                )
+            )
+
+
 class FastApiAppWiringTests(unittest.TestCase):
     def test_app_and_main_compile_cleanly_and_declare_expected_routes(self) -> None:
         app_path = SERVER_DIR / "app.py"
         main_path = SERVER_DIR / "__main__.py"
+        pronunciation_path = SERVER_DIR / "pronunciation.py"
         with tempfile.TemporaryDirectory() as tmp_dir:
             py_compile.compile(str(app_path), cfile=str(pathlib.Path(tmp_dir) / "app.pyc"), doraise=True)
             py_compile.compile(str(main_path), cfile=str(pathlib.Path(tmp_dir) / "main.pyc"), doraise=True)
+            py_compile.compile(
+                str(pronunciation_path),
+                cfile=str(pathlib.Path(tmp_dir) / "pronunciation.pyc"),
+                doraise=True,
+            )
 
         source = app_path.read_text(encoding="utf-8")
         self.assertIn("/health", source)
@@ -1435,6 +1881,51 @@ class FastApiAppWiringTests(unittest.TestCase):
                 },
             )
             self.assertEqual(stream_expired_resp.status_code, 408)
+
+        # Pronunciation preprocessing HTTP contract on qwen3-custom-voice (WAV + streaming PCM)
+        qwen_backend = _DirectStreamRecordingBackend(
+            registry,
+            clock=clock,
+            backend_name=BACKEND_QWEN3_CUSTOM_VOICE,
+        )
+        qwen_service = TtsService(backend=qwen_backend, registry=registry, clock_ms=clock)
+        qwen_app = create_app(qwen_service)
+        with TestClient(qwen_app) as qwen_client:
+            wav_pron = qwen_client.post(
+                "/v1/tts/synthesize",
+                json={
+                    "request_id": "fastapi-pron-wav",
+                    "persona_id": "QuickHothead",
+                    "mood": "Smug",
+                    "text": "听哥一句，你刚上听别太得意，这把听口未必有我大！",
+                    "format": "wav",
+                    "stream": False,
+                    "deadline_ms": 2500,
+                },
+            )
+            self.assertEqual(wav_pron.status_code, 200)
+            self.assertEqual(
+                qwen_backend.calls[-1][2],
+                "听哥一句，你刚上t\u00ecng别太得意，这把t\u00ecng口未必有我大！",
+            )
+
+            stream_pron = qwen_client.post(
+                "/v1/tts/synthesize",
+                json={
+                    "request_id": "fastapi-pron-stream",
+                    "persona_id": "TeaSarcasm",
+                    "mood": "Mocking",
+                    "text": "听说你报听了？我单听3万！",
+                    "format": "pcm",
+                    "stream": True,
+                    "deadline_ms": 2500,
+                },
+            )
+            self.assertEqual(stream_pron.status_code, 200)
+            self.assertEqual(
+                qwen_backend.stream_calls[-1][2],
+                "听说你报t\u00ecng了？我单t\u00ecng三万！",
+            )
 
 
 if __name__ == "__main__":

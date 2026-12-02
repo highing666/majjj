@@ -11,6 +11,7 @@ from typing import AsyncIterator, Callable, Dict, Optional, Tuple, TypeVar
 from audio import DEFAULT_CHANNELS, compute_duration_ms, encode_wav_pcm16
 from backends import TtsBackend
 from personas import PersonaRegistry, PersonaValidationError, SynthesisVoicePlan
+from pronunciation import DEFAULT_PRONUNCIATION_PREPROCESSOR, PronunciationPreprocessor
 from vram_guard import (
     DEFAULT_MAX_NEW_TOKENS,
     DEFAULT_STREAM_CHUNK_SIZE,
@@ -181,14 +182,26 @@ class TtsService:
         max_new_tokens: int = DEFAULT_MAX_NEW_TOKENS,
         stream_chunk_size: int = DEFAULT_STREAM_CHUNK_SIZE,
         clock_ms: Callable[[], float] = _default_clock_ms,
+        pronunciation_preprocessor: Optional[PronunciationPreprocessor] = None,
     ) -> None:
         self.backend = backend
         self.registry = registry
         self.max_new_tokens = clamp_max_new_tokens(max_new_tokens)
         self.stream_chunk_size = validate_stream_chunk_size(stream_chunk_size)
         self._clock_ms = clock_ms
+        self._pronunciation_preprocessor = (
+            pronunciation_preprocessor
+            if pronunciation_preprocessor is not None
+            else DEFAULT_PRONUNCIATION_PREPROCESSOR
+        )
         self._gpu_semaphore = asyncio.Semaphore(1)
         self._queue_depth = 0
+
+    def _prepare_synthesis_text(self, text: str) -> str:
+        return self._pronunciation_preprocessor.preprocess(
+            text,
+            backend_name=self.backend.backend_name,
+        )
 
     @property
     def queue_depth(self) -> int:
@@ -308,7 +321,7 @@ class TtsService:
             req,
             lambda plan, text: self.backend.synthesize(
                 plan,
-                text,
+                self._prepare_synthesis_text(text),
                 max_new_tokens=self.max_new_tokens,
             ),
         )
@@ -420,7 +433,7 @@ class TtsService:
             try:
                 stream_iter = self.backend.synthesize_stream(
                     plan,
-                    text,
+                    self._prepare_synthesis_text(text),
                     max_new_tokens=self.max_new_tokens,
                     chunk_size=self.stream_chunk_size,
                     cancel_event=cancel_event,
