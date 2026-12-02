@@ -252,6 +252,18 @@ test('deploy-tts-server.ps1 sets up isolated uv green directory, pluggable backe
   assert.match(content, /\buv\b/, 'must manage isolated Python venv with uv');
   assert.ok(content.includes('Prefer No Sysmem Fallback'), 'must remind operator of Guardrail #1 NVIDIA Control Panel setting');
   assert.doesNotMatch(content, /pip\s+install[^\n]*flash-attn/i, 'must not install flash-attn on Windows');
+
+  const serverDir = path.join(windowsTtsDir, 'server');
+  const runtimeServerFiles = fs
+    .readdirSync(serverDir)
+    .filter((name) => (name.endsWith('.py') || name.endsWith('.json')) && !name.startsWith('test_'))
+    .sort();
+  for (const filename of runtimeServerFiles) {
+    assert.ok(
+      content.includes(`'${filename}'`),
+      `deploy-tts-server.ps1 $ServerFiles allowlist missing runtime server file ${filename}`,
+    );
+  }
 });
 
 test('start-tts-server.ps1 enforces detached Win32_Process launch, port 8081, backend swap, and VRAM guardrails #2-#4', () => {

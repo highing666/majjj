@@ -107,6 +107,7 @@ function Sync-CompanionFiles {
             'backends.py',
             'personas.json',
             'personas.py',
+            'pronunciation.py',
             'service.py',
             'vram_guard.py'
         )
