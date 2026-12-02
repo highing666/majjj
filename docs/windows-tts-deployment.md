@@ -212,6 +212,7 @@ pwsh -File E:\majjj-tts\start-tts-server.ps1 -RootDir E:\majjj-tts -Backend qwen
 | 5 位`牌友角色`音色辨识度盲听 | 5 角色一耳可辨、音色无漂移 | 已对 30 条 WAV（`E:\majjj-tts\logs\blind-listen\`）人工盲听验收，完成度高、5 角色清晰可辨 | `[x]` |
 | 6 档`牌友情绪`盲听区分度 | `Smug / Mocking / Tilted / Nervous / Plotting / Deadpan` 张力达标 | 已对 6 档情绪人工盲听验收，情绪反应明显达标，正式锁定 `qwen3-custom-voice` | `[x]` |
 | 流式 Raw PCM16 真增量吐流（`ADR-0016` / Spec `#112`，`2026-11-28`） | `MAJJJ_TTS_STREAM_CHUNK_SIZE=6` 亚秒级 TTFA、偶数字节对齐、断连早停与共驻总显存 `≤ 10,800 MiB` | `smoke-test.ps1 -SkipMatrix -SkipStress` 实测：**TTFA `302.4–362.9 ms`（均值 `335.9 ms`）** vs 整句 `2,658.7–3,509.5 ms`、`32–44` 块、`MaxGap 243.6–251.8 ms`；双开 `nvidia-smi` 总显存 `9,976 / 12,288 MiB`（TTS `reserved=2,510 MiB`）；Mac 局域网中途断流后 `< 450 ms` 恢复 `queue_depth=0`；`BENDER` venv 离线/FastAPI 单测 `29/29` 全过 | `[x]` |
+| 麻将「听（tìng）」发音可控性实机冒烟（Spec `#153` / `#154`，`2026-12-02`） | 在不改牌桌展示文本前提下验证麻将四声 `tìng` 与日常一声 `tīng` 可控分离，且不破坏共驻显存护栏 | `BENDER` 线上 `Qwen3-TTS-12Hz-0.6B-CustomVoice` 实测 85 条（非流式 WAV + 流式 Raw PCM，覆盖 5 位`牌友角色`与真实情绪）：原始文本、`instruct_override`、繁体「聽」、顿号停顿、注音与「汉字+括号拼音」均无效或畸变；`ting4` 在流式路径触发把 `4` 误读为「四」（`报ting4` 念成「报疼四」）；**直接内联带调拼音替换 `tìng` 稳定生效**（Round 3 线上流式 18/18 全过，TTFA `316–576 ms` / 均值 `~388 ms`，混句一声/四声零误伤）；压测后 `nvidia-smi` 总显存 `10,094 / 12,288 MiB`（TTS `allocated=2,326 MiB` / `reserved=2,762 MiB`，`queue_depth=0`） | `[x]` |
 
 ---
 
