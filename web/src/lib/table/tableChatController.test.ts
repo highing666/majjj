@@ -3,10 +3,12 @@ import {
   countTableChatChars,
   createTableChatController,
   formatTableChatCooldownSeconds,
+  isTableChatFocusBlockedTarget,
   sanitizeTableChatText,
   shouldFocusTableChatOnKey,
   TABLE_CHAT_COOLDOWN_MS,
   TABLE_CHAT_MAX_CHARS,
+  type InteractiveKeyTargetLike,
 } from "./tableChatController";
 
 describe("tableChatController", () => {
@@ -115,5 +117,73 @@ describe("tableChatController", () => {
     expect(shouldFocusTableChatOnKey("Enter", { ...baseCtx, isCompact: true })).toBe(false);
     expect(shouldFocusTableChatOnKey("Enter", { ...baseCtx, isComposing: true })).toBe(false);
     expect(shouldFocusTableChatOnKey("Enter", { ...baseCtx, hasModifier: true })).toBe(false);
+  });
+
+  it("does not hijack bare Enter when a button, link, summary, ARIA interactive element, or input is focused", () => {
+    const baseCtx = {
+      disabled: false,
+      hasModalOpen: false,
+      isInputFocused: false,
+      isCompact: false,
+      isComposing: false,
+      hasModifier: false,
+    };
+
+    const blockedTargets: Array<[string, InteractiveKeyTargetLike]> = [
+      ["button", { tagName: "BUTTON" }],
+      ["anchor", { tagName: "A" }],
+      ["summary", { tagName: "SUMMARY" }],
+      ["input", { tagName: "INPUT" }],
+      ["select", { tagName: "SELECT" }],
+      ["textarea", { tagName: "TEXTAREA" }],
+      ["contentEditable", { tagName: "DIV", isContentEditable: true }],
+      [
+        'role="button"',
+        {
+          tagName: "DIV",
+          getAttribute: (name) => (name === "role" ? "button" : null),
+        },
+      ],
+      [
+        'role="link"',
+        {
+          tagName: "SPAN",
+          getAttribute: (name) => (name === "role" ? "link" : null),
+        },
+      ],
+      [
+        "child inside button via closest()",
+        {
+          tagName: "SPAN",
+          closest: (selector) => (selector.includes("button") ? {} : null),
+        },
+      ],
+    ];
+
+    for (const [label, target] of blockedTargets) {
+      expect(isTableChatFocusBlockedTarget(target), `${label} blocked`).toBe(true);
+      expect(
+        shouldFocusTableChatOnKey("Enter", { ...baseCtx, target }),
+        `target=${label} must not be hijacked by bare Enter`,
+      ).toBe(false);
+      expect(
+        shouldFocusTableChatOnKey("Enter", {
+          ...baseCtx,
+          target: { tagName: "BODY" },
+          activeElement: target,
+        }),
+        `activeElement=${label} must not be hijacked by bare Enter`,
+      ).toBe(false);
+    }
+
+    expect(isTableChatFocusBlockedTarget({ tagName: "BODY" })).toBe(false);
+    expect(isTableChatFocusBlockedTarget({ tagName: "CANVAS" })).toBe(false);
+    expect(
+      shouldFocusTableChatOnKey("Enter", {
+        ...baseCtx,
+        target: { tagName: "CANVAS" },
+        activeElement: { tagName: "BODY" },
+      }),
+    ).toBe(true);
   });
 });

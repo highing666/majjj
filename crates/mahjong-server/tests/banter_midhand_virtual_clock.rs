@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use common::{
     no_reaction_wall, pump_ai_turn, start_solo_east_table, tile, tiles, yield_tasks, PlannedReply,
-    ScriptedLlmClient, VirtualClient,
+    RecordingTtsClient, ScriptedLlmClient, VirtualClient,
 };
 use mahjong_ai::DecisionBudget;
 use mahjong_core::{
@@ -21,10 +21,6 @@ use mahjong_server::pacing::PacingMode;
 use mahjong_server::persona::{PersonaId, PersonaMood};
 use mahjong_server::protocol::{ClientMessage, ServerMessage, TablePace, TablePhase};
 use mahjong_server::session::{BoxedWallProvider, TableOptions, TableRuntime, WallProviderFactory};
-use mahjong_server::tts::{
-    PcmAudioFormat, TtsAudioOutput, TtsAudioStream, TtsClient, TtsError, TtsFuture,
-    TtsHealthStatus, TtsSynthesisRequest, DEFAULT_TTS_SAMPLE_RATE,
-};
 use tokio::sync::Notify;
 
 const DEFAULT_MIDHAND_PERSONAS: [PersonaId; 3] = [
@@ -2263,62 +2259,6 @@ async fn timeout_transport_error_and_stale_drop_release_single_slot_and_drain_pe
     }
 }
 
-#[derive(Debug, Default)]
-struct RecordingTtsClient {
-    captured: std::sync::Mutex<Vec<TtsSynthesisRequest>>,
-}
-
-impl RecordingTtsClient {
-    fn captured(&self) -> Vec<TtsSynthesisRequest> {
-        self.captured.lock().expect("tts lock").clone()
-    }
-}
-
-impl TtsClient for RecordingTtsClient {
-    fn endpoint(&self) -> &str {
-        "http://recording-tts.local:8081"
-    }
-
-    fn health_check(&self) -> TtsFuture<'_, Result<TtsHealthStatus, TtsError>> {
-        Box::pin(async {
-            Ok(TtsHealthStatus {
-                endpoint: "http://recording-tts.local:8081".to_string(),
-                backend: Some("mock".to_string()),
-                model: Some("mock-tts".to_string()),
-            })
-        })
-    }
-
-    fn synthesize(
-        &self,
-        request: TtsSynthesisRequest,
-    ) -> TtsFuture<'_, Result<TtsAudioOutput, TtsError>> {
-        self.captured.lock().expect("tts lock").push(request);
-        Box::pin(async {
-            Ok(TtsAudioOutput {
-                wav_bytes: Vec::new(),
-                duration_ms: 100,
-            })
-        })
-    }
-
-    fn synthesize_stream(
-        &self,
-        request: TtsSynthesisRequest,
-    ) -> TtsFuture<'_, Result<TtsAudioStream, TtsError>> {
-        self.captured.lock().expect("tts lock").push(request);
-        Box::pin(async {
-            let chunk: Result<hyper::body::Bytes, TtsError> =
-                Ok(hyper::body::Bytes::from_static(&[0u8; 64]));
-            let stream = futures_util::stream::iter(vec![chunk]);
-            Ok(TtsAudioStream {
-                format: PcmAudioFormat::mono(DEFAULT_TTS_SAMPLE_RATE),
-                chunks: Box::pin(stream),
-            })
-        })
-    }
-}
-
 #[tokio::test(start_paused = true)]
 async fn dedup_allows_repeated_short_catchphrases_within_four_effective_chars() {
     let wall = no_reaction_wall();
@@ -2421,7 +2361,7 @@ async fn dedup_silently_downgrades_exact_and_near_duplicate_long_lines_preservin
             wall.clone(),
         )))
     });
-    let tts = Arc::new(RecordingTtsClient::default());
+    let tts = RecordingTtsClient::new();
 
     let llm = ScriptedLlmClient::from_replies(vec![
         // Match 1, Emote 1 (opener): first occurrence -> MUST broadcast + trigger TTS.

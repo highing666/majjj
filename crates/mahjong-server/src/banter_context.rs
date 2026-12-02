@@ -41,16 +41,52 @@ const MAX_CHRONICLE_HANDS_IN_PROMPT: usize = 12;
 /// Maximum recent per-turn trajectory steps kept for each AI seat within a single hand.
 const MAX_TRAJECTORY_STEPS: usize = 6;
 
+/// All 4 seats ordered from `observer`'s perspective (`自家`, `下家`, `对门`, `上家`)
+/// paired with their canonical Chinese relative relation label (`GLOSSARY.md`).
+#[must_use]
+pub fn relative_seat_labels(observer: Seat) -> [(&'static str, Seat); 4] {
+    let base = observer.index();
+    [
+        ("自家", Seat::ALL[base]),
+        ("下家", Seat::ALL[(base + 1) % 4]),
+        ("对门", Seat::ALL[(base + 2) % 4]),
+        ("上家", Seat::ALL[(base + 3) % 4]),
+    ]
+}
+
+/// The 3 opponent seats ordered from `observer`'s perspective (`下家`, `对门`, `上家`).
+#[must_use]
+pub fn relative_opponent_labels(observer: Seat) -> [(&'static str, Seat); 3] {
+    let [_, next, across, prev] = relative_seat_labels(observer);
+    [next, across, prev]
+}
+
 /// Relative table direction from `speaker`'s first-person perspective (`GLOSSARY.md`).
 #[must_use]
 pub fn relative_relation_zh(speaker: Seat, target: Seat) -> &'static str {
     let diff = (target.index() + 4 - speaker.index()) % 4;
-    match diff {
-        0 => "自家",
-        1 => "下家",
-        2 => "对门",
-        _ => "上家",
+    relative_seat_labels(speaker)[diff].0
+}
+
+/// Wraps human `TableChat` (`牌桌插话`) text inside the anti-injection `<<<「...」>>>` prompt
+/// boundary while neutralizing breakout characters (`「`, `」`, `<`, `>`) so player text cannot
+/// close the outer delimiter early or inject angle-bracket tags (`TableChatBroadcast.text` stays
+/// verbatim).
+#[must_use]
+pub fn format_quoted_table_chat(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 16);
+    out.push_str("<<<「");
+    for ch in text.chars() {
+        match ch {
+            '「' => out.push('『'),
+            '」' => out.push('』'),
+            '<' => out.push('＜'),
+            '>' => out.push('＞'),
+            other => out.push(other),
+        }
     }
+    out.push_str("」>>>");
+    out
 }
 
 /// Returns a seat's natural display name without appending mechanical direction brackets.
@@ -527,13 +563,7 @@ pub fn format_public_table_portrait(
 }
 
 fn relative_seat_order(speaker: Seat) -> [Seat; 4] {
-    let base = speaker.index();
-    [
-        Seat::ALL[base],
-        Seat::ALL[(base + 1) % 4],
-        Seat::ALL[(base + 2) % 4],
-        Seat::ALL[(base + 3) % 4],
-    ]
+    relative_seat_labels(speaker).map(|(_, seat)| seat)
 }
 
 /// Opening-hand quality snapshot captured at `HandStarted` for one AI seat.
@@ -876,7 +906,11 @@ impl TableTranscript {
                     format_mood_zh(*mood)
                 ),
                 TranscriptEntryKind::TableChat { text } => {
-                    format!("[{}] {rel} {name} 插话：<<<「{text}」>>>", entry.anchor)
+                    format!(
+                        "[{}] {rel} {name} 插话：{}",
+                        entry.anchor,
+                        format_quoted_table_chat(text)
+                    )
                 }
             };
             BanterHistoryMessage::user(line)
@@ -971,8 +1005,9 @@ impl TableTranscript {
                 };
                 let _ = write!(
                     out,
-                    "\n- [{}] {rel} {name}：<<<「{}」>>>",
-                    item.anchor, item.text
+                    "\n- [{}] {rel} {name}：{}",
+                    item.anchor,
+                    format_quoted_table_chat(&item.text)
                 );
             }
         }

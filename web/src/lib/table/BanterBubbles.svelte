@@ -6,7 +6,6 @@
   } from "../presentation/presentationQueue";
   import type { PlayerView } from "../protocol/generated/PlayerView";
   import type { TableSnapshot } from "../protocol/generated/TableSnapshot";
-  import { getPersonaMeta, getPersonaMoodMeta } from "../protocol/personas";
   import { ALL_SEATS, seatIndex, seatRelativeSlot } from "../protocol/seats";
   import {
     computeBanterBubbleAnchor,
@@ -15,6 +14,7 @@
   } from "./banterLayout";
   import {
     isBubbleActivelySpeaking,
+    resolveBubbleDisplayMeta,
     shouldShowBubbleText,
   } from "./banterVisibility";
   import type { TableLayout } from "./layout";
@@ -63,36 +63,19 @@
       const seatInfo = snapshot.seats[seatIndex(seat)];
       const slot = seatRelativeSlot(playerView.viewer, seat);
       const anchor = computeBanterBubbleAnchor(tableLayout, slot);
-      const speaking = isBubbleActivelySpeaking(bubble, activeBanterVoice);
-      if (
-        bubble.kind === "banter" &&
-        bubble.personaId !== null &&
-        bubble.mood !== null
-      ) {
-        const personaMeta = getPersonaMeta(bubble.personaId);
-        const moodMeta = getPersonaMoodMeta(bubble.mood);
-        items.push({
-          bubble,
-          anchor,
-          speakerName: seatInfo.nickname.trim() || personaMeta.name,
-          accentHex: personaMeta.accentHex,
-          moodShortLabel: moodMeta.shortLabel,
-          moodBadgeBg: moodMeta.badgeBg,
-          moodBadgeFg: moodMeta.badgeFg,
-          speaking,
-        });
-      } else {
-        items.push({
-          bubble,
-          anchor,
-          speakerName: seatInfo.nickname.trim() || "玩家",
-          accentHex: "#F5BE58",
-          moodShortLabel: "插话",
-          moodBadgeBg: "#F5BE58",
-          moodBadgeFg: "#181A20",
-          speaking: false,
-        });
-      }
+      const meta = resolveBubbleDisplayMeta(bubble, seatInfo);
+      items.push({
+        bubble,
+        anchor,
+        speakerName: meta.speakerName,
+        accentHex: meta.accentHex,
+        moodShortLabel: meta.moodShortLabel,
+        moodBadgeBg: meta.moodBadgeBg,
+        moodBadgeFg: meta.moodBadgeFg,
+        speaking: meta.isAiPersona
+          ? isBubbleActivelySpeaking(bubble, activeBanterVoice)
+          : false,
+      });
     }
     return items;
   });

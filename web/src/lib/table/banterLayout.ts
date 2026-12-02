@@ -1,5 +1,5 @@
 import {
-  TABLE_CHAT_DOCK_METRICS,
+  computeTableChatDockHeight,
   isCompactTableChatViewport,
   type Rect,
   type TableLayout,
@@ -214,8 +214,6 @@ export function computeBanterBubbleAnchor(
   };
 }
 
-const TABLE_CHAT_DESKTOP_HEIGHT = TABLE_CHAT_DOCK_METRICS.desktopHeight;
-const TABLE_CHAT_COMPACT_BTN_HEIGHT = TABLE_CHAT_DOCK_METRICS.compactHeight;
 const TABLE_CHAT_COMPACT_BTN_WIDTH = 84;
 const TABLE_CHAT_DRAWER_HEIGHT = 44;
 
@@ -233,11 +231,12 @@ export function isCompactTableChatDock(layout: TableLayout): boolean {
  */
 export function computeTableChatDockRect(layout: TableLayout): Rect {
   const bounds = resolveSafeOverlayBounds(layout);
-  const compact = isCompactTableChatDock(layout);
+  const dockInput = toTableChatDockInput(layout);
+  const compact = isCompactTableChatViewport(dockInput);
+  const height = computeTableChatDockHeight(dockInput);
 
   if (layout.height > layout.width) {
     const width = Math.min(TABLE_CHAT_COMPACT_BTN_WIDTH, bounds.width);
-    const height = TABLE_CHAT_COMPACT_BTN_HEIGHT;
     const maxBottom =
       Math.min(
         layout.badges.bottom.y,
@@ -261,7 +260,6 @@ export function computeTableChatDockRect(layout: TableLayout): Rect {
       68,
       availWingWidth,
     );
-    const height = TABLE_CHAT_COMPACT_BTN_HEIGHT;
     const x = clamp(maxWingRight - width, bounds.left, bounds.right - width);
     const y = clamp(bounds.bottom - height, bounds.top, bounds.bottom - height);
     return { x, y, width, height };
@@ -272,7 +270,6 @@ export function computeTableChatDockRect(layout: TableLayout): Rect {
     160,
     Math.max(160, bounds.right - layout.rightWing.x),
   );
-  const height = TABLE_CHAT_DESKTOP_HEIGHT;
   const x = clamp(layout.rightWing.x, bounds.left, bounds.right - width);
   const y = clamp(bounds.bottom - height, bounds.top, bounds.bottom - height);
   return { x, y, width, height };

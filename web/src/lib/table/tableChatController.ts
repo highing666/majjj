@@ -1,3 +1,7 @@
+import {
+  isEditableElement,
+  type KeyEventTargetLike,
+} from "../platform/viewportDisplay";
 import type { PresentationScheduler } from "../presentation/presentationQueue";
 
 export const TABLE_CHAT_MAX_CHARS = 40;
@@ -34,13 +38,75 @@ export interface TableChatController {
   dispose(): void;
 }
 
+export interface InteractiveKeyTargetLike extends KeyEventTargetLike {
+  readonly getAttribute?: (name: string) => string | null;
+  readonly closest?: (selector: string) => unknown;
+}
+
 export interface TableChatFocusKeyContext {
   readonly disabled: boolean;
   readonly hasModalOpen: boolean;
-  readonly isInputFocused: boolean;
+  readonly isInputFocused?: boolean;
+  readonly target?: InteractiveKeyTargetLike | null;
+  readonly activeElement?: InteractiveKeyTargetLike | null;
   readonly isCompact: boolean;
   readonly isComposing: boolean;
   readonly hasModifier: boolean;
+}
+
+const INTERACTIVE_FOCUS_TAGS = new Set([
+  "BUTTON",
+  "A",
+  "SUMMARY",
+  "OPTION",
+]);
+
+const INTERACTIVE_FOCUS_ROLES = new Set([
+  "button",
+  "link",
+  "menuitem",
+  "menuitemcheckbox",
+  "menuitemradio",
+  "option",
+  "tab",
+  "switch",
+  "checkbox",
+  "radio",
+  "combobox",
+  "textbox",
+  "searchbox",
+  "spinbutton",
+  "slider",
+]);
+
+const INTERACTIVE_ANCESTOR_SELECTOR =
+  'button, a, summary, input, select, textarea, [contenteditable=""], [contenteditable="true"], [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="option"], [role="tab"], [role="switch"], [role="checkbox"], [role="radio"], [role="combobox"], [role="textbox"], [role="searchbox"], [role="spinbutton"], [role="slider"]';
+
+/**
+ * Returns `true` when `target` is a text input or interactive control (or inside one)
+ * whose native/ARIA `Enter` activation must not be hijacked by the desktop TableChat shortcut.
+ */
+export function isTableChatFocusBlockedTarget(
+  target: InteractiveKeyTargetLike | null | undefined,
+): boolean {
+  if (!target) {
+    return false;
+  }
+  if (isEditableElement(target)) {
+    return true;
+  }
+  const tag = target.tagName?.toUpperCase();
+  if (tag && INTERACTIVE_FOCUS_TAGS.has(tag)) {
+    return true;
+  }
+  const role = target.getAttribute?.("role")?.trim().toLowerCase();
+  if (role && INTERACTIVE_FOCUS_ROLES.has(role)) {
+    return true;
+  }
+  if (typeof target.closest === "function") {
+    return Boolean(target.closest(INTERACTIVE_ANCESTOR_SELECTOR));
+  }
+  return false;
 }
 
 const DEFAULT_TICK_MS = 200;
@@ -69,7 +135,8 @@ export function countTableChatChars(text: string): number {
 
 /**
  * Desktop wide keyboard shortcut: bare `Enter` focuses the persistent TableChat input
- * only when the table is active, no modal is open, no input is already focused, and no IME/modifiers are active.
+ * only when the table is active, no modal is open, no text input or interactive element
+ * (`target` or `activeElement`) is focused, and no IME/modifiers are active.
  */
 export function shouldFocusTableChatOnKey(
   key: string,
@@ -79,6 +146,8 @@ export function shouldFocusTableChatOnKey(
     ctx.disabled ||
     ctx.hasModalOpen ||
     ctx.isInputFocused ||
+    isTableChatFocusBlockedTarget(ctx.target) ||
+    isTableChatFocusBlockedTarget(ctx.activeElement) ||
     ctx.isCompact ||
     ctx.isComposing ||
     ctx.hasModifier

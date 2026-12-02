@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isEditableElement } from "../platform/viewportDisplay";
   import type { PlayerAction } from "../protocol/generated/PlayerAction";
   import type { PlayerView } from "../protocol/generated/PlayerView";
   import TileBadge from "./TileBadge.svelte";
@@ -36,13 +37,7 @@
 
   function handleKeyDown(event: KeyboardEvent): void {
     const target = event.target as HTMLElement | null;
-    const isInputFocused = Boolean(
-      target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "SELECT" ||
-          target.tagName === "TEXTAREA" ||
-          target.isContentEditable),
-    );
+    const isInputFocused = isEditableElement(target);
     const intent = resolveActionBarKeyIntent(items, event.key, {
       disabled,
       hasModalOpen,

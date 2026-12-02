@@ -205,16 +205,19 @@ function resolveMeldSourceFacedownIndex(
   slot: RelativeSlot,
   tileCount: 3 | 4,
 ): number | null {
-  const diff = (seatIndex(fromSeat) - seatIndex(ownerSeat) + 4) % 4;
   let ownerIdx: number;
-  if (diff === 3) {
-    ownerIdx = 0; // 上家
-  } else if (diff === 2) {
-    ownerIdx = 1; // 对门
-  } else if (diff === 1) {
-    ownerIdx = tileCount === 3 ? 2 : 3; // 下家
-  } else {
-    return null;
+  switch (seatRelativeSlot(ownerSeat, fromSeat)) {
+    case "left":
+      ownerIdx = 0; // 上家
+      break;
+    case "top":
+      ownerIdx = 1; // 对门
+      break;
+    case "right":
+      ownerIdx = tileCount === 3 ? 2 : 3; // 下家
+      break;
+    case "bottom":
+      return null;
   }
   const mirrored = slot === "top" || slot === "right";
   return mirrored ? tileCount - 1 - ownerIdx : ownerIdx;

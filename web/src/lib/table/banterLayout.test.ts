@@ -6,7 +6,11 @@ import {
   isCompactTableChatDock,
   rectToPercentStyle,
 } from "./banterLayout";
-import { computeTableLayout, type Rect } from "./layout";
+import {
+  computeTableChatDockHeight,
+  computeTableLayout,
+  type Rect,
+} from "./layout";
 import {
   ADR_0013_VIEWPORT_MATRIX,
   ADR_0017_SAFE_AREA_VIEWPORT_MATRIX,
@@ -70,6 +74,20 @@ describe("banterLayout — comic speech bubble anchors", () => {
     expect(isCompactTableChatDock(desktop)).toBe(false);
     expect(isCompactTableChatDock(phoneLandscape)).toBe(true);
     expect(isCompactTableChatDock(portrait)).toBe(true);
+
+    expect(computeTableChatDockRect(desktop).height).toBe(44);
+    expect(computeTableChatDockRect(phoneLandscape).height).toBe(34);
+    expect(computeTableChatDockRect(portrait).height).toBe(34);
+    for (const sample of [desktop, phoneLandscape, portrait]) {
+      expect(computeTableChatDockRect(sample).height).toBe(
+        computeTableChatDockHeight({
+          width: sample.width,
+          height: sample.height,
+          isShortLandscape: sample.isShortLandscape,
+          rightWingWidth: sample.rightWing.width,
+        }),
+      );
+    }
 
     const styleWithHeight = rectToPercentStyle(desktop, {
       x: 144,

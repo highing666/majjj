@@ -35,8 +35,7 @@
   });
 
   let chatState = $state<TableChatControllerState>(controller.getState());
-  let desktopInputEl = $state<HTMLInputElement | null>(null);
-  let mobileInputEl = $state<HTMLInputElement | null>(null);
+  let chatInputEl = $state<HTMLInputElement | null>(null);
 
   $effect(() => {
     const unsubscribe = controller.subscribe((next) => {
@@ -90,22 +89,17 @@
     disabled || chatState.onCooldown || !hasSendableDraft,
   );
 
-  function isElementTextInput(target: EventTarget | null): boolean {
-    const el = target as HTMLElement | null;
-    return Boolean(
-      el &&
-        (el.tagName === "INPUT" ||
-          el.tagName === "SELECT" ||
-          el.tagName === "TEXTAREA" ||
-          el.isContentEditable),
-    );
-  }
-
   function handleWindowKeyDown(event: KeyboardEvent): void {
+    const target = event.target as HTMLElement | null;
+    const activeElement =
+      typeof document !== "undefined"
+        ? (document.activeElement as HTMLElement | null)
+        : null;
     const shouldFocus = shouldFocusTableChatOnKey(event.key, {
       disabled,
       hasModalOpen,
-      isInputFocused: isElementTextInput(event.target),
+      target,
+      activeElement,
       isCompact,
       isComposing: event.isComposing,
       hasModifier:
@@ -115,7 +109,7 @@
       return;
     }
     event.preventDefault();
-    desktopInputEl?.focus();
+    chatInputEl?.focus();
   }
 
   function handleInputChange(event: Event): void {
@@ -123,13 +117,13 @@
     controller.setDraft(target.value);
   }
 
-  function handleSubmit(blurTarget: HTMLInputElement | null): void {
+  function handleSubmit(): void {
     if (disabled || chatState.onCooldown) {
       return;
     }
     const ok = controller.submit();
     if (ok) {
-      blurTarget?.blur();
+      chatInputEl?.blur();
     }
   }
 
@@ -142,16 +136,14 @@
       event.stopPropagation();
       if (mode === "mobile") {
         controller.closeDrawer();
-        mobileInputEl?.blur();
-      } else {
-        desktopInputEl?.blur();
       }
+      chatInputEl?.blur();
       return;
     }
     if (event.key === "Enter" && !event.isComposing) {
       event.preventDefault();
       event.stopPropagation();
-      handleSubmit(mode === "mobile" ? mobileInputEl : desktopInputEl);
+      handleSubmit();
     }
   }
 
@@ -161,16 +153,72 @@
     }
     controller.openDrawer();
     await tick();
-    mobileInputEl?.focus();
+    chatInputEl?.focus();
   }
 
   function handleCloseDrawer(): void {
     controller.closeDrawer();
-    mobileInputEl?.blur();
+    chatInputEl?.blur();
   }
 </script>
 
 <svelte:window onkeydown={handleWindowKeyDown} />
+
+{#snippet chatForm(mode: "desktop" | "mobile")}
+  <form
+    class="table-chat-bar"
+    class:table-chat-drawer-bar={mode === "mobile"}
+    onsubmit={(event) => {
+      event.preventDefault();
+      handleSubmit();
+    }}
+  >
+    <input
+      bind:this={chatInputEl}
+      class="table-chat-input"
+      type="text"
+      maxlength={TABLE_CHAT_MAX_CHARS}
+      enterkeyhint="send"
+      autocomplete="off"
+      spellcheck="false"
+      value={chatState.draft}
+      {disabled}
+      placeholder={chatState.onCooldown
+        ? `冷却 ${cooldownLabel}`
+        : mode === "desktop"
+          ? "插话… (Enter)"
+          : "说一句牌桌插话…"}
+      aria-label="输入牌桌插话"
+      oninput={handleInputChange}
+      onkeydown={(event) => handleInputKeyDown(event, mode)}
+    />
+    <button
+      class="table-chat-send-btn"
+      type="submit"
+      disabled={sendDisabled}
+      aria-label={chatState.onCooldown
+        ? `牌桌插话冷却 ${cooldownLabel}`
+        : "发送牌桌插话"}
+    >
+      {chatState.onCooldown ? cooldownLabel : "发送"}
+    </button>
+    {#if mode === "mobile"}
+      <button
+        class="table-chat-close-btn"
+        type="button"
+        aria-label="收起牌桌插话"
+        onclick={handleCloseDrawer}
+      >
+        ×
+      </button>
+    {/if}
+  </form>
+  {#if chatState.validationError}
+    <div class="table-chat-error" role="status" aria-live="polite">
+      {chatState.validationError}
+    </div>
+  {/if}
+{/snippet}
 
 {#if tableLayout}
   {#if !isCompact}
@@ -181,46 +229,7 @@
       role="group"
       aria-label="牌桌插话"
     >
-      <form
-        class="table-chat-bar"
-        onsubmit={(event) => {
-          event.preventDefault();
-          handleSubmit(desktopInputEl);
-        }}
-      >
-        <input
-          bind:this={desktopInputEl}
-          class="table-chat-input"
-          type="text"
-          maxlength={TABLE_CHAT_MAX_CHARS}
-          enterkeyhint="send"
-          autocomplete="off"
-          spellcheck="false"
-          value={chatState.draft}
-          {disabled}
-          placeholder={chatState.onCooldown
-            ? `冷却 ${cooldownLabel}`
-            : "插话… (Enter)"}
-          aria-label="输入牌桌插话"
-          oninput={handleInputChange}
-          onkeydown={(event) => handleInputKeyDown(event, "desktop")}
-        />
-        <button
-          class="table-chat-send-btn"
-          type="submit"
-          disabled={sendDisabled}
-          aria-label={chatState.onCooldown
-            ? `牌桌插话冷却 ${cooldownLabel}`
-            : "发送牌桌插话"}
-        >
-          {chatState.onCooldown ? cooldownLabel : "发送"}
-        </button>
-      </form>
-      {#if chatState.validationError}
-        <div class="table-chat-error" role="status" aria-live="polite">
-          {chatState.validationError}
-        </div>
-      {/if}
+      {@render chatForm("desktop")}
     </div>
   {:else}
     <div
@@ -251,47 +260,7 @@
         role="region"
         aria-label="牌桌插话输入"
       >
-        <form
-          class="table-chat-bar table-chat-drawer-bar"
-          onsubmit={(event) => {
-            event.preventDefault();
-            handleSubmit(mobileInputEl);
-          }}
-        >
-          <input
-            bind:this={mobileInputEl}
-            class="table-chat-input"
-            type="text"
-            maxlength={TABLE_CHAT_MAX_CHARS}
-            enterkeyhint="send"
-            autocomplete="off"
-            spellcheck="false"
-            value={chatState.draft}
-            {disabled}
-            placeholder={chatState.onCooldown
-              ? `冷却 ${cooldownLabel}`
-              : "说一句牌桌插话…"}
-            aria-label="输入牌桌插话"
-            oninput={handleInputChange}
-            onkeydown={(event) => handleInputKeyDown(event, "mobile")}
-          />
-          <button
-            class="table-chat-send-btn"
-            type="submit"
-            disabled={sendDisabled}
-            aria-label="发送牌桌插话"
-          >
-            {chatState.onCooldown ? cooldownLabel : "发送"}
-          </button>
-          <button
-            class="table-chat-close-btn"
-            type="button"
-            aria-label="收起牌桌插话"
-            onclick={handleCloseDrawer}
-          >
-            ×
-          </button>
-        </form>
+        {@render chatForm("mobile")}
       </div>
     {/if}
   {/if}
