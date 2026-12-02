@@ -199,41 +199,68 @@ export function resolveBaotingRiverSeq(
   return null;
 }
 
+function resolveMeldSourceFacedownIndex(
+  ownerSeat: Seat,
+  fromSeat: Seat,
+  slot: RelativeSlot,
+  tileCount: 3 | 4,
+): number | null {
+  const diff = (seatIndex(fromSeat) - seatIndex(ownerSeat) + 4) % 4;
+  let ownerIdx: number;
+  if (diff === 3) {
+    ownerIdx = 0; // 上家
+  } else if (diff === 2) {
+    ownerIdx = 1; // 对门
+  } else if (diff === 1) {
+    ownerIdx = tileCount === 3 ? 2 : 3; // 下家
+  } else {
+    return null;
+  }
+  const mirrored = slot === "top" || slot === "right";
+  return mirrored ? tileCount - 1 - ownerIdx : ownerIdx;
+}
+
 function mapMeldToRenderItem(
   meld: MeldView | RevealedMeld,
   pendingAddedKong: PendingAddedKong | null,
   seat: Seat | null,
+  slot: RelativeSlot | null,
 ): MeldRenderItem {
   const parsed = parseMeld(meld);
   switch (parsed.kind) {
     case "Pon": {
-      const { tile } = parsed;
+      const { tile, fromSeat } = parsed;
       const isPendingAdded =
         pendingAddedKong !== null &&
         seat !== null &&
         pendingAddedKong.seat === seat &&
         pendingAddedKong.tile === tile;
+      const facedownIdx =
+        seat !== null && slot !== null
+          ? resolveMeldSourceFacedownIndex(seat, fromSeat, slot, 3)
+          : null;
       return {
         kind: "Pon",
-        tiles: [
-          { tile, faceUp: true },
-          { tile, faceUp: true },
-          { tile, faceUp: true },
-        ],
+        tiles: [0, 1, 2].map((idx) => ({
+          tile,
+          faceUp: idx !== facedownIdx,
+        })),
         pendingAddedKong: isPendingAdded,
       };
     }
     case "ExposedKong":
     case "AddedKong": {
-      const { kind, tile } = parsed;
+      const { kind, tile, fromSeat } = parsed;
+      const facedownIdx =
+        seat !== null && slot !== null
+          ? resolveMeldSourceFacedownIndex(seat, fromSeat, slot, 4)
+          : null;
       return {
         kind,
-        tiles: [
-          { tile, faceUp: true },
-          { tile, faceUp: true },
-          { tile, faceUp: true },
-          { tile, faceUp: true },
-        ],
+        tiles: [0, 1, 2, 3].map((idx) => ({
+          tile,
+          faceUp: idx !== facedownIdx,
+        })),
         pendingAddedKong: false,
       };
     }
@@ -274,24 +301,29 @@ function mapMeldToRenderItem(
 }
 
 /**
- * Converts a seat's `MeldView` list into render slots, honoring viewer vs opponent `ConcealedKong`
- * visibility and highlighting unresolved `AddedKongAttempted` without finalizing the meld early.
+ * Converts a seat's `MeldView` list into render slots, marking Pon/ExposedKong/AddedKong source
+ * feeders with a facedown tile oriented to `slot`, honoring viewer vs opponent `ConcealedKong`
+ * visibility, and highlighting unresolved `AddedKongAttempted` without finalizing the meld early.
  */
 export function buildMeldRenderItems(
   melds: readonly MeldView[],
   pendingAddedKong: PendingAddedKong | null,
   seat: Seat,
+  slot: RelativeSlot = "bottom",
 ): MeldRenderItem[] {
-  return melds.map((meld) => mapMeldToRenderItem(meld, pendingAddedKong, seat));
+  return melds.map((meld) =>
+    mapMeldToRenderItem(meld, pendingAddedKong, seat, slot),
+  );
 }
 
 /**
- * Converts settlement `RevealedMeld` entries into render slots (all `ConcealedKong` tiles revealed).
+ * Converts settlement `RevealedMeld` entries into render slots (Pon/ExposedKong/AddedKong remain
+ * fully face-up; `ConcealedKong` reveals its tile).
  */
 export function buildRevealedMeldItems(
   melds: readonly RevealedMeld[],
 ): MeldRenderItem[] {
-  return melds.map((meld) => mapMeldToRenderItem(meld, null, null));
+  return melds.map((meld) => mapMeldToRenderItem(meld, null, null, null));
 }
 
 /**

@@ -777,6 +777,7 @@ export class TableSceneRenderer {
     const groupGap = MELD_GROUP_GAP;
 
     interface MeldGroupPlacement {
+      slot: RelativeSlot;
       seat: Seat;
       axis: "horizontal" | "vertical";
       edgeAnchor: number;
@@ -787,6 +788,7 @@ export class TableSceneRenderer {
 
     const drawMeldSequence = (placement: MeldGroupPlacement) => {
       const {
+        slot: screenSlot,
         seat,
         axis,
         edgeAnchor,
@@ -802,6 +804,7 @@ export class TableSceneRenderer {
         seatView.melds,
         pendingAddedKong,
         seat,
+        screenSlot,
       );
       let cursor = edgeAnchor;
       for (const item of items) {
@@ -875,6 +878,7 @@ export class TableSceneRenderer {
 
     const placements: MeldGroupPlacement[] = [
       {
+        slot: "bottom",
         seat: relative.bottom,
         axis: "horizontal",
         edgeAnchor: layout.melds.bottom.x,
@@ -883,6 +887,7 @@ export class TableSceneRenderer {
         rotation: 0,
       },
       {
+        slot: "top",
         seat: relative.top,
         axis: "horizontal",
         edgeAnchor: layout.melds.top.x,
@@ -891,6 +896,7 @@ export class TableSceneRenderer {
         rotation: Math.PI,
       },
       {
+        slot: "left",
         seat: relative.left,
         axis: "vertical",
         edgeAnchor: layout.melds.left.y,
@@ -898,6 +904,7 @@ export class TableSceneRenderer {
         rotation: Math.PI / 2,
       },
       {
+        slot: "right",
         seat: relative.right,
         axis: "vertical",
         edgeAnchor: layout.melds.right.y,

@@ -192,7 +192,7 @@ describe("table viewModel helpers", () => {
     expect(items[0].tiles).toEqual([
       { tile: 27, faceUp: true },
       { tile: 27, faceUp: true },
-      { tile: 27, faceUp: true },
+      { tile: 27, faceUp: false },
     ]);
     // Viewer concealed kong exposes the tile face-up in 3-back-1-face layout
     expect(items[1].tiles).toEqual([
@@ -208,6 +208,77 @@ describe("table viewModel helpers", () => {
       { tile: null, faceUp: false },
       { tile: null, faceUp: false },
     ]);
+  });
+
+  it("marks Pon, ExposedKong, and AddedKong source facedown slot across all 4 screen slots and 3 feeder directions", () => {
+    // Explicit worked-example truth table for viewer=East:
+    // bottom=East, right=South, top=West, left=North (counter-clockwise ADR-0008).
+    // Expected faceUp patterns are ordered along the canvas drawing axis:
+    //   bottom/top: left -> right (ascending x); left/right: top -> bottom (ascending y).
+    const cases: Array<{
+      slot: "bottom" | "top" | "left" | "right";
+      owner: Seat;
+      feederRole: "上家" | "对门" | "下家";
+      fromSeat: Seat;
+      ponFaceUp: [boolean, boolean, boolean];
+      kongFaceUp: [boolean, boolean, boolean, boolean];
+    }> = [
+      // bottom (East facing up; owner's left = screen left)
+      { slot: "bottom", owner: "East", feederRole: "上家", fromSeat: "North", ponFaceUp: [false, true, true], kongFaceUp: [false, true, true, true] },
+      { slot: "bottom", owner: "East", feederRole: "对门", fromSeat: "West", ponFaceUp: [true, false, true], kongFaceUp: [true, false, true, true] },
+      { slot: "bottom", owner: "East", feederRole: "下家", fromSeat: "South", ponFaceUp: [true, true, false], kongFaceUp: [true, true, true, false] },
+      // top (West facing down; owner's left = screen right -> mirrored)
+      { slot: "top", owner: "West", feederRole: "上家", fromSeat: "South", ponFaceUp: [true, true, false], kongFaceUp: [true, true, true, false] },
+      { slot: "top", owner: "West", feederRole: "对门", fromSeat: "East", ponFaceUp: [true, false, true], kongFaceUp: [true, true, false, true] },
+      { slot: "top", owner: "West", feederRole: "下家", fromSeat: "North", ponFaceUp: [false, true, true], kongFaceUp: [false, true, true, true] },
+      // left (North facing right; owner's left = screen top)
+      { slot: "left", owner: "North", feederRole: "上家", fromSeat: "West", ponFaceUp: [false, true, true], kongFaceUp: [false, true, true, true] },
+      { slot: "left", owner: "North", feederRole: "对门", fromSeat: "South", ponFaceUp: [true, false, true], kongFaceUp: [true, false, true, true] },
+      { slot: "left", owner: "North", feederRole: "下家", fromSeat: "East", ponFaceUp: [true, true, false], kongFaceUp: [true, true, true, false] },
+      // right (South facing left; owner's left = screen bottom -> mirrored)
+      { slot: "right", owner: "South", feederRole: "上家", fromSeat: "East", ponFaceUp: [true, true, false], kongFaceUp: [true, true, true, false] },
+      { slot: "right", owner: "South", feederRole: "对门", fromSeat: "North", ponFaceUp: [true, false, true], kongFaceUp: [true, true, false, true] },
+      { slot: "right", owner: "South", feederRole: "下家", fromSeat: "West", ponFaceUp: [false, true, true], kongFaceUp: [false, true, true, true] },
+    ];
+
+    for (const c of cases) {
+      const melds: MeldView[] = [
+        { Pon: { tile: 12, from_seat: c.fromSeat, seq: 1 } },
+        { ExposedKong: { tile: 15, from_seat: c.fromSeat, seq: 2 } },
+        { AddedKong: { tile: 20, from_seat: c.fromSeat, seq: 3 } },
+      ];
+      const items = buildMeldRenderItems(
+        melds,
+        { seat: c.owner, tile: 12 },
+        c.owner,
+        c.slot,
+      );
+      expect(items[0].kind).toBe("Pon");
+      expect(items[0].pendingAddedKong).toBe(true);
+      expect(items[0].tiles.map((s) => s.faceUp)).toEqual(c.ponFaceUp);
+      expect(items[0].tiles.map((s) => s.tile)).toEqual([12, 12, 12]);
+
+      expect(items[1].kind).toBe("ExposedKong");
+      expect(items[1].tiles.map((s) => s.faceUp)).toEqual(c.kongFaceUp);
+      expect(items[1].tiles.map((s) => s.tile)).toEqual([15, 15, 15, 15]);
+
+      expect(items[2].kind).toBe("AddedKong");
+      expect(items[2].tiles.map((s) => s.faceUp)).toEqual(c.kongFaceUp);
+      expect(items[2].tiles.map((s) => s.tile)).toEqual([20, 20, 20, 20]);
+    }
+
+    // Defensive fallback: invalid self-feeder keeps all tiles face-up
+    const selfFeed = buildMeldRenderItems(
+      [
+        { Pon: { tile: 5, from_seat: "East", seq: 10 } },
+        { ExposedKong: { tile: 6, from_seat: "East", seq: 11 } },
+      ],
+      null,
+      "East",
+      "bottom",
+    );
+    expect(selfFeed[0].tiles.map((s) => s.faceUp)).toEqual([true, true, true]);
+    expect(selfFeed[1].tiles.map((s) => s.faceUp)).toEqual([true, true, true, true]);
   });
 
   it("matches legal Discard actions strictly by tile and from_drawn", () => {
@@ -317,14 +388,33 @@ describe("table viewModel helpers", () => {
     ).toEqual({ width: 412, height: 600 });
   });
 
-  it("formats revealed melds (including revealed ConcealedKong), score deltas, and MatchSummary standings", () => {
+  it("formats revealed melds (keeping Pon/ExposedKong/AddedKong all face-up and revealing ConcealedKong), score deltas, and MatchSummary standings", () => {
     const revealed = buildRevealedMeldItems([
-      { Pon: { tile: 10, from_seat: "East", seq: 5 } },
+      { Pon: { tile: 10, from_seat: "South", seq: 5 } },
+      { ExposedKong: { tile: 14, from_seat: "West", seq: 6 } },
+      { AddedKong: { tile: 21, from_seat: "North", seq: 7 } },
       { ConcealedKong: { tile: 32, seq: 8 } },
     ]);
-    expect(revealed).toHaveLength(2);
-    expect(revealed[1].kind).toBe("ConcealedKong");
+    expect(revealed).toHaveLength(4);
+    expect(revealed[0].tiles).toEqual([
+      { tile: 10, faceUp: true },
+      { tile: 10, faceUp: true },
+      { tile: 10, faceUp: true },
+    ]);
     expect(revealed[1].tiles).toEqual([
+      { tile: 14, faceUp: true },
+      { tile: 14, faceUp: true },
+      { tile: 14, faceUp: true },
+      { tile: 14, faceUp: true },
+    ]);
+    expect(revealed[2].tiles).toEqual([
+      { tile: 21, faceUp: true },
+      { tile: 21, faceUp: true },
+      { tile: 21, faceUp: true },
+      { tile: 21, faceUp: true },
+    ]);
+    expect(revealed[3].kind).toBe("ConcealedKong");
+    expect(revealed[3].tiles).toEqual([
       { tile: null, faceUp: false },
       { tile: null, faceUp: false },
       { tile: 32, faceUp: true },
