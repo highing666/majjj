@@ -102,7 +102,7 @@ if [ "$filter_by_changes" -eq 1 ]; then
   if printf '%s\n' "$changed_files" | grep -qE '^crates/(mahjong-ai|mahjong-core)/'; then
     run_ai_heavy=1
   fi
-  if printf '%s\n' "$changed_files" | grep -qE '^(scripts/[^/]+$|scripts/web-safeguards/|packaging/|Makefile$|assets/Majjj\.icns$)'; then
+  if printf '%s\n' "$changed_files" | grep -qE '^(scripts/(install-local|uninstall-local|deploy-partner|test-dist-scripts|build-app-icons)\.sh$|scripts/build-icon\.swift$|packaging/|Makefile$|assets/Majjj\.icns$)'; then
     run_dist_scripts_mac=1
   fi
   if printf '%s\n' "$changed_files" | grep -qE '^(scripts/windows-|scripts/test-dist-scripts\.sh$|docs/windows-|web/src/lib/audio/voicePackSchema\.ts$)'; then
