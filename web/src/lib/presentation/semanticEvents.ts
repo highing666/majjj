@@ -31,6 +31,7 @@ export type SemanticGameEventType =
   | "NextHandConfirmed"
   | "MatchFinished"
   | "QuickEmoteBroadcast"
+  | "TableChatBroadcast"
   | "UiTileHover"
   | "UiTileSelect"
   | "UiActionPrompted"
@@ -310,6 +311,17 @@ export function mapQuickEmoteBroadcastToSemanticEvent(
   return makeBaseEvent("QuickEmoteBroadcast", context, payload.seat, {
     quickEmote: payload.emote,
   });
+}
+
+/**
+ * Pure mapping layer turning a `TableChatBroadcast` (`牌桌插话`) into a normalized
+ * `SemanticGameEvent` for light non-vocal SFX cueing (zero voice playback).
+ */
+export function mapTableChatBroadcastToSemanticEvent(
+  payload: { seat: Seat; text: string },
+  context: SemanticMappingContext,
+): SemanticGameEvent {
+  return makeBaseEvent("TableChatBroadcast", context, payload.seat);
 }
 
 /**

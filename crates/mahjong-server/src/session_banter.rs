@@ -6,11 +6,12 @@ use mahjong_core::{PublicPhase, RecordedEvent, Seat};
 use crate::banter::{
     extract_banter_trigger_from_events, is_banter_duplicate, plan_ai_discard_checkin,
     plan_baoting_banter, plan_delayed_followup_job, plan_hand_settled_banter,
-    plan_human_meld_banter, plan_quick_emote_reply, plan_slow_think_nudge, schedule_chain_followup,
-    BanterChainContext, BanterEventTrigger, BanterGuard, BanterPlanContext, DelayedBanterFollowup,
-    DispatchedBanterJob, NudgeTurnKey, PendingHighPriorityBanter, PendingHighPriorityBanterKind,
-    SlowThinkTicket, BANTER_CHAIN_REPLY_DELAY, DEDUP_CURRENT_MATCH_WINDOW,
-    STRONG_RECENCY_MAX_SEQ_DRIFT,
+    plan_human_meld_banter, plan_quick_emote_reply, plan_slow_think_nudge, plan_table_chat_reply,
+    sanitize_table_chat_text, schedule_chain_followup, BanterChainContext, BanterEventTrigger,
+    BanterGuard, BanterPlanContext, DelayedBanterFollowup, DispatchedBanterJob, NudgeTurnKey,
+    PendingHighPriorityBanter, PendingHighPriorityBanterKind, SlowThinkTicket,
+    BANTER_CHAIN_REPLY_DELAY, DEDUP_CURRENT_MATCH_WINDOW, STRONG_RECENCY_MAX_SEQ_DRIFT,
+    TABLE_CHAT_MAX_CHARS,
 };
 use crate::banter_audio::{DispatchedTtsJob, PendingTtsJob, TtsGuard};
 use crate::banter_context::{
@@ -304,6 +305,105 @@ impl TableSession {
         }
     }
 
+    pub(crate) fn handle_send_table_chat(&mut self, conn_id: u64, text: String) {
+        let Some((seat_opt, tx)) = self
+            .connections
+            .get(&conn_id)
+            .map(|conn| (conn.seat, conn.tx.clone()))
+        else {
+            return;
+        };
+        let Some(seat) = seat_opt else {
+            Self::send_action_rejected(&tx, "仅已入座人类玩家可发送牌桌插话", self.seq);
+            return;
+        };
+        if self.seats[seat.index()].info.kind != SeatKind::Human {
+            Self::send_action_rejected(&tx, "仅已入座人类玩家可发送牌桌插话", self.seq);
+            return;
+        }
+        if self.phase != TablePhase::InMatch {
+            Self::send_action_rejected(&tx, "仅可在牌局进行中发送牌桌插话", self.seq);
+            return;
+        }
+        let Some(active) = self.active_match.as_ref() else {
+            Self::send_action_rejected(&tx, "当前没有进行中的对局", self.seq);
+            return;
+        };
+        let current_seq = active.public_seq();
+        if active.game.project_view(seat).phase != PublicPhase::Playing {
+            Self::send_action_rejected(&tx, "仅可在牌局进行中发送牌桌插话", current_seq);
+            return;
+        }
+
+        let cleaned = sanitize_table_chat_text(&text);
+        if cleaned.is_empty() {
+            Self::send_action_rejected(&tx, "牌桌插话内容不能为空", current_seq);
+            return;
+        }
+        if cleaned.chars().count() > TABLE_CHAT_MAX_CHARS {
+            Self::send_action_rejected(
+                &tx,
+                format!("牌桌插话最多 {TABLE_CHAT_MAX_CHARS} 字"),
+                current_seq,
+            );
+            return;
+        }
+
+        let now = tokio::time::Instant::now();
+        if !self.banter.try_record_table_chat(seat, now) {
+            Self::send_action_rejected(&tx, "牌桌插话冷却中，请稍后再试", current_seq);
+            return;
+        }
+
+        self.broadcast_all(ServerMessage::TableChatBroadcast {
+            seat,
+            text: cleaned.clone(),
+        });
+
+        let seat_infos = self.seat_infos();
+        if let Some(active_mut) = self.active_match.as_mut() {
+            let anchor = format_view_anchor(&active_mut.game.project_view(seat));
+            let speaker_name = seat_display_name(&seat_infos, seat);
+            active_mut.banter_context.record_table_chat(
+                seat,
+                speaker_name,
+                cleaned.clone(),
+                anchor,
+            );
+        }
+
+        if self.has_llm_client() {
+            self.banter.clear_pending_followup();
+            let active = self
+                .active_match
+                .as_ref()
+                .expect("active match checked above");
+            let event_seq = active.game.seq();
+            if !self.banter.is_in_flight() {
+                let ctx = Self::build_banter_plan_context(
+                    active,
+                    &seat_infos,
+                    &self.seat_generation,
+                    &self.persona_memory,
+                    self.banter.previous_match_tail(),
+                );
+                if let Some(job) = plan_table_chat_reply(&ctx, event_seq, seat, &cleaned) {
+                    let _ = self.banter.enqueue_banter_job(job);
+                }
+            } else {
+                let _ = self.banter.queue_high_priority(PendingHighPriorityBanter {
+                    match_id: active.match_id,
+                    hand_generation: active.hand_generation,
+                    event_seq,
+                    kind: PendingHighPriorityBanterKind::TableChat {
+                        sender: seat,
+                        text: cleaned,
+                    },
+                });
+            }
+        }
+    }
+
     pub(crate) fn collect_slow_think_nudge(&mut self) -> Option<SlowThinkTicket> {
         if self.phase != TablePhase::InMatch
             || !self.banter.slow_think_nudge_enabled
@@ -526,6 +626,15 @@ impl TableSession {
                     return None;
                 }
                 plan_quick_emote_reply(&ctx, event_seq, sender, emote)?
+            }
+            PendingHighPriorityBanterKind::TableChat { sender, text } => {
+                if self.phase != TablePhase::InMatch
+                    || active.game.project_view(sender).phase != PublicPhase::Playing
+                    || active.game.seq().saturating_sub(event_seq) > STRONG_RECENCY_MAX_SEQ_DRIFT
+                {
+                    return None;
+                }
+                plan_table_chat_reply(&ctx, event_seq, sender, &text)?
             }
             PendingHighPriorityBanterKind::SlowThinkNudge {
                 target_seat,

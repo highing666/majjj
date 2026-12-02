@@ -199,6 +199,8 @@ function resolveSfxMapping(
     }
     case "BaotingDeclared":
       return { slot: "baoting", pan };
+    case "TableChatBroadcast":
+      return { slot: "table_chat", pan };
     case "AddedKongAttempted":
       return { slot: "added_kong_suspense", pan };
     case "MeldDeclared": {

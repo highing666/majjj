@@ -8,6 +8,7 @@ import {
   mapLocalUiActionToSemanticEvent,
   mapPlayerEventToSemanticEvent,
   mapQuickEmoteBroadcastToSemanticEvent,
+  mapTableChatBroadcastToSemanticEvent,
   type SemanticMappingContext,
 } from "./semanticEvents";
 
@@ -547,6 +548,42 @@ describe("semanticEvents", () => {
         seatKind: "Ai",
         personaId: "QuickHothead",
         mood: "Smug",
+      },
+    });
+  });
+
+  it("maps TableChatBroadcast with speaker seat, relative role, and actor identity", () => {
+    const seats = makeSeats();
+    seats[0] = {
+      ...seats[0],
+      kind: "Human",
+      nickname: "小王",
+      voice_pack_id: "human_male",
+    };
+    seats[2] = {
+      ...seats[2],
+      kind: "Human",
+      nickname: "老周",
+      voice_pack_id: "human_female",
+    };
+    const ctx: SemanticMappingContext = {
+      viewer: "East",
+      seats,
+      wallRemaining: 35,
+    };
+
+    const mapped = mapTableChatBroadcastToSemanticEvent(
+      { seat: "West", text: "这手牌太顺了！" },
+      ctx,
+    );
+    expect(mapped).toMatchObject({
+      type: "TableChatBroadcast",
+      seat: "West",
+      relativeRole: "对门",
+      quickEmote: null,
+      actor: {
+        displayName: "对门 · 老周",
+        seatKind: "Human",
       },
     });
   });

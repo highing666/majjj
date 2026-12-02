@@ -2618,4 +2618,74 @@ describe("AudioEventRouter", () => {
 
     router.dispose();
   });
+
+  it("routes TableChatBroadcast to light table_chat SFX with seat pan and zero offline VO or online BanterVoice playback", () => {
+    const env = createFakeAudioEnv("running");
+    const fetchFn = vi.fn(async () => ({
+      ok: false,
+      status: 404,
+      json: async () => ({}),
+      arrayBuffer: async () => new ArrayBuffer(0),
+    }));
+    const fakeSfxBackend = {
+      getMode: () => "procedural" as const,
+      ensureLoaded: vi.fn(async () => "procedural" as const),
+      play: vi.fn((_ctx, _dest, slot, opts) => ({
+        backend: "procedural" as const,
+        slot,
+        variantIndex: 0,
+        playbackRate: 1,
+        pan: opts?.pan ?? 0,
+      })),
+      dispose: vi.fn(),
+    };
+    const router = createAudioEventRouter({
+      createAudioContext: () => env.ctx,
+      fetchFn,
+      sfxBackend: fakeSfxBackend,
+    });
+    router.applyPreferences(defaultDevicePreferences(false));
+    router.unlockFromGesture();
+
+    router.handleSemanticEvent({
+      type: "TableChatBroadcast",
+      seq: null,
+      seat: "South",
+      relativeRole: "下家",
+      actor: {
+        displayName: "下家 · 小李",
+        seatKind: "Human",
+        aiAssisted: false,
+        personaId: null,
+        mood: null,
+      },
+      voicePackId: "human_male",
+      wallRemaining: 40,
+      isTsumogiri: false,
+      totalFan: null,
+      winKind: null,
+      winners: [],
+      meldKind: null,
+      tile: null,
+      quickEmote: null,
+      isReplacement: false,
+      isDrawGame: false,
+      isMultiRon: false,
+      discarder: null,
+      kongScoreDeltas: null,
+      fromDrawn: null,
+      actions: [],
+    });
+
+    expect(fakeSfxBackend.play).toHaveBeenCalledTimes(1);
+    expect(fakeSfxBackend.play).toHaveBeenCalledWith(
+      env.ctx,
+      expect.anything(),
+      "table_chat",
+      { pan: 0.35 },
+    );
+    expect(fetchFn).not.toHaveBeenCalled();
+
+    router.dispose();
+  });
 });

@@ -661,6 +661,23 @@ export function reduceServerMessage(
     return { state, effects: [] };
   }
 
+  if ("TableChatBroadcast" in message) {
+    if (
+      state.snapshot !== null &&
+      message.TableChatBroadcast.seat === state.snapshot.your_seat &&
+      state.lastRejectedReason !== null
+    ) {
+      return {
+        state: {
+          ...state,
+          lastRejectedReason: null,
+        },
+        effects: [],
+      };
+    }
+    return { state, effects: [] };
+  }
+
   if ("LlmStatusNotice" in message) {
     const { available, message: noticeText } = message.LlmStatusNotice;
     return {

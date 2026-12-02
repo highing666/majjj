@@ -27,7 +27,7 @@ export type SpriteSfxSlotId =
   | "draw_game"
   | "confirm";
 
-export type SfxSlotId = SpriteSfxSlotId | "baoting";
+export type SfxSlotId = SpriteSfxSlotId | "baoting" | "table_chat";
 
 export const ALL_SFX_SLOTS: readonly SpriteSfxSlotId[] = [
   "hover",

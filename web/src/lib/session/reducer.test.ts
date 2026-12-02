@@ -1562,6 +1562,31 @@ describe("session reducer — TableBanter and LlmStatusNotice", () => {
     expect(resetEast?.is_baoting).toBe(false);
     expect(resetEast?.baoting_seq).toBeNull();
   });
+
+  it("clears stale lastRejectedReason on own TableChatBroadcast and leaves peer broadcasts unchanged", () => {
+    const base: SessionState = {
+      ...reduceServerMessage(createInitialSessionState(), {
+        TableSnapshot: makeSnapshot({
+          phase: "InMatch",
+          your_seat: "East",
+          seq: 10,
+          player_view: makePlayerView({ seq: 10 }),
+        }),
+      }).state,
+      lastRejectedReason: "牌桌插话冷却中，请稍后再试",
+    };
+
+    const afterPeer = reduceServerMessage(base, {
+      TableChatBroadcast: { seat: "South", text: "我先说一句" },
+    });
+    expect(afterPeer.state.lastRejectedReason).toBe("牌桌插话冷却中，请稍后再试");
+
+    const afterOwn = reduceServerMessage(base, {
+      TableChatBroadcast: { seat: "East", text: "冷却过了" },
+    });
+    expect(afterOwn.state.lastRejectedReason).toBeNull();
+    expect(afterOwn.effects).toEqual([]);
+  });
 });
 
 

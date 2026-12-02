@@ -798,10 +798,11 @@
               snapshot !== null &&
               snapshot.your_seat !== null &&
               snapshot.pending_destructive_op === null}
-            canSendQuickEmote={!actionsDisabled &&
+            canSendTableChat={!actionsDisabled &&
               snapshot !== null &&
               snapshot.your_seat !== null &&
-              snapshot.phase === "InMatch"}
+              snapshot.phase === "InMatch" &&
+              presentedPlayerView.phase === "Playing"}
             shouldSuppressEscape={() =>
               viewportDisplay.shouldSuppressActionBarEscape()}
             onToggleFullscreen={() => void viewportDisplay.toggleFullscreen()}
@@ -818,7 +819,7 @@
             onToggleAiAssist={(seat, enabled) => client.toggleAiAssist(seat, enabled)}
             {baotingControl}
             onAction={handleActionBar}
-            onSendQuickEmote={(emote) => client.sendQuickEmote(emote)}
+            onSendTableChat={(text) => client.sendTableChat(text)}
           >
             {#snippet floatingBanners()}
               {@render statusBanners(true)}

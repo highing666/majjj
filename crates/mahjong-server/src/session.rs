@@ -2384,6 +2384,9 @@ impl TableRuntime {
                         ClientMessage::SendQuickEmote { emote } => {
                             session.handle_send_quick_emote(conn_id, emote);
                         }
+                        ClientMessage::SendTableChat { text } => {
+                            session.handle_send_table_chat(conn_id, text);
+                        }
                         ClientMessage::SetSlowThinkNudge { enabled } => {
                             session.handle_set_slow_think_nudge(conn_id, enabled);
                         }

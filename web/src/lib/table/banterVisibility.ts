@@ -65,13 +65,17 @@ export function shouldHideBanterBubbles(input: BanterVisibilityInput): boolean {
 
 /**
  * Suppresses regular AI `牌桌台词` text bubbles when `hideAiBanterText` is active,
- * while keeping human `快捷互动` bubbles and per-line `audioFallback` bubbles visible.
+ * while keeping human `牌桌插话` / `快捷互动` bubbles and per-line `audioFallback` bubbles visible.
  */
 export function shouldShowBubbleText(
   bubble: ActiveBanterBubble,
   hideAiBanterText: boolean,
 ): boolean {
-  if (bubble.kind === "quick_emote" || bubble.audioFallback === true) {
+  if (
+    bubble.kind === "table_chat" ||
+    bubble.kind === "quick_emote" ||
+    bubble.audioFallback === true
+  ) {
     return true;
   }
   return !hideAiBanterText;
@@ -168,6 +172,19 @@ export function buildPostHandBanterStripItems(
         moodBadgeFg: moodMeta.badgeFg,
         speaking,
         hideText,
+      };
+    }
+    if (bubble.kind === "table_chat") {
+      return {
+        bubble,
+        speakerName: seatInfo.nickname.trim() || "玩家",
+        replyTargetName,
+        accentHex: "#F5BE58",
+        moodShortLabel: "插话",
+        moodBadgeBg: "#F5BE58",
+        moodBadgeFg: "#181A20",
+        speaking: false,
+        hideText: false,
       };
     }
     const emoteMeta = bubble.emote ? getQuickEmoteMeta(bubble.emote) : null;

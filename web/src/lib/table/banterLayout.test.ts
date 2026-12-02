@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   computeBanterBubbleAnchor,
   computeQuickEmoteDockRect,
+  computeTableChatDockRect,
+  computeTableChatDrawerRect,
   isCompactQuickEmoteDock,
+  isCompactTableChatDock,
   rectToPercentStyle,
 } from "./banterLayout";
 import { computeTableLayout, type Rect } from "./layout";
@@ -224,6 +227,102 @@ describe("banterLayout — comic speech bubble anchors", () => {
             `${tag} quick-emote dock overlaps ${name}`,
           ).toBe(false);
         }
+      }
+    }
+  });
+
+  it("keeps TableChat dock & compact drawer inside safeContentRect with zero overlap across desktop, phone landscape, and portrait matrices", () => {
+    expect(isCompactTableChatDock(computeTableLayout(1440, 900))).toBe(false);
+    expect(isCompactTableChatDock(computeTableLayout(844, 390))).toBe(true);
+    expect(isCompactTableChatDock(computeTableLayout(390, 844))).toBe(true);
+
+    const allViewports = [
+      ...ADR_0013_VIEWPORT_MATRIX.map((vp) => ({
+        ...vp,
+        safeArea: { top: 0, right: 0, bottom: 0, left: 0 },
+      })),
+      ...ADR_0017_SAFE_AREA_VIEWPORT_MATRIX,
+    ];
+
+    for (const vp of allViewports) {
+      for (const state of VIEWER_MELD_SCENARIOS) {
+        const layout = computeTableLayout(vp.width, vp.height, {
+          ...state.options,
+          safeArea: vp.safeArea,
+        });
+        const tag = `${vp.name}/${state.label}`;
+        const safeRight = layout.safeContentRect.x + layout.safeContentRect.width;
+        const safeBottom = layout.safeContentRect.y + layout.safeContentRect.height;
+
+        const dock = computeTableChatDockRect(layout);
+        expect(dock.x, `${tag} table-chat dock safe left`).toBeGreaterThanOrEqual(
+          layout.safeContentRect.x,
+        );
+        expect(dock.y, `${tag} table-chat dock safe top`).toBeGreaterThanOrEqual(
+          layout.safeContentRect.y,
+        );
+        expect(
+          dock.x + dock.width,
+          `${tag} table-chat dock safe right`,
+        ).toBeLessThanOrEqual(safeRight);
+        expect(
+          dock.y + dock.height,
+          `${tag} table-chat dock safe bottom`,
+        ).toBeLessThanOrEqual(safeBottom);
+
+        if (vp.safeArea.bottom > 0) {
+          expect(
+            dock.y + dock.height,
+            `${tag} table-chat dock lifted above bottom touch buffer`,
+          ).toBeLessThanOrEqual(vp.height - (vp.safeArea.bottom + 10));
+        }
+
+        const sampleMeldW = computeTestMeldSpan(3, 1, layout.meldTileW);
+        const rightMeldRect: Rect = {
+          x: layout.melds.right.x - layout.meldTileH,
+          y: layout.melds.right.y,
+          width: layout.meldTileH,
+          height: sampleMeldW,
+        };
+        const nonOverlapping: Array<[string, Rect]> = [
+          ["viewerHandRect", layout.viewerHandRect],
+          ["turnBarRect", layout.turnBarRect],
+          ["badges.bottom", layout.badges.bottom],
+          ["seatCards.right", layout.seatCards.right],
+          ["oppHands.right", layout.oppHands.right],
+          ["riverTroughs.right", layout.riverTroughs.right],
+          ["rightMeld", rightMeldRect],
+        ];
+        const bottomMeldRect = computeBottomMeldRect(
+          layout,
+          state.options.bottomMeldTileCount,
+          state.options.bottomMeldGroupCount,
+        );
+        if (bottomMeldRect !== null) {
+          nonOverlapping.push(["bottomMelds", bottomMeldRect]);
+        }
+        for (const [name, box] of nonOverlapping) {
+          expect(
+            rectsOverlap(dock, box),
+            `${tag} table-chat dock overlaps ${name}`,
+          ).toBe(false);
+        }
+
+        const drawer = computeTableChatDrawerRect(layout);
+        expect(drawer.x, `${tag} drawer safe left`).toBeGreaterThanOrEqual(
+          layout.safeContentRect.x,
+        );
+        expect(drawer.y, `${tag} drawer safe top`).toBeGreaterThanOrEqual(
+          layout.safeContentRect.y,
+        );
+        expect(
+          drawer.x + drawer.width,
+          `${tag} drawer safe right`,
+        ).toBeLessThanOrEqual(safeRight);
+        expect(
+          drawer.y + drawer.height,
+          `${tag} drawer safe bottom`,
+        ).toBeLessThanOrEqual(safeBottom);
       }
     }
   });

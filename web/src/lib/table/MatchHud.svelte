@@ -9,7 +9,6 @@
   import type { ActiveBanterMap } from "../presentation/presentationQueue";
   import type { PlayerAction } from "../protocol/generated/PlayerAction";
   import type { PlayerView } from "../protocol/generated/PlayerView";
-  import type { QuickEmote } from "../protocol/generated/QuickEmote";
   import type { Seat } from "../protocol/generated/Seat";
   import type { TablePace } from "../protocol/generated/TablePace";
   import type { TableSnapshot } from "../protocol/generated/TableSnapshot";
@@ -18,8 +17,8 @@
   import BaotingWaitStrip from "./BaotingWaitStrip.svelte";
   import type { BaotingWaitBannerModel } from "./baotingWaits";
   import type { TableLayout } from "./layout";
-  import QuickEmoteBar from "./QuickEmoteBar.svelte";
   import SeatControlBar from "./SeatControlBar.svelte";
+  import TableChatBar from "./TableChatBar.svelte";
   import TableSeatCards from "./TableSeatCards.svelte";
   import { formatRoundTitle } from "./tiles";
   import type { BaotingSelectControl, TurnCueState } from "./viewModel";
@@ -45,7 +44,7 @@
     hasModalOpen: boolean;
     canTogglePace: boolean;
     canDisband: boolean;
-    canSendQuickEmote: boolean;
+    canSendTableChat: boolean;
     shouldSuppressEscape: () => boolean;
     onToggleFullscreen: () => void;
     onTogglePace: () => void;
@@ -58,7 +57,7 @@
     onToggleAiAssist: (seat: Seat, enabled: boolean) => void;
     baotingControl?: BaotingHudControl;
     onAction: (action: PlayerAction) => void;
-    onSendQuickEmote: (emote: QuickEmote) => boolean;
+    onSendTableChat: (text: string) => boolean;
     floatingBanners?: Snippet;
   }
 
@@ -79,7 +78,7 @@
     hasModalOpen,
     canTogglePace,
     canDisband,
-    canSendQuickEmote,
+    canSendTableChat,
     shouldSuppressEscape,
     onToggleFullscreen,
     onTogglePace,
@@ -92,7 +91,7 @@
     onToggleAiAssist,
     baotingControl,
     onAction,
-    onSendQuickEmote,
+    onSendTableChat,
     floatingBanners,
   }: Props = $props();
 
@@ -282,10 +281,11 @@
     {/if}
   </div>
 
-  <QuickEmoteBar
+  <TableChatBar
     {tableLayout}
-    disabled={!canSendQuickEmote}
-    {onSendQuickEmote}
+    disabled={!canSendTableChat}
+    {hasModalOpen}
+    {onSendTableChat}
   />
 {/if}
 

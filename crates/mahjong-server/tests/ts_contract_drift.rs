@@ -340,6 +340,9 @@ fn frozen_server_protocol_types_roundtrip_serde_json_without_loss() {
         ClientMessage::SendQuickEmote {
             emote: QuickEmote::GoingBig,
         },
+        ClientMessage::SendTableChat {
+            text: "这手牌顺得离谱，谁敢点我？".to_string(),
+        },
         ClientMessage::SetSlowThinkNudge { enabled: false },
         ClientMessage::ToggleAiAssist {
             seat: Seat::East,
@@ -440,6 +443,10 @@ fn frozen_server_protocol_types_roundtrip_serde_json_without_loss() {
             seat: Seat::East,
             emote: QuickEmote::DealerRigged,
             text: QuickEmote::DealerRigged.label().to_string(),
+        },
+        ServerMessage::TableChatBroadcast {
+            seat: Seat::East,
+            text: "这手牌顺得离谱，谁敢点我？".to_string(),
         },
         ServerMessage::LlmStatusNotice {
             available: false,

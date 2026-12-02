@@ -704,6 +704,9 @@ pub enum TranscriptEntryKind {
         emote: QuickEmote,
         text: String,
     },
+    TableChat {
+        text: String,
+    },
 }
 
 /// One public banter line or quick emote recorded in the match-scoped [`TableTranscript`].
@@ -785,6 +788,23 @@ impl TableTranscript {
         });
     }
 
+    /// Appends a sanitized human `TableChatBroadcast` (`牌桌插话`) to the rolling transcript.
+    pub fn record_table_chat(
+        &mut self,
+        seat: Seat,
+        speaker_name: String,
+        text: String,
+        anchor: String,
+    ) {
+        self.push_entry(TranscriptEntry {
+            seat,
+            speaker_name,
+            kind: TranscriptEntryKind::TableChat { text },
+            anchor,
+            global_discards: self.global_discards,
+        });
+    }
+
     fn push_entry(&mut self, entry: TranscriptEntry) {
         if self.entries.len() >= TABLE_TRANSCRIPT_CAPACITY {
             self.entries.pop_front();
@@ -851,6 +871,9 @@ impl TableTranscript {
                 TranscriptEntryKind::QuickEmote { text, .. } => {
                     format!("[{}] {rel} {name} 发了快捷互动：「{text}」", entry.anchor)
                 }
+                TranscriptEntryKind::TableChat { text } => {
+                    format!("[{}] {rel} {name} 插话：「{text}」", entry.anchor)
+                }
             };
             BanterHistoryMessage::user(line)
         });
@@ -864,19 +887,20 @@ impl TableTranscript {
         if limit == 0 {
             return Vec::new();
         }
-        let mut tail: Vec<CrossMatchBanterLine> = self
-            .entries
-            .iter()
-            .rev()
-            .filter_map(|entry| match &entry.kind {
-                TranscriptEntryKind::Banter { text, .. } => Some(CrossMatchBanterLine {
-                    speaker_name: entry.speaker_name.clone(),
-                    text: text.clone(),
-                }),
-                TranscriptEntryKind::QuickEmote { .. } => None,
-            })
-            .take(limit)
-            .collect();
+        let mut tail: Vec<CrossMatchBanterLine> =
+            self.entries
+                .iter()
+                .rev()
+                .filter_map(|entry| match &entry.kind {
+                    TranscriptEntryKind::Banter { text, .. } => Some(CrossMatchBanterLine {
+                        speaker_name: entry.speaker_name.clone(),
+                        text: text.clone(),
+                    }),
+                    TranscriptEntryKind::QuickEmote { .. }
+                    | TranscriptEntryKind::TableChat { .. } => None,
+                })
+                .take(limit)
+                .collect();
         tail.reverse();
         tail
     }
@@ -893,7 +917,9 @@ impl TableTranscript {
             .rev()
             .filter_map(|entry| match &entry.kind {
                 TranscriptEntryKind::Banter { text, .. } => Some(text.as_str()),
-                TranscriptEntryKind::QuickEmote { .. } => None,
+                TranscriptEntryKind::QuickEmote { .. } | TranscriptEntryKind::TableChat { .. } => {
+                    None
+                }
             })
             .take(limit)
             .collect()
@@ -1074,6 +1100,18 @@ impl MatchBanterContext {
     ) {
         self.transcript
             .record_quick_emote(seat, speaker_name, emote, text, anchor);
+    }
+
+    /// Records a sanitized human `TableChatBroadcast` (`牌桌插话`) into the rolling match transcript.
+    pub fn record_table_chat(
+        &mut self,
+        seat: Seat,
+        speaker_name: String,
+        text: String,
+        anchor: String,
+    ) {
+        self.transcript
+            .record_table_chat(seat, speaker_name, text, anchor);
     }
 
     /// Updates presentation-only trajectories and discard turn counters from an emitted event batch.

@@ -2481,4 +2481,78 @@ describe("PresentationQueue", () => {
 
     queue.dispose();
   });
+
+  it("shows TableChatBroadcast as a 4-6s dynamic table_chat bubble with zero BanterVoice events even in hideAiBanterText mode", () => {
+    const queue = createPresentationQueue({ banterDurationMs: 5500 });
+    const semantics: SemanticGameEvent[] = [];
+    const banterVoiceEvents: Array<{ type: string }> = [];
+    queue.onSemanticEvent((ev) => semantics.push(ev));
+    queue.onBanterVoiceEvent((ev) => banterVoiceEvents.push(ev));
+
+    const snap = makeSnapshot(3, "Fast");
+    snap.seats[0] = { ...snap.seats[0], kind: "Human", nickname: "小王" };
+    snap.seats[2] = { ...snap.seats[2], kind: "Human", nickname: "老周" };
+    queue.enqueueServerMessage({ TableSnapshot: snap });
+    queue.setHideAiBanterText(true);
+    banterVoiceEvents.length = 0;
+
+    // 1. Short chat (2 chars) stays in [4000, 6000]ms even on Fast pace.
+    queue.enqueueServerMessage({
+      TableChatBroadcast: { seat: "East", text: "稳了" },
+    });
+    expect(semantics.at(-1)).toMatchObject({
+      type: "TableChatBroadcast",
+      seat: "East",
+      relativeRole: "自家",
+    });
+    expect(banterVoiceEvents).toEqual([]);
+    expect(queue.getState().activeBubbles.East).toMatchObject({
+      kind: "table_chat",
+      seat: "East",
+      banterId: null,
+      emote: null,
+      text: "稳了",
+    });
+    // Still visible just under 4000ms, dismisses within 6000ms.
+    vi.advanceTimersByTime(3999);
+    expect(queue.getState().activeBubbles.East?.text).toBe("稳了");
+    vi.advanceTimersByTime(200);
+    expect(queue.getState().activeBubbles.East).toBeNull();
+
+    // 2. Long 40-char chat stays longer (up to 6000ms) and dismisses at 6000ms.
+    const longText = "这手牌真是越摸越顺，感觉下巡就要自摸清一色了，大家可得盯紧点别乱点炮啊哈哈哈！";
+    queue.enqueueServerMessage({
+      TableChatBroadcast: { seat: "West", text: longText },
+    });
+    expect(queue.getState().activeBubbles.West).toMatchObject({
+      kind: "table_chat",
+      seat: "West",
+      text: longText,
+    });
+    vi.advanceTimersByTime(5500);
+    expect(queue.getState().activeBubbles.West?.text).toBe(longText);
+    vi.advanceTimersByTime(600);
+    expect(queue.getState().activeBubbles.West).toBeNull();
+    expect(banterVoiceEvents).toEqual([]);
+
+    // 3. Pruned if seat ceases to be Human on LobbyUpdated.
+    queue.enqueueServerMessage({
+      TableChatBroadcast: { seat: "West", text: "还在吗" },
+    });
+    expect(queue.getState().activeBubbles.West?.kind).toBe("table_chat");
+    const nextSeats = snap.seats.map((s) =>
+      s.seat === "West" ? { ...s, kind: "Ai" as const } : s,
+    ) as typeof snap.seats;
+    queue.enqueueServerMessage({
+      LobbyUpdated: {
+        phase: "InMatch",
+        config: snap.config,
+        seats: nextSeats,
+        slow_think_nudge_enabled: true,
+      },
+    });
+    expect(queue.getState().activeBubbles.West).toBeNull();
+
+    queue.dispose();
+  });
 });

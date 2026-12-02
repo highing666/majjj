@@ -1006,4 +1006,27 @@ describe("TableClient", () => {
 
     client.dispose();
   });
+
+  it("sends SendTableChat over the open socket", () => {
+    const sockets: MockWebSocket[] = [];
+    const client = createTableClient({
+      wsUrl: "ws://127.0.0.1:8789/ws",
+      storage: createMemoryStorage(),
+      createWebSocket: (url) => {
+        const ws = new MockWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    client.connect();
+    sockets[0].emitOpen();
+
+    expect(client.sendTableChat("今晚谁请吃宵夜？")).toBe(true);
+    expect(sockets[0].parsedSent().at(-1)).toEqual({
+      SendTableChat: { text: "今晚谁请吃宵夜？" },
+    });
+
+    client.dispose();
+  });
 });

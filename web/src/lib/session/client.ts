@@ -86,6 +86,7 @@ export interface TableClient {
   setSeatVoicePack(voicePackId: HumanVoicePackId): boolean;
   setPace(pace: TablePace): boolean;
   sendQuickEmote(emote: QuickEmote): boolean;
+  sendTableChat(text: string): boolean;
   setSlowThinkNudge(enabled: boolean): boolean;
   startMatch(): boolean;
   returnToLobby(): boolean;
@@ -530,6 +531,10 @@ export function createTableClient(
 
     sendQuickEmote(emote: QuickEmote): boolean {
       return sendRaw({ SendQuickEmote: { emote } });
+    },
+
+    sendTableChat(text: string): boolean {
+      return sendRaw({ SendTableChat: { text } });
     },
 
     setSlowThinkNudge(enabled: boolean): boolean {

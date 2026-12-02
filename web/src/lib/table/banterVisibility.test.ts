@@ -186,6 +186,22 @@ describe("banterVisibility", () => {
     expect(shouldShowBubbleText(fallbackAiBubble, true)).toBe(true);
     expect(shouldShowBubbleText(emoteBubble, false)).toBe(true);
     expect(shouldShowBubbleText(emoteBubble, true)).toBe(true);
+
+    const tableChatBubble: ActiveBanterBubble = {
+      kind: "table_chat",
+      bubbleId: 12,
+      banterId: null,
+      priority: "normal",
+      seat: "East",
+      personaId: null,
+      mood: null,
+      emote: null,
+      text: "今晚谁请宵夜？",
+      eventSeq: 9,
+      replyToSeat: null,
+    };
+    expect(shouldShowBubbleText(tableChatBubble, false)).toBe(true);
+    expect(shouldShowBubbleText(tableChatBubble, true)).toBe(true);
   });
 
   it("renders settlement/summary PostHandBanterStrip cards compactly when audible and expands text on fallback, audioFallback, or human quick_emote", () => {

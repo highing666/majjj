@@ -349,6 +349,8 @@ pub enum ClientMessage {
     SetPace { pace: TablePace },
     /// Send a one-click table-wide quick emote (`快捷互动`) during an active match.
     SendQuickEmote { emote: QuickEmote },
+    /// Send a short free-text human table chat line (`牌桌插话`) during active play (`Playing`).
+    SendTableChat { text: String },
     /// Toggle persistent gentle AI nudge banter after 15–20 seconds of human thinking.
     SetSlowThinkNudge { enabled: bool },
     /// Reserved Slice 5 message: toggle temporary AI assistance for a seat.
@@ -451,6 +453,8 @@ pub enum ServerMessage {
         emote: QuickEmote,
         text: String,
     },
+    /// Broadcast sanitized human table chat comic bubble (`牌桌插话`) to all connected clients.
+    TableChatBroadcast { seat: Seat, text: String },
     /// Status notice emitted when the mandatory LAN LLM service disconnects, times out, or recovers.
     LlmStatusNotice { available: bool, message: String },
     /// Status notice emitted when the optional LAN TTS service is unavailable, backs off, or recovers.

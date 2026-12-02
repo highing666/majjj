@@ -85,6 +85,17 @@
           moodBadgeFg: moodMeta.badgeFg,
           speaking,
         });
+      } else if (bubble.kind === "table_chat") {
+        items.push({
+          bubble,
+          anchor,
+          speakerName: seatInfo.nickname.trim() || "玩家",
+          accentHex: "#F5BE58",
+          moodShortLabel: "插话",
+          moodBadgeBg: "#F5BE58",
+          moodBadgeFg: "#181A20",
+          speaking: false,
+        });
       } else {
         const emoteMeta = bubble.emote ? getQuickEmoteMeta(bubble.emote) : null;
         items.push({
@@ -126,10 +137,12 @@
         class:banter-anchor-bottom={item.anchor.alignBottom}
         style="{anchorStyle(tableLayout, item.anchor)} --banter-accent: {item.accentHex};"
         data-seat={item.bubble.seat}
-        data-mood={item.bubble.mood ?? "QuickEmote"}
+        data-mood={item.bubble.mood ??
+          (item.bubble.kind === "table_chat" ? "TableChat" : "QuickEmote")}
       >
         <div
           class="comic-bubble tail-{item.anchor.tail}"
+          class:comic-bubble-table-chat={item.bubble.kind === "table_chat"}
           class:comic-bubble-static={reducedEffects}
           class:comic-bubble-speaking={item.speaking}
           class:comic-bubble-speaking-static={item.speaking && reducedEffects}
@@ -326,6 +339,13 @@
     line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
+  }
+
+  .comic-bubble-table-chat .comic-text {
+    font-size: 11px;
+    line-height: 1.24;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
   }
 
   @keyframes banterPop {
