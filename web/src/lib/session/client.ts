@@ -3,7 +3,6 @@ import type { ClientMessage } from "../protocol/generated/ClientMessage";
 import type { LobbyConfig } from "../protocol/generated/LobbyConfig";
 import type { PersonaId } from "../protocol/generated/PersonaId";
 import type { PlayerAction } from "../protocol/generated/PlayerAction";
-import type { QuickEmote } from "../protocol/generated/QuickEmote";
 import type { Seat } from "../protocol/generated/Seat";
 import type { ServerMessage } from "../protocol/generated/ServerMessage";
 import type { TablePace } from "../protocol/generated/TablePace";
@@ -85,7 +84,6 @@ export interface TableClient {
   setSeatPersona(seat: Seat, personaId: PersonaId | null): boolean;
   setSeatVoicePack(voicePackId: HumanVoicePackId): boolean;
   setPace(pace: TablePace): boolean;
-  sendQuickEmote(emote: QuickEmote): boolean;
   sendTableChat(text: string): boolean;
   setSlowThinkNudge(enabled: boolean): boolean;
   startMatch(): boolean;
@@ -527,10 +525,6 @@ export function createTableClient(
 
     setPace(pace: TablePace): boolean {
       return sendRaw({ SetPace: { pace } });
-    },
-
-    sendQuickEmote(emote: QuickEmote): boolean {
-      return sendRaw({ SendQuickEmote: { emote } });
     },
 
     sendTableChat(text: string): boolean {

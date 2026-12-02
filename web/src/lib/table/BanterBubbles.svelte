@@ -6,11 +6,7 @@
   } from "../presentation/presentationQueue";
   import type { PlayerView } from "../protocol/generated/PlayerView";
   import type { TableSnapshot } from "../protocol/generated/TableSnapshot";
-  import {
-    getPersonaMeta,
-    getPersonaMoodMeta,
-    getQuickEmoteMeta,
-  } from "../protocol/personas";
+  import { getPersonaMeta, getPersonaMoodMeta } from "../protocol/personas";
   import { ALL_SEATS, seatIndex, seatRelativeSlot } from "../protocol/seats";
   import {
     computeBanterBubbleAnchor,
@@ -85,7 +81,7 @@
           moodBadgeFg: moodMeta.badgeFg,
           speaking,
         });
-      } else if (bubble.kind === "table_chat") {
+      } else {
         items.push({
           bubble,
           anchor,
@@ -93,18 +89,6 @@
           accentHex: "#F5BE58",
           moodShortLabel: "插话",
           moodBadgeBg: "#F5BE58",
-          moodBadgeFg: "#181A20",
-          speaking: false,
-        });
-      } else {
-        const emoteMeta = bubble.emote ? getQuickEmoteMeta(bubble.emote) : null;
-        items.push({
-          bubble,
-          anchor,
-          speakerName: seatInfo.nickname.trim() || "玩家",
-          accentHex: emoteMeta?.accentHex ?? "#F5BE58",
-          moodShortLabel: "快捷互动",
-          moodBadgeBg: emoteMeta?.accentHex ?? "#F5BE58",
           moodBadgeFg: "#181A20",
           speaking: false,
         });
@@ -137,8 +121,7 @@
         class:banter-anchor-bottom={item.anchor.alignBottom}
         style="{anchorStyle(tableLayout, item.anchor)} --banter-accent: {item.accentHex};"
         data-seat={item.bubble.seat}
-        data-mood={item.bubble.mood ??
-          (item.bubble.kind === "table_chat" ? "TableChat" : "QuickEmote")}
+        data-mood={item.bubble.mood ?? "TableChat"}
       >
         <div
           class="comic-bubble tail-{item.anchor.tail}"

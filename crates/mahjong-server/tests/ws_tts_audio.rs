@@ -23,7 +23,7 @@ use http_body_util::{BodyExt, Full};
 use hyper_util::rt::TokioIo;
 use mahjong_core::{PresetWallProvider, Seat};
 use mahjong_server::banter_audio::BanterAudioCache;
-use mahjong_server::protocol::{ClientMessage, QuickEmote, ServerMessage, TablePhase};
+use mahjong_server::protocol::{ClientMessage, ServerMessage, TablePhase};
 use mahjong_server::session::{BoxedWallProvider, TableOptions, WallProviderFactory};
 use mahjong_server::tts::DEFAULT_TTS_SAMPLE_RATE;
 use mahjong_server::{PacingMode, ServerConfig};
@@ -338,15 +338,15 @@ async fn startup_with_unreachable_tts_still_boots_plays_and_notifies_clients() {
 
     send_msg(
         &mut east,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::IsThatIt,
+        &ClientMessage::SendTableChat {
+            text: "就这？".to_string(),
         },
     )
     .await;
     let banter_id = loop {
         match recv_msg(&mut east).await {
             ServerMessage::TableBanter { banter_id, .. } => break banter_id,
-            ServerMessage::QuickEmoteBroadcast { .. }
+            ServerMessage::TableChatBroadcast { .. }
             | ServerMessage::LobbyUpdated { .. }
             | ServerMessage::ServerPing { .. } => continue,
             other => panic!("expected TableBanter during TTS outage, got {other:?}"),
@@ -417,11 +417,11 @@ async fn single_synthesis_shared_by_multiple_ws_clients_over_http_and_404_on_unk
     let _ = recv_snapshot(&mut west).await;
     let _ = recv_snapshot(&mut north).await;
 
-    // Trigger b-1 via East's QuickEmote (only South is AI).
+    // Trigger b-1 via East's TableChat (only South is AI).
     send_msg(
         &mut east,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::NicePlay,
+        &ClientMessage::SendTableChat {
+            text: "漂亮！".to_string(),
         },
     )
     .await;
@@ -437,7 +437,7 @@ async fn single_synthesis_shared_by_multiple_ws_clients_over_http_and_404_on_unk
                 sample_rate,
                 ..
             } => east_ready = Some((banter_id, audio_url, sample_rate)),
-            ServerMessage::QuickEmoteBroadcast { .. }
+            ServerMessage::TableChatBroadcast { .. }
             | ServerMessage::TableBanter { .. }
             | ServerMessage::LobbyUpdated { .. }
             | ServerMessage::ServerPing { .. } => {}
@@ -452,7 +452,7 @@ async fn single_synthesis_shared_by_multiple_ws_clients_over_http_and_404_on_unk
                 sample_rate,
                 ..
             } => west_ready = Some((banter_id, audio_url, sample_rate)),
-            ServerMessage::QuickEmoteBroadcast { .. }
+            ServerMessage::TableChatBroadcast { .. }
             | ServerMessage::TableBanter { .. }
             | ServerMessage::LobbyUpdated { .. }
             | ServerMessage::ServerPing { .. } => {}
@@ -517,8 +517,8 @@ async fn single_synthesis_shared_by_multiple_ws_clients_over_http_and_404_on_unk
     // Trigger a second banter via West's quick emote -> cache capacity 1 evicts b-1 -> GET /api/banter-audio/b-1 returns 404!
     send_msg(
         &mut west,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::IsThatIt,
+        &ClientMessage::SendTableChat {
+            text: "就这？".to_string(),
         },
     )
     .await;
@@ -529,7 +529,7 @@ async fn single_synthesis_shared_by_multiple_ws_clients_over_http_and_404_on_unk
                 audio_url,
                 ..
             } if banter_id != "b-1" => break audio_url,
-            ServerMessage::QuickEmoteBroadcast { .. }
+            ServerMessage::TableChatBroadcast { .. }
             | ServerMessage::TableBanter { .. }
             | ServerMessage::LobbyUpdated { .. }
             | ServerMessage::ServerPing { .. } => {}
@@ -701,8 +701,8 @@ async fn http_tts_client_decouples_request_timeout_from_deadline_and_ws_408_emit
     // Trigger b-1 via East's quick emote -> hits HTTP 408 -> TableBanterAudioFallback("b-1"), NOT TtsStatusNotice.
     send_msg(
         &mut east,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::NicePlay,
+        &ClientMessage::SendTableChat {
+            text: "漂亮！".to_string(),
         },
     )
     .await;
@@ -714,7 +714,7 @@ async fn http_tts_client_decouples_request_timeout_from_deadline_and_ws_408_emit
             ServerMessage::TtsStatusNotice { .. } => {
                 panic!("HTTP 408 must NOT emit TtsStatusNotice");
             }
-            ServerMessage::QuickEmoteBroadcast { .. }
+            ServerMessage::TableChatBroadcast { .. }
             | ServerMessage::TableBanter { .. }
             | ServerMessage::LobbyUpdated { .. }
             | ServerMessage::ServerPing { .. } => {}
@@ -725,8 +725,8 @@ async fn http_tts_client_decouples_request_timeout_from_deadline_and_ws_408_emit
     // Immediate next quick emote (from West) succeeds without cooldown -> TableBanterAudioReady!
     send_msg(
         &mut west,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::IsThatIt,
+        &ClientMessage::SendTableChat {
+            text: "就这？".to_string(),
         },
     )
     .await;
@@ -736,7 +736,7 @@ async fn http_tts_client_decouples_request_timeout_from_deadline_and_ws_408_emit
             ServerMessage::TtsStatusNotice { .. } => {
                 panic!("healthy synthesis after 408 must NOT emit TtsStatusNotice");
             }
-            ServerMessage::QuickEmoteBroadcast { .. }
+            ServerMessage::TableChatBroadcast { .. }
             | ServerMessage::TableBanter { .. }
             | ServerMessage::LobbyUpdated { .. }
             | ServerMessage::ServerPing { .. } => {}
@@ -884,8 +884,8 @@ async fn streaming_fanout_delivers_live_chunked_pcm_to_early_and_late_clients_wi
     // Trigger b-1 -> upstream HTTP request starts and blocks waiting on chunk_tx.
     send_msg(
         &mut east,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::NicePlay,
+        &ClientMessage::SendTableChat {
+            text: "漂亮！".to_string(),
         },
     )
     .await;
@@ -911,7 +911,7 @@ async fn streaming_fanout_delivers_live_chunked_pcm_to_early_and_late_clients_wi
                 assert_eq!(sample_rate, DEFAULT_TTS_SAMPLE_RATE);
                 break audio_url;
             }
-            ServerMessage::QuickEmoteBroadcast { .. }
+            ServerMessage::TableChatBroadcast { .. }
             | ServerMessage::TableBanter { .. }
             | ServerMessage::LobbyUpdated { .. }
             | ServerMessage::ServerPing { .. } => {}
@@ -1066,8 +1066,8 @@ async fn upstream_http_stream_disconnects_early_on_same_seat_preemption_and_disb
     // 1. Trigger b-1 on sole AI seat (South) and stream chunk 1 while keeping upstream open.
     send_msg(
         &mut east,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::NicePlay,
+        &ClientMessage::SendTableChat {
+            text: "漂亮！".to_string(),
         },
     )
     .await;
@@ -1083,7 +1083,7 @@ async fn upstream_http_stream_disconnects_early_on_same_seat_preemption_and_disb
                 audio_url,
                 ..
             } if banter_id == "b-1" => break audio_url,
-            ServerMessage::QuickEmoteBroadcast { .. }
+            ServerMessage::TableChatBroadcast { .. }
             | ServerMessage::TableBanter { .. }
             | ServerMessage::LobbyUpdated { .. }
             | ServerMessage::ServerPing { .. } => {}
@@ -1101,8 +1101,8 @@ async fn upstream_http_stream_disconnects_early_on_same_seat_preemption_and_disb
     // 2. Trigger same-seat preemption (b-2 on South) while b-1 upstream is still open!
     send_msg(
         &mut west,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::IsThatIt,
+        &ClientMessage::SendTableChat {
+            text: "就这？".to_string(),
         },
     )
     .await;
@@ -1128,7 +1128,7 @@ async fn upstream_http_stream_disconnects_early_on_same_seat_preemption_and_disb
                 audio_url,
                 ..
             } if banter_id == "b-2" => break audio_url,
-            ServerMessage::QuickEmoteBroadcast { .. }
+            ServerMessage::TableChatBroadcast { .. }
             | ServerMessage::TableBanter { .. }
             | ServerMessage::LobbyUpdated { .. }
             | ServerMessage::ServerPing { .. } => {}
@@ -1224,8 +1224,8 @@ async fn mid_stream_idle_timeout_closes_upstream_and_downstream_cleanly_without_
     // Trigger b-1, send chunk 1, then stall forever -> 3s inter-chunk idle timeout must close both sides cleanly!
     send_msg(
         &mut east,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::NicePlay,
+        &ClientMessage::SendTableChat {
+            text: "漂亮！".to_string(),
         },
     )
     .await;
@@ -1241,7 +1241,7 @@ async fn mid_stream_idle_timeout_closes_upstream_and_downstream_cleanly_without_
                 audio_url,
                 ..
             } if banter_id == "b-1" => break audio_url,
-            ServerMessage::QuickEmoteBroadcast { .. }
+            ServerMessage::TableChatBroadcast { .. }
             | ServerMessage::TableBanter { .. }
             | ServerMessage::LobbyUpdated { .. }
             | ServerMessage::ServerPing { .. } => {}
@@ -1269,8 +1269,8 @@ async fn mid_stream_idle_timeout_closes_upstream_and_downstream_cleanly_without_
     // Immediately trigger b-2 -> must succeed without fallback for b-1 and without tripping breaker!
     send_msg(
         &mut west,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::IsThatIt,
+        &ClientMessage::SendTableChat {
+            text: "就这？".to_string(),
         },
     )
     .await;
@@ -1287,7 +1287,7 @@ async fn mid_stream_idle_timeout_closes_upstream_and_downstream_cleanly_without_
                     "mid-stream idle timeout must NOT trip circuit breaker / emit TtsStatusNotice"
                 );
             }
-            ServerMessage::QuickEmoteBroadcast { .. }
+            ServerMessage::TableChatBroadcast { .. }
             | ServerMessage::TableBanter { .. }
             | ServerMessage::LobbyUpdated { .. }
             | ServerMessage::ServerPing { .. } => {}

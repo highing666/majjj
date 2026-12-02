@@ -44,7 +44,7 @@ pub type LlmFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// Chat role for an ordered historical turn attached to [`BanterGenerationRequest`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BanterMessageRole {
-    /// Other seats' public banter, any seat's quick emote, or a minimal scene bridge.
+    /// Other seats' public banter, any seat's table chat, or a minimal scene bridge.
     User,
     /// Current speaker's own committed `speak: true` structured JSON output (`ADR-0019`).
     Assistant,

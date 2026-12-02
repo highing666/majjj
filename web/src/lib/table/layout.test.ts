@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computeQuickEmoteDockRect } from "./banterLayout";
+import { computeTableChatDockRect } from "./banterLayout";
 import {
   computeBottomRiverSlotPoint,
   computeCenterSealEdgeBars,
@@ -127,7 +127,7 @@ describe("Cross-column enlarged theater computeTableLayout (ADR-0013)", () => {
 
       if (wide) {
         // Viewer hand crosses out of centerStage into reclaimed bottom corridor while strictly
-        // clearing compact bottomBadge on the left and rightWing/QuickEmoteBar on the right
+        // clearing compact bottomBadge on the left and rightWing/TableChatBar on the right
         expect(layout.viewerHandRect.x).toBeGreaterThan(
           layout.badges.bottom.x + layout.badges.bottom.width,
         );
@@ -274,8 +274,8 @@ describe("Cross-column enlarged theater computeTableLayout (ADR-0013)", () => {
         ];
 
         if (vp.wide) {
-          // Landscape QuickEmoteBar sits inside rightWing and must never overlap any core region
-          coreBoxes.push(["quickEmoteDock", computeQuickEmoteDockRect(layout)]);
+          // Landscape TableChatBar sits inside rightWing and must never overlap any core region
+          coreBoxes.push(["tableChatDock", computeTableChatDockRect(layout)]);
         }
 
         const bottomMeldRect = computeBottomMeldRect(
@@ -699,7 +699,7 @@ describe("Cross-column enlarged theater computeTableLayout (ADR-0013)", () => {
         ];
 
         if (vp.wide) {
-          coreBoxes.push(["quickEmoteDock", computeQuickEmoteDockRect(layout)]);
+          coreBoxes.push(["tableChatDock", computeTableChatDockRect(layout)]);
         }
 
         const bottomMeldRect = computeBottomMeldRect(
@@ -868,7 +868,7 @@ describe("Cross-column enlarged theater computeTableLayout (ADR-0013)", () => {
           ["troughTop", layout.riverTroughs.top],
           ["troughLeft", layout.riverTroughs.left],
           ["troughRight", layout.riverTroughs.right],
-          ["quickEmoteDock", computeQuickEmoteDockRect(layout)],
+          ["tableChatDock", computeTableChatDockRect(layout)],
           [
             "topMeld",
             {

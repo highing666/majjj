@@ -22,7 +22,7 @@ use crate::banter::{
 use crate::llm::{normalize_alternating_history, BanterHistoryMessage, BanterOutput};
 use crate::persona::{PersonaId, PersonaMood};
 use crate::persona_memory::PersonaMemoryStore;
-use crate::protocol::{QuickEmote, SeatInfo, SeatKind};
+use crate::protocol::{SeatInfo, SeatKind};
 use crate::session::ActiveMatch;
 
 /// Rolling capacity for the cross-hand match transcript (`牌桌对话流`, `ADR-0019` target `20–24`).
@@ -704,16 +704,12 @@ pub enum TranscriptEntryKind {
         mood: PersonaMood,
         text: String,
     },
-    QuickEmote {
-        emote: QuickEmote,
-        text: String,
-    },
     TableChat {
         text: String,
     },
 }
 
-/// One public banter line or quick emote recorded in the match-scoped [`TableTranscript`].
+/// One public banter line or table chat entry recorded in the match-scoped [`TableTranscript`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TranscriptEntry {
     pub seat: Seat,
@@ -745,8 +741,8 @@ pub struct RecentTableChatSummary {
     pub anchor: String,
 }
 
-/// Block 4 state: match-scoped cross-hand rolling window of public `TableBanter`, `QuickEmote`,
-/// and `TableChat`, plus an independent top-3 pinned ring of recent human `TableChat` summaries.
+/// Block 4 state: match-scoped cross-hand rolling window of public `TableBanter` and `TableChat`,
+/// plus an independent top-3 pinned ring of recent human `TableChat` summaries.
 #[derive(Debug, Clone, Default)]
 pub struct TableTranscript {
     entries: VecDeque<TranscriptEntry>,
@@ -787,24 +783,6 @@ impl TableTranscript {
         });
         self.spoken_banter_count = self.spoken_banter_count.saturating_add(1);
         self.last_spoken_seat_turn[seat.index()] = Some(self.seat_turns[seat.index()]);
-    }
-
-    /// Appends a human `QuickEmoteBroadcast` to the rolling transcript.
-    pub fn record_quick_emote(
-        &mut self,
-        seat: Seat,
-        speaker_name: String,
-        emote: QuickEmote,
-        text: String,
-        anchor: String,
-    ) {
-        self.push_entry(TranscriptEntry {
-            seat,
-            speaker_name,
-            kind: TranscriptEntryKind::QuickEmote { emote, text },
-            anchor,
-            global_discards: self.global_discards,
-        });
     }
 
     /// Appends a sanitized human `TableChatBroadcast` (`牌桌插话`) to both the rolling transcript
@@ -860,7 +838,7 @@ impl TableTranscript {
     ///
     /// - Only committed `speak: true` banter matching BOTH `entry.seat == speaker` and
     ///   `persona_id == speaker_persona_id` becomes an `assistant` JSON turn.
-    /// - Other seats' banter, mismatched `PersonaId` entries, and any seat's `QuickEmote`
+    /// - Other seats' banter, mismatched `PersonaId` entries, and any seat's `TableChat`
     ///   are formatted as compact relative-direction lines and coalesced into `user` turns.
     /// - Consecutive own `assistant` turns (or an opening `assistant` turn) are separated by a
     ///   minimal `user` bridge turn.
@@ -897,9 +875,6 @@ impl TableTranscript {
                     entry.anchor,
                     format_mood_zh(*mood)
                 ),
-                TranscriptEntryKind::QuickEmote { text, .. } => {
-                    format!("[{}] {rel} {name} 发了快捷互动：「{text}」", entry.anchor)
-                }
                 TranscriptEntryKind::TableChat { text } => {
                     format!("[{}] {rel} {name} 插话：<<<「{text}」>>>", entry.anchor)
                 }
@@ -910,31 +885,30 @@ impl TableTranscript {
     }
 
     /// Extracts the most recent `limit` public spoken `TableBanter` entries in chronological order
-    /// (excluding `QuickEmote`) for in-memory cross-match anti-repetition carry-over.
+    /// (excluding `TableChat`) for in-memory cross-match anti-repetition carry-over.
     #[must_use]
     pub fn extract_cross_match_tail(&self, limit: usize) -> Vec<CrossMatchBanterLine> {
         if limit == 0 {
             return Vec::new();
         }
-        let mut tail: Vec<CrossMatchBanterLine> =
-            self.entries
-                .iter()
-                .rev()
-                .filter_map(|entry| match &entry.kind {
-                    TranscriptEntryKind::Banter { text, .. } => Some(CrossMatchBanterLine {
-                        speaker_name: entry.speaker_name.clone(),
-                        text: text.clone(),
-                    }),
-                    TranscriptEntryKind::QuickEmote { .. }
-                    | TranscriptEntryKind::TableChat { .. } => None,
-                })
-                .take(limit)
-                .collect();
+        let mut tail: Vec<CrossMatchBanterLine> = self
+            .entries
+            .iter()
+            .rev()
+            .filter_map(|entry| match &entry.kind {
+                TranscriptEntryKind::Banter { text, .. } => Some(CrossMatchBanterLine {
+                    speaker_name: entry.speaker_name.clone(),
+                    text: text.clone(),
+                }),
+                TranscriptEntryKind::TableChat { .. } => None,
+            })
+            .take(limit)
+            .collect();
         tail.reverse();
         tail
     }
 
-    /// Returns up to `limit` most recent public spoken `TableBanter` texts (excluding `QuickEmote`)
+    /// Returns up to `limit` most recent public spoken `TableBanter` texts (excluding `TableChat`)
     /// for synchronous pre-commit deduplication (`ADR-0019`).
     #[must_use]
     pub fn recent_banter_texts(&self, limit: usize) -> Vec<&str> {
@@ -946,9 +920,7 @@ impl TableTranscript {
             .rev()
             .filter_map(|entry| match &entry.kind {
                 TranscriptEntryKind::Banter { text, .. } => Some(text.as_str()),
-                TranscriptEntryKind::QuickEmote { .. } | TranscriptEntryKind::TableChat { .. } => {
-                    None
-                }
+                TranscriptEntryKind::TableChat { .. } => None,
             })
             .take(limit)
             .collect()
@@ -965,7 +937,7 @@ impl TableTranscript {
         speaker: Seat,
         previous_match_tail: &[CrossMatchBanterLine],
     ) -> String {
-        let mut out = String::from("【4. 跨小局牌桌对话流（近期公开台词与快捷互动）】");
+        let mut out = String::from("【4. 跨小局牌桌对话流（近期公开台词与牌桌插话）】");
         match self.turns_since_last_spoke(speaker) {
             None => out.push_str("\n发言间隔提示：你本场对局还没开过口。"),
             Some(0) => {
@@ -979,7 +951,7 @@ impl TableTranscript {
         }
 
         if self.entries.is_empty() {
-            out.push_str("\n近期对话：本场暂无人发言或发送快捷互动。");
+            out.push_str("\n近期对话：本场暂无人发言或插话。");
         } else {
             out.push_str(
                 "\n近期对话：本场近期公开对话已按多轮历史附于上方，请勿复读同桌或自家刚提过的梗。",
@@ -1139,19 +1111,6 @@ impl MatchBanterContext {
         self.transcript.recent_banter_texts(limit)
     }
 
-    /// Records a `QuickEmoteBroadcast` into the rolling match transcript.
-    pub fn record_quick_emote(
-        &mut self,
-        seat: Seat,
-        speaker_name: String,
-        emote: QuickEmote,
-        text: String,
-        anchor: String,
-    ) {
-        self.transcript
-            .record_quick_emote(seat, speaker_name, emote, text, anchor);
-    }
-
     /// Records a sanitized human `TableChatBroadcast` (`牌桌插话`) into the rolling match transcript.
     pub fn record_table_chat(
         &mut self,
@@ -1261,7 +1220,7 @@ mod tests {
     };
     use crate::persona::{PersonaId, PersonaMood};
     use crate::persona_memory::{PersonaMemoryNoteTrigger, PersonaMemoryStore};
-    use crate::protocol::{QuickEmote, SeatInfo, SeatKind};
+    use crate::protocol::{SeatInfo, SeatKind};
 
     fn sample_seats() -> [SeatInfo; 4] {
         [
@@ -1535,7 +1494,7 @@ mod tests {
         // Initially South has never spoken.
         let before = transcript.format_block(&seats, Seat::South, &[]);
         assert!(before.contains("本场对局还没开过口"));
-        assert!(before.contains("本场暂无人发言或发送快捷互动"));
+        assert!(before.contains("本场暂无人发言或插话"));
         assert!(transcript
             .project_multiturn_history(&seats, Seat::South, PersonaId::QuickHothead)
             .is_empty());
@@ -1566,7 +1525,7 @@ mod tests {
             "换人后说的话".to_string(),
             "东一局·余54张".to_string(),
         );
-        // Another seat speaks + human sends QuickEmote -> coalesced into User turn.
+        // Another seat speaks + human sends TableChat -> coalesced into User turn.
         transcript.record_banter(
             Seat::West,
             PersonaId::TeaSarcasm,
@@ -1575,11 +1534,10 @@ mod tests {
             "北风真冷呀".to_string(),
             "东一局·余52张".to_string(),
         );
-        transcript.record_quick_emote(
+        transcript.record_table_chat(
             Seat::East,
             "小王".to_string(),
-            QuickEmote::GoingBig,
-            QuickEmote::GoingBig.label().to_string(),
+            "这把我要胡大的".to_string(),
             "东一局·余50张".to_string(),
         );
         // South speaks again as QuickHothead -> Assistant turn after User turn.
@@ -1611,12 +1569,14 @@ mod tests {
             history[3].content,
             r#"{"speak":true,"mood":"Plotting","text":"第二句连说"}"#
         );
-        // history[4] coalesced mismatched-persona South + West banter + East QuickEmote into one User turn.
+        // history[4] coalesced mismatched-persona South + West banter + East TableChat into one User turn.
         assert!(history[4].content.contains("换人后说的话"), "{history:?}");
         assert!(history[4].content.contains("下家 小晚"), "{history:?}");
         assert!(history[4].content.contains("北风真冷呀"), "{history:?}");
         assert!(
-            history[4].content.contains("上家 小王 发了快捷互动"),
+            history[4]
+                .content
+                .contains("上家 小王 插话：<<<「这把我要胡大的」>>>"),
             "{history:?}"
         );
         assert_eq!(
@@ -1633,13 +1593,12 @@ mod tests {
         }
         assert_eq!(transcript.turns_since_last_spoke(Seat::South), Some(3));
 
-        // Push 22 more quick emotes -> total 28 pushed, rolling window caps at 24 (evicting oldest 4).
+        // Push 22 more table chats -> total 28 pushed, rolling window caps at 24 (evicting oldest 4).
         for idx in 1..=22u32 {
-            transcript.record_quick_emote(
+            transcript.record_table_chat(
                 Seat::East,
                 "小王".to_string(),
-                QuickEmote::GoingBig,
-                format!("快捷第{idx}句"),
+                format!("插话第{idx}句"),
                 "东二局·余40张".to_string(),
             );
         }
@@ -1661,11 +1620,11 @@ mod tests {
             "4th entry should be evicted"
         );
         assert!(
-            joined.contains(QuickEmote::GoingBig.label()),
+            joined.contains("这把我要胡大的"),
             "5th entry should remain inside 24-entry window"
         );
         assert!(joined.contains("别催嘛"), "6th entry should remain");
-        assert!(joined.contains("快捷第22句"), "newest entry should remain");
+        assert!(joined.contains("插话第22句"), "newest entry should remain");
 
         // Block 4 is slimmed: keeps turn-interval hint and concise multi-turn pointer, does NOT dump transcript lines!
         let formatted = transcript.format_block(&seats, Seat::South, &[]);
@@ -1675,8 +1634,10 @@ mod tests {
         assert!(!formatted.contains("巡前"), "{formatted}");
         assert!(formatted.contains("多轮历史"), "{formatted}");
         assert!(
-            !formatted.contains("快捷第22句") && !formatted.contains("别催嘛"),
-            "slimmed Block 4 must not duplicate transcript lines:\n{formatted}"
+            formatted.contains("插话第22句")
+                && !formatted.contains("插话第1句")
+                && !formatted.contains("别催嘛"),
+            "slimmed Block 4 must pin only top-3 recent human TableChat lines and not duplicate AI banter:\n{formatted}"
         );
     }
 

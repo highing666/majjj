@@ -134,7 +134,7 @@ CANONICAL_SLOTS: Tuple[VoiceSlotSpec, ...] = (
     VoiceSlotSpec("zimo", "action", "自摸！", ACTION_STYLE_INSTRUCT),
     VoiceSlotSpec("ron", "action", "胡了！", ACTION_STYLE_INSTRUCT),
     VoiceSlotSpec("rob_kong", "action", "抢杠胡！", ACTION_STYLE_INSTRUCT),
-    # 6 human quick emotes (快捷互动)
+    # 6 legacy baked slots retained for offline .m4a manifest compatibility (ADR-0021)
     VoiceSlotSpec("emote_is_that_it", "emote", "就这？", EMOTE_STYLE_INSTRUCT),
     VoiceSlotSpec("emote_hurry_up", "emote", "搞快点", EMOTE_STYLE_INSTRUCT),
     VoiceSlotSpec("emote_spare_me", "emote", "别点我，求放过", EMOTE_STYLE_INSTRUCT),

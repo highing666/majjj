@@ -21,7 +21,7 @@ use mahjong_server::llm::BanterOutput;
 use mahjong_server::pacing::PacingMode;
 use mahjong_server::persona::{PersonaId, PersonaMood};
 use mahjong_server::protocol::{
-    ClientMessage, QuickEmote, SeatKind, SeatingRule, ServerMessage, TablePace, TablePhase,
+    ClientMessage, SeatKind, SeatingRule, ServerMessage, TablePace, TablePhase,
 };
 use mahjong_server::session::{BoxedWallProvider, TableOptions, TableRuntime, WallProviderFactory};
 use mahjong_server::tts::{
@@ -340,7 +340,7 @@ async fn banter_broadcasts_immediately_without_waiting_on_tts_and_synthesizes_on
     let wav_emote = make_sample_wav(0x11, 1200);
     let wav_pon = make_sample_wav(0x22, 1600);
     let llm = ScriptedLlmClient::from_replies(vec![
-        // 1. QuickEmote reply (b-1)
+        // 1. TableChat reply (b-1)
         PlannedReply::Immediate(Ok(BanterOutput {
             speak: true,
             mood: PersonaMood::Plotting,
@@ -388,11 +388,11 @@ async fn banter_broadcasts_immediately_without_waiting_on_tts_and_synthesizes_on
     let start_snap = start_solo_match(&runtime, &mut east).await;
     let _ = observer.recv_snapshot().await;
 
-    // Trigger b-1 via QuickEmote.
+    // Trigger b-1 via TableChat.
     east.send(
         &runtime,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::NicePlay,
+        &ClientMessage::SendTableChat {
+            text: "漂亮！".to_string(),
         },
     )
     .await;
@@ -514,7 +514,7 @@ async fn banter_broadcasts_immediately_without_waiting_on_tts_and_synthesizes_on
 }
 
 #[tokio::test(start_paused = true)]
-async fn settlement_quick_emote_and_slow_think_nudge_use_expected_deadlines() {
+async fn settlement_table_chat_and_slow_think_nudge_use_expected_deadlines() {
     let wav_settle = make_sample_wav(0x33, 2000);
     let llm = ScriptedLlmClient::with_banter_fn(|req| {
         if req.user_prompt.contains("牌友接茬判断") {
@@ -527,7 +527,7 @@ async fn settlement_quick_emote_and_slow_think_nudge_use_expected_deadlines() {
                 mood: PersonaMood::Tilted,
                 text: "开局自摸这也太离谱了！".to_string(),
             })
-        } else if req.user_prompt.contains("【快捷互动回应】") {
+        } else if req.user_prompt.contains("【牌桌插话回应】") {
             Ok(BanterOutput {
                 speak: true,
                 mood: PersonaMood::Mocking,
@@ -561,11 +561,11 @@ async fn settlement_quick_emote_and_slow_think_nudge_use_expected_deadlines() {
     yield_tasks().await;
     let _ = east.drain_all();
 
-    // Quick emote trigger -> in-hand deadline 5000ms.
+    // TableChat trigger -> in-hand deadline 5000ms.
     east.send(
         &runtime,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::IsThatIt,
+        &ClientMessage::SendTableChat {
+            text: "就这？".to_string(),
         },
     )
     .await;
@@ -579,7 +579,7 @@ async fn settlement_quick_emote_and_slow_think_nudge_use_expected_deadlines() {
     let in_hand_tts_count = tts.captured().len();
     assert!(
         in_hand_tts_count >= 2,
-        "expected quick-emote + slow-think nudge TTS calls, got {in_hand_tts_count}"
+        "expected table-chat + slow-think nudge TTS calls, got {in_hand_tts_count}"
     );
 
     // East wins by Tsumo -> settlement banter (and any settlement chain reply) gets 5000ms deadline.
@@ -684,8 +684,8 @@ async fn stale_tts_is_discarded_on_deadline_same_seat_override_next_hand_takeove
         let _ = start_solo_match(&runtime, &mut east).await;
         east.send(
             &runtime,
-            &ClientMessage::SendQuickEmote {
-                emote: QuickEmote::IsThatIt,
+            &ClientMessage::SendTableChat {
+                text: "就这？".to_string(),
             },
         )
         .await;
@@ -804,8 +804,8 @@ async fn stale_tts_is_discarded_on_deadline_same_seat_override_next_hand_takeove
         let _ = east.recv_snapshot().await;
         east.send(
             &runtime,
-            &ClientMessage::SendQuickEmote {
-                emote: QuickEmote::NicePlay,
+            &ClientMessage::SendTableChat {
+                text: "漂亮！".to_string(),
             },
         )
         .await;
@@ -822,8 +822,8 @@ async fn stale_tts_is_discarded_on_deadline_same_seat_override_next_hand_takeove
         tokio::time::advance(Duration::from_millis(500)).await;
         west.send(
             &runtime,
-            &ClientMessage::SendQuickEmote {
-                emote: QuickEmote::IsThatIt,
+            &ClientMessage::SendTableChat {
+                text: "就这？".to_string(),
             },
         )
         .await;
@@ -999,8 +999,8 @@ async fn stale_tts_is_discarded_on_deadline_same_seat_override_next_hand_takeove
         let _ = observer.recv_snapshot().await;
         east.send(
             &runtime,
-            &ClientMessage::SendQuickEmote {
-                emote: QuickEmote::IsThatIt,
+            &ClientMessage::SendTableChat {
+                text: "就这？".to_string(),
             },
         )
         .await;
@@ -1051,8 +1051,8 @@ async fn stale_tts_is_discarded_on_deadline_same_seat_override_next_hand_takeove
         let _ = east.recv_snapshot().await;
         east.send(
             &runtime,
-            &ClientMessage::SendQuickEmote {
-                emote: QuickEmote::GoingBig,
+            &ClientMessage::SendTableChat {
+                text: "这把我要胡大的".to_string(),
             },
         )
         .await;
@@ -1130,8 +1130,8 @@ async fn consecutive_failures_enter_15s_cooldown_skip_upstream_and_recover_via_h
     .await;
     east.send(
         &runtime,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::GoingBig,
+        &ClientMessage::SendTableChat {
+            text: "这把我要胡大的".to_string(),
         },
     )
     .await;
@@ -1154,8 +1154,8 @@ async fn consecutive_failures_enter_15s_cooldown_skip_upstream_and_recover_via_h
     let _ = east.drain_all();
     east.send(
         &runtime,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::IsThatIt,
+        &ClientMessage::SendTableChat {
+            text: "就这？".to_string(),
         },
     )
     .await;
@@ -1182,8 +1182,8 @@ async fn consecutive_failures_enter_15s_cooldown_skip_upstream_and_recover_via_h
     tokio::time::advance(Duration::from_secs(5)).await;
     east.send(
         &runtime,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::HurryUp,
+        &ClientMessage::SendTableChat {
+            text: "搞快点".to_string(),
         },
     )
     .await;
@@ -1227,8 +1227,8 @@ async fn consecutive_failures_enter_15s_cooldown_skip_upstream_and_recover_via_h
     // Subsequent quick emote resumes synthesizing audio!
     east.send(
         &runtime,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::NicePlay,
+        &ClientMessage::SendTableChat {
+            text: "漂亮！".to_string(),
         },
     )
     .await;
@@ -1289,12 +1289,12 @@ async fn startup_unhealthy_tts_notifies_hello_clients_without_blocking_and_recov
         "client connecting after startup probe failure must receive TtsStatusNotice(false): {hello_followup:?}"
     );
 
-    // Match starts cleanly and QuickEmote emits TableBanter without calling synthesize during cooldown.
+    // Match starts cleanly and TableChat emits TableBanter without calling synthesize during cooldown.
     let _ = start_solo_match(&runtime, &mut east).await;
     east.send(
         &runtime,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::IsThatIt,
+        &ClientMessage::SendTableChat {
+            text: "就这？".to_string(),
         },
     )
     .await;
@@ -1354,8 +1354,8 @@ async fn runtime_audio_cache_respects_lru_ttl_and_no_tts_emits_banter_id_only() 
     .await;
     east.send(
         &runtime,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::NicePlay,
+        &ClientMessage::SendTableChat {
+            text: "漂亮！".to_string(),
         },
     )
     .await;
@@ -1367,8 +1367,8 @@ async fn runtime_audio_cache_respects_lru_ttl_and_no_tts_emits_banter_id_only() 
     tokio::time::advance(Duration::from_secs(5)).await;
     east.send(
         &runtime,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::IsThatIt,
+        &ClientMessage::SendTableChat {
+            text: "就这？".to_string(),
         },
     )
     .await;
@@ -1376,8 +1376,8 @@ async fn runtime_audio_cache_respects_lru_ttl_and_no_tts_emits_banter_id_only() 
     tokio::time::advance(Duration::from_secs(5)).await;
     east.send(
         &runtime,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::HurryUp,
+        &ClientMessage::SendTableChat {
+            text: "搞快点".to_string(),
         },
     )
     .await;
@@ -1425,8 +1425,8 @@ async fn runtime_audio_cache_respects_lru_ttl_and_no_tts_emits_banter_id_only() 
     east2
         .send(
             &runtime_no_tts,
-            &ClientMessage::SendQuickEmote {
-                emote: QuickEmote::IsThatIt,
+            &ClientMessage::SendTableChat {
+                text: "就这？".to_string(),
             },
         )
         .await;
@@ -1524,8 +1524,8 @@ async fn timeout_and_deadline_exceeded_emit_fallback_without_tripping_circuit_br
     .await;
     east.send(
         &runtime,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::GoingBig,
+        &ClientMessage::SendTableChat {
+            text: "这把我要胡大的".to_string(),
         },
     )
     .await;
@@ -1553,8 +1553,8 @@ async fn timeout_and_deadline_exceeded_emit_fallback_without_tripping_circuit_br
     // #2 returns 408 DeadlineExceeded -> TableBanterAudioFallback("b-2"), zero TtsStatusNotice.
     east.send(
         &runtime,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::IsThatIt,
+        &ClientMessage::SendTableChat {
+            text: "就这？".to_string(),
         },
     )
     .await;
@@ -1578,8 +1578,8 @@ async fn timeout_and_deadline_exceeded_emit_fallback_without_tripping_circuit_br
     tokio::time::advance(Duration::from_secs(5)).await;
     east.send(
         &runtime,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::HurryUp,
+        &ClientMessage::SendTableChat {
+            text: "搞快点".to_string(),
         },
     )
     .await;
@@ -1603,8 +1603,8 @@ async fn timeout_and_deadline_exceeded_emit_fallback_without_tripping_circuit_br
     tokio::time::advance(Duration::from_secs(5)).await;
     east.send(
         &runtime,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::NicePlay,
+        &ClientMessage::SendTableChat {
+            text: "漂亮！".to_string(),
         },
     )
     .await;
@@ -1689,11 +1689,11 @@ async fn single_in_flight_slot_supersedes_queued_line_and_emits_fallback() {
     )
     .await;
 
-    // 1. East QuickEmote(IsThatIt, idx 0) -> wakes AI seat A (b-1, TTS gated in-flight).
+    // 1. East TableChat("就这", len 2) -> wakes AI seat A (b-1, TTS gated in-flight).
     east.send(
         &runtime,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::IsThatIt,
+        &ClientMessage::SendTableChat {
+            text: "就这".to_string(),
         },
     )
     .await;
@@ -1712,12 +1712,12 @@ async fn single_in_flight_slot_supersedes_queued_line_and_emits_fallback() {
     assert_eq!(b1_id, "b-1");
     assert_eq!(tts.captured().len(), 1);
 
-    // 2. West QuickEmote(HurryUp, idx 1) -> wakes the OTHER AI seat B (b-2, enters single pending slot).
+    // 2. West TableChat("搞快点", len 3) -> wakes the OTHER AI seat B (b-2, enters single pending slot).
     tokio::time::advance(Duration::from_millis(200)).await;
     west.send(
         &runtime,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::HurryUp,
+        &ClientMessage::SendTableChat {
+            text: "搞快点".to_string(),
         },
     )
     .await;
@@ -1740,14 +1740,14 @@ async fn single_in_flight_slot_supersedes_queued_line_and_emits_fallback() {
         "must keep strictly 1 in-flight request while b-1 is running and b-2 is in pending slot"
     );
 
-    // 3. After East's 4s emote cooldown (t = 4.3s < 5s TTS deadline), East sends QuickEmote(IsThatIt, idx 0) ->
+    // 3. After East's 4s table-chat cooldown (t = 4.3s < 5s TTS deadline), East sends TableChat("就这", len 2) ->
     // wakes seat A again (b-3): b-3 supersedes b-2 (different seat!) in the pending slot -> emits
     // TableBanterAudioFallback(b-2) immediately, cancels in-flight same-seat b-1 early, and promotes b-3!
     tokio::time::advance(Duration::from_millis(4100)).await;
     east.send(
         &runtime,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::IsThatIt,
+        &ClientMessage::SendTableChat {
+            text: "就这".to_string(),
         },
     )
     .await;
@@ -1830,8 +1830,8 @@ async fn silent_mood_decision_emits_persona_mood_updated_without_triggering_tts_
     let _ = east.recv_snapshot().await;
     east.send(
         &runtime,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::IsThatIt,
+        &ClientMessage::SendTableChat {
+            text: "就这？".to_string(),
         },
     )
     .await;
@@ -1895,8 +1895,8 @@ async fn streaming_tts_broadcasts_ready_on_first_chunk_before_completion_and_fan
 
     east.send(
         &runtime,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::NicePlay,
+        &ClientMessage::SendTableChat {
+            text: "漂亮！".to_string(),
         },
     )
     .await;
@@ -2074,8 +2074,8 @@ async fn stage1_ttfa_deadline_aborts_stalled_headers_and_first_chunk_without_tri
     // #1: Headers stall past 5000ms -> aborted right at 5000ms, TableBanterAudioFallback("b-1"), no breaker.
     east.send(
         &runtime,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::NicePlay,
+        &ClientMessage::SendTableChat {
+            text: "漂亮！".to_string(),
         },
     )
     .await;
@@ -2112,8 +2112,8 @@ async fn stage1_ttfa_deadline_aborts_stalled_headers_and_first_chunk_without_tri
     // #2: Headers arrive immediately, first chunk stalls past 5000ms -> upstream channel closed at 5000ms.
     west.send(
         &runtime,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::IsThatIt,
+        &ClientMessage::SendTableChat {
+            text: "就这？".to_string(),
         },
     )
     .await;
@@ -2189,6 +2189,7 @@ async fn stage1_ttfa_deadline_aborts_stalled_headers_and_first_chunk_without_tri
         .any(|m| matches!(m, ServerMessage::TtsStatusNotice { .. })));
 
     // #4: Confirm next hand and trigger immediate synthesis -> succeeds with ZERO breaker cooldown!
+    let mut confirm_seq = settled_seq;
     for (c, cid) in [
         (&mut east, "ok-e"),
         (&mut west, "ok-w"),
@@ -2197,20 +2198,25 @@ async fn stage1_ttfa_deadline_aborts_stalled_headers_and_first_chunk_without_tri
         c.send(
             &runtime,
             &ClientMessage::SubmitAction {
-                expected_seq: settled_seq,
+                expected_seq: confirm_seq,
                 client_action_id: cid.to_string(),
                 action: PlayerAction::ConfirmNextHand,
             },
         )
         .await;
+        for msg in c.drain_all() {
+            if let ServerMessage::EventBatch { to_seq, .. } = msg {
+                confirm_seq = to_seq;
+            }
+        }
     }
     yield_tasks().await;
     let _ = east.drain_all();
 
     east.send(
         &runtime,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::GoingBig,
+        &ClientMessage::SendTableChat {
+            text: "这把我要胡大的".to_string(),
         },
     )
     .await;
@@ -2287,8 +2293,8 @@ async fn stage2_inter_chunk_idle_cap_and_mid_stream_error_close_cleanly_without_
     // Subcase A: Inter-chunk idle timeout (~3,000ms) after chunk 1.
     east.send(
         &runtime,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::NicePlay,
+        &ClientMessage::SendTableChat {
+            text: "漂亮！".to_string(),
         },
     )
     .await;
@@ -2334,8 +2340,8 @@ async fn stage2_inter_chunk_idle_cap_and_mid_stream_error_close_cleanly_without_
     // Subcase B: Total stream duration hard cap (~15s) even while chunks keep trickling every 2s.
     west.send(
         &runtime,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::IsThatIt,
+        &ClientMessage::SendTableChat {
+            text: "就这？".to_string(),
         },
     )
     .await;
@@ -2392,8 +2398,8 @@ async fn stage2_inter_chunk_idle_cap_and_mid_stream_error_close_cleanly_without_
     north
         .send(
             &runtime,
-            &ClientMessage::SendQuickEmote {
-                emote: QuickEmote::HurryUp,
+            &ClientMessage::SendTableChat {
+                text: "搞快点".to_string(),
             },
         )
         .await;
@@ -2440,8 +2446,8 @@ async fn stage2_inter_chunk_idle_cap_and_mid_stream_error_close_cleanly_without_
     // Subcase D: Immediate next banter synthesizes cleanly (proves none of Stage 2 failures tripped breaker).
     east.send(
         &runtime,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::GoingBig,
+        &ClientMessage::SendTableChat {
+            text: "这把我要胡大的".to_string(),
         },
     )
     .await;
@@ -2514,8 +2520,8 @@ async fn early_stop_cancels_in_flight_stream_on_same_seat_preemption_and_takeove
 
         east.send(
             &runtime,
-            &ClientMessage::SendQuickEmote {
-                emote: QuickEmote::NicePlay,
+            &ClientMessage::SendTableChat {
+                text: "漂亮！".to_string(),
             },
         )
         .await;
@@ -2544,8 +2550,8 @@ async fn early_stop_cancels_in_flight_stream_on_same_seat_preemption_and_takeove
         // Same AI seat (South) produces b-2 -> b-1 upstream must close immediately, downstream EOFs, b-2 runs!
         west.send(
             &runtime,
-            &ClientMessage::SendQuickEmote {
-                emote: QuickEmote::IsThatIt,
+            &ClientMessage::SendTableChat {
+                text: "就这？".to_string(),
             },
         )
         .await;
@@ -2621,8 +2627,8 @@ async fn early_stop_cancels_in_flight_stream_on_same_seat_preemption_and_takeove
         // 1. East triggers AI seat A -> b-1 streams chunk 1 and stays open.
         east.send(
             &runtime,
-            &ClientMessage::SendQuickEmote {
-                emote: QuickEmote::IsThatIt,
+            &ClientMessage::SendTableChat {
+                text: "就这".to_string(),
             },
         )
         .await;
@@ -2656,8 +2662,8 @@ async fn early_stop_cancels_in_flight_stream_on_same_seat_preemption_and_takeove
         // 2. West triggers OTHER AI seat B -> b-2 enters pending slot (tts.captured().len() stays 1).
         west.send(
             &runtime,
-            &ClientMessage::SendQuickEmote {
-                emote: QuickEmote::HurryUp,
+            &ClientMessage::SendTableChat {
+                text: "搞快点".to_string(),
             },
         )
         .await;
@@ -2823,8 +2829,8 @@ async fn early_stop_cancels_in_flight_stream_and_clears_pending_on_round_switch_
     // 2. Match disband (RequestDisbandMatch): in-hand stream cancels immediately & pending cleared!
     east.send(
         &runtime,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::NicePlay,
+        &ClientMessage::SendTableChat {
+            text: "漂亮！".to_string(),
         },
     )
     .await;

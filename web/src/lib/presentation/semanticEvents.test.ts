@@ -7,7 +7,6 @@ import {
   createUiActionPromptedEvent,
   mapLocalUiActionToSemanticEvent,
   mapPlayerEventToSemanticEvent,
-  mapQuickEmoteBroadcastToSemanticEvent,
   mapTableChatBroadcastToSemanticEvent,
   type SemanticMappingContext,
 } from "./semanticEvents";
@@ -375,20 +374,6 @@ describe("semanticEvents", () => {
     });
   });
 
-  it("maps QuickEmoteBroadcast with seat, quickEmote, relativeRole, and voicePackId", () => {
-    const mapped = mapQuickEmoteBroadcastToSemanticEvent(
-      { seat: "South", emote: "DealerRigged", text: "什么破手气" },
-      makeContext("East", 36),
-    );
-    expect(mapped).toMatchObject({
-      type: "QuickEmoteBroadcast",
-      seat: "South",
-      relativeRole: "下家",
-      voicePackId: "pack-south",
-      quickEmote: "DealerRigged",
-    });
-  });
-
   it("populates actor seat identity fields (kind, aiAssisted, personaId, mood) and strips opponent ConcealedKong tile", () => {
     const seats = makeSeats();
     seats[0] = {
@@ -580,7 +565,6 @@ describe("semanticEvents", () => {
       type: "TableChatBroadcast",
       seat: "West",
       relativeRole: "对门",
-      quickEmote: null,
       actor: {
         displayName: "对门 · 老周",
         seatKind: "Human",

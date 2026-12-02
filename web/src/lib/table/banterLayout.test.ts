@@ -1,10 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   computeBanterBubbleAnchor,
-  computeQuickEmoteDockRect,
   computeTableChatDockRect,
   computeTableChatDrawerRect,
-  isCompactQuickEmoteDock,
   isCompactTableChatDock,
   rectToPercentStyle,
 } from "./banterLayout";
@@ -64,54 +62,14 @@ describe("banterLayout — comic speech bubble anchors", () => {
     }
   });
 
-  it("keeps QuickEmoteBar dock inside viewport bounds and strictly clear of hand, action bar, bottom badge, and bottom melds", () => {
-    for (const vp of ADR_0013_VIEWPORT_MATRIX) {
-      for (const state of VIEWER_MELD_SCENARIOS) {
-        const layout = computeTableLayout(vp.width, vp.height, state.options);
-        const dock = computeQuickEmoteDockRect(layout);
-        expect(dock.x, `${vp.name}/${state.label} left`).toBeGreaterThanOrEqual(0);
-        expect(dock.y, `${vp.name}/${state.label} top`).toBeGreaterThanOrEqual(0);
-        expect(dock.x + dock.width, `${vp.name}/${state.label} right`).toBeLessThanOrEqual(
-          vp.width,
-        );
-        expect(dock.y + dock.height, `${vp.name}/${state.label} bottom`).toBeLessThanOrEqual(
-          vp.height,
-        );
-        expect(
-          rectsOverlap(dock, layout.viewerHandRect),
-          `${vp.name}/${state.label} quick-emote dock must never overlap viewerHandRect`,
-        ).toBe(false);
-        expect(
-          rectsOverlap(dock, layout.turnBarRect),
-          `${vp.name}/${state.label} quick-emote dock must never overlap turnBarRect`,
-        ).toBe(false);
-        expect(
-          rectsOverlap(dock, layout.badges.bottom),
-          `${vp.name}/${state.label} quick-emote dock must never overlap bottom badge`,
-        ).toBe(false);
-        const bottomMeldRect = computeBottomMeldRect(
-          layout,
-          state.options.bottomMeldTileCount,
-          state.options.bottomMeldGroupCount,
-        );
-        if (bottomMeldRect !== null) {
-          expect(
-            rectsOverlap(dock, bottomMeldRect),
-            `${vp.name}/${state.label} quick-emote dock must never overlap bottomMelds`,
-          ).toBe(false);
-        }
-      }
-    }
-  });
-
-  it("single-sources compact quick-emote breakpoint and percentage CSS rect styles", () => {
+  it("single-sources compact table-chat breakpoint and percentage CSS rect styles", () => {
     const desktop = computeTableLayout(1440, 900);
     const phoneLandscape = computeTableLayout(844, 390);
     const portrait = computeTableLayout(390, 844);
 
-    expect(isCompactQuickEmoteDock(desktop)).toBe(false);
-    expect(isCompactQuickEmoteDock(phoneLandscape)).toBe(true);
-    expect(isCompactQuickEmoteDock(portrait)).toBe(true);
+    expect(isCompactTableChatDock(desktop)).toBe(false);
+    expect(isCompactTableChatDock(phoneLandscape)).toBe(true);
+    expect(isCompactTableChatDock(portrait)).toBe(true);
 
     const styleWithHeight = rectToPercentStyle(desktop, {
       x: 144,
@@ -133,7 +91,7 @@ describe("banterLayout — comic speech bubble anchors", () => {
     );
   });
 
-  it("keeps speech bubbles and QuickEmoteBar strictly inside symmetric safeContentRect and lifted above bottom touch buffer across ADR-0017 matrix x 0..4 melds", () => {
+  it("keeps speech bubbles strictly inside symmetric safeContentRect across ADR-0017 matrix x 0..4 melds", () => {
     for (const vp of ADR_0017_SAFE_AREA_VIEWPORT_MATRIX) {
       for (const state of VIEWER_MELD_SCENARIOS) {
         const layout = computeTableLayout(vp.width, vp.height, {
@@ -171,60 +129,6 @@ describe("banterLayout — comic speech bubble anchors", () => {
           expect(
             rectsOverlap(bubbleRect, layout.viewerHandRect),
             `${tag}/${slot} bubble overlaps viewerHandRect`,
-          ).toBe(false);
-        }
-
-        const dock = computeQuickEmoteDockRect(layout);
-        expect(dock.x, `${tag} dock safe left`).toBeGreaterThanOrEqual(
-          layout.safeContentRect.x,
-        );
-        expect(dock.y, `${tag} dock safe top`).toBeGreaterThanOrEqual(
-          layout.safeContentRect.y,
-        );
-        expect(
-          dock.x + dock.width,
-          `${tag} dock safe right`,
-        ).toBeLessThanOrEqual(safeRight);
-        expect(
-          dock.y + dock.height,
-          `${tag} dock safe bottom`,
-        ).toBeLessThanOrEqual(safeBottom);
-
-        if (vp.safeArea.bottom > 0) {
-          expect(
-            dock.y + dock.height,
-            `${tag} dock lifted above bottom touch buffer`,
-          ).toBeLessThanOrEqual(vp.height - (vp.safeArea.bottom + 10));
-        }
-
-        const sampleMeldW = computeTestMeldSpan(3, 1, layout.meldTileW);
-        const rightMeldRect: Rect = {
-          x: layout.melds.right.x - layout.meldTileH,
-          y: layout.melds.right.y,
-          width: layout.meldTileH,
-          height: sampleMeldW,
-        };
-        const nonOverlapping: Array<[string, Rect]> = [
-          ["viewerHandRect", layout.viewerHandRect],
-          ["turnBarRect", layout.turnBarRect],
-          ["badges.bottom", layout.badges.bottom],
-          ["seatCards.right", layout.seatCards.right],
-          ["oppHands.right", layout.oppHands.right],
-          ["riverTroughs.right", layout.riverTroughs.right],
-          ["rightMeld", rightMeldRect],
-        ];
-        const bottomMeldRect = computeBottomMeldRect(
-          layout,
-          state.options.bottomMeldTileCount,
-          state.options.bottomMeldGroupCount,
-        );
-        if (bottomMeldRect !== null) {
-          nonOverlapping.push(["bottomMelds", bottomMeldRect]);
-        }
-        for (const [name, box] of nonOverlapping) {
-          expect(
-            rectsOverlap(dock, box),
-            `${tag} quick-emote dock overlaps ${name}`,
           ).toBe(false);
         }
       }

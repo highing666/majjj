@@ -213,61 +213,6 @@ pub struct HealthResponse {
     pub port: u16,
 }
 
-/// Six fixed table-wide human quick emotes (`快捷互动`) triggering immediate AI banter replies.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
-pub enum QuickEmote {
-    /// 「就这？」
-    IsThatIt,
-    /// 「搞快点」
-    HurryUp,
-    /// 「别点我 / 求放过」
-    SpareMe,
-    /// 「666 / 漂亮」
-    NicePlay,
-    /// 「什么破手气」
-    DealerRigged,
-    /// 「这把我要胡大的」
-    GoingBig,
-}
-
-impl QuickEmote {
-    /// All six quick emotes in canonical UI display order.
-    pub const ALL: [Self; 6] = [
-        Self::IsThatIt,
-        Self::HurryUp,
-        Self::SpareMe,
-        Self::NicePlay,
-        Self::DealerRigged,
-        Self::GoingBig,
-    ];
-
-    /// Authoritative Chinese bubble label broadcast to the table.
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::IsThatIt => "就这？",
-            Self::HurryUp => "搞快点",
-            Self::SpareMe => "别点我 / 求放过",
-            Self::NicePlay => "666 / 漂亮",
-            Self::DealerRigged => "什么破手气",
-            Self::GoingBig => "这把我要胡大的",
-        }
-    }
-
-    /// Zero-based index for deterministic speaker rotation.
-    #[must_use]
-    pub const fn index(self) -> usize {
-        match self {
-            Self::IsThatIt => 0,
-            Self::HurryUp => 1,
-            Self::SpareMe => 2,
-            Self::NicePlay => 3,
-            Self::DealerRigged => 4,
-            Self::GoingBig => 5,
-        }
-    }
-}
-
 /// Full authoritative seat-projected snapshot sent on connect, reconnect, and `RequestSnapshot`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct TableSnapshot {
@@ -347,8 +292,6 @@ pub enum ClientMessage {
     },
     /// Update table pacing tier.
     SetPace { pace: TablePace },
-    /// Send a one-click table-wide quick emote (`快捷互动`) during an active match.
-    SendQuickEmote { emote: QuickEmote },
     /// Send a short free-text human table chat line (`牌桌插话`) during active play (`Playing`).
     SendTableChat { text: String },
     /// Toggle persistent gentle AI nudge banter after 15–20 seconds of human thinking.
@@ -447,34 +390,10 @@ pub enum ServerMessage {
     /// is skipped or times out before the first audio chunk while the LAN TTS service remains
     /// available, allowing voice-first clients to reveal that single line's text bubble.
     TableBanterAudioFallback { banter_id: String, seat: Seat },
-    /// Broadcast human quick-emote comic bubble (`快捷互动`) to all connected clients.
-    QuickEmoteBroadcast {
-        seat: Seat,
-        emote: QuickEmote,
-        text: String,
-    },
     /// Broadcast sanitized human table chat comic bubble (`牌桌插话`) to all connected clients.
     TableChatBroadcast { seat: Seat, text: String },
     /// Status notice emitted when the mandatory LAN LLM service disconnects, times out, or recovers.
     LlmStatusNotice { available: bool, message: String },
     /// Status notice emitted when the optional LAN TTS service is unavailable, backs off, or recovers.
     TtsStatusNotice { available: bool, message: String },
-}
-
-#[cfg(test)]
-mod tests {
-    use super::QuickEmote;
-
-    #[test]
-    fn quick_emote_dealer_rigged_uses_natural_copy_with_stable_wire_key() {
-        assert_eq!(
-            serde_json::to_string(&QuickEmote::DealerRigged).expect("serialize DealerRigged"),
-            "\"DealerRigged\""
-        );
-        assert_eq!(QuickEmote::DealerRigged.label(), "什么破手气");
-        for emote in QuickEmote::ALL {
-            assert!(!emote.label().is_empty());
-            assert!(!emote.label().contains("发牌员"));
-        }
-    }
 }

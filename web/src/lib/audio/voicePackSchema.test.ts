@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PERSONA_IDS, QUICK_EMOTE_IDS } from "../protocol/personas";
+import { PERSONA_IDS } from "../protocol/personas";
 import {
   AI_VOICE_PACK_IDS,
   ALL_VOICE_PACK_IDS,
@@ -14,7 +14,6 @@ import {
   isVoicePackId,
   meldKindToVoiceSlot,
   personaToVoicePackId,
-  quickEmoteToVoiceSlot,
   tileToVoiceSlot,
   voicePackManifestUrl,
   winKindToVoiceSlot,
@@ -51,7 +50,7 @@ describe("voicePackSchema (canonical 7-pack / 46-slot VoicePack contract)", () =
     );
   });
 
-  it("defines exact 46 canonical slots: 34 tiles + 6 action calls + 6 quick emotes with spoken Chinese text", () => {
+  it("defines exact 46 canonical slots: 34 tiles + 6 action calls + 6 legacy baked slots with spoken Chinese text", () => {
     expect(VOICE_TILE_SLOTS).toHaveLength(34);
     expect(VOICE_ACTION_SLOTS).toEqual([
       "pong",
@@ -94,7 +93,7 @@ describe("voicePackSchema (canonical 7-pack / 46-slot VoicePack contract)", () =
     expect(VOICE_SLOT_SPEECH_TEXT.z7).toBe("白板");
   });
 
-  it("maps Tile (0..33), MeldKind, WinKind, and QuickEmote bijectively to canonical VoiceSlotId", () => {
+  it("maps Tile (0..33), MeldKind, and WinKind bijectively to canonical VoiceSlotId", () => {
     const mappedTiles = Array.from({ length: 34 }, (_, i) => tileToVoiceSlot(i));
     expect(mappedTiles).toEqual(VOICE_TILE_SLOTS);
     expect(tileToVoiceSlot(0)).toBe("m1");
@@ -118,7 +117,5 @@ describe("voicePackSchema (canonical 7-pack / 46-slot VoicePack contract)", () =
     expect(winKindToVoiceSlot("Tsumo")).toBe("zimo");
     expect(winKindToVoiceSlot("Ron")).toBe("ron");
     expect(winKindToVoiceSlot("RobKongHu")).toBe("rob_kong");
-
-    expect(QUICK_EMOTE_IDS.map(quickEmoteToVoiceSlot)).toEqual(VOICE_EMOTE_SLOTS);
   });
 });

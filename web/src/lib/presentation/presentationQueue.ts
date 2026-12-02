@@ -7,7 +7,6 @@ import type { PersonaId } from "../protocol/generated/PersonaId";
 import type { PersonaMood } from "../protocol/generated/PersonaMood";
 import type { PlayerAction } from "../protocol/generated/PlayerAction";
 import type { PlayerEvent } from "../protocol/generated/PlayerEvent";
-import type { QuickEmote } from "../protocol/generated/QuickEmote";
 import type { Seat } from "../protocol/generated/Seat";
 import type { ServerMessage } from "../protocol/generated/ServerMessage";
 import type { TablePace } from "../protocol/generated/TablePace";
@@ -31,7 +30,6 @@ import {
   createUiActionPromptedEvent,
   mapLocalUiActionToSemanticEvent,
   mapPlayerEventToSemanticEvent,
-  mapQuickEmoteBroadcastToSemanticEvent,
   mapTableChatBroadcastToSemanticEvent,
   type LocalUiAction,
   type SemanticGameEvent,
@@ -59,7 +57,7 @@ export function computeTableChatBubbleDurationMs(text: string): number {
 }
 
 export interface ActiveBanterBubble {
-  kind: "banter" | "quick_emote" | "table_chat";
+  kind: "banter" | "table_chat";
   bubbleId: number;
   banterId: string | null;
   audioFallback?: boolean;
@@ -67,7 +65,6 @@ export interface ActiveBanterBubble {
   seat: Seat;
   personaId: PersonaId | null;
   mood: PersonaMood | null;
-  emote: QuickEmote | null;
   text: string;
   eventSeq: number;
   replyToSeat: Seat | null;
@@ -352,8 +349,7 @@ export function createPresentationQueue(
       }
       if (
         (bubble.kind === "banter" && info.kind !== "Ai") ||
-        ((bubble.kind === "quick_emote" || bubble.kind === "table_chat") &&
-          info.kind !== "Human")
+        (bubble.kind === "table_chat" && info.kind !== "Human")
       ) {
         clearSeatBubble(info.seat);
       }
@@ -717,7 +713,6 @@ export function createPresentationQueue(
       seat,
       personaId: persona_id,
       mood,
-      emote: null,
       text: trimmed,
       eventSeq: event_seq,
       replyToSeat: reply_to_seat,
@@ -836,47 +831,6 @@ export function createPresentationQueue(
     });
   }
 
-  function handleQuickEmoteBroadcast(
-    message: Extract<ServerMessage, { QuickEmoteBroadcast: unknown }>,
-  ): void {
-    const { seat, emote, text } = message.QuickEmoteBroadcast;
-    const trimmed = text.trim();
-    if (trimmed.length === 0) {
-      return;
-    }
-    const snap = sessionState.snapshot;
-    if (snap !== null) {
-      const seatInfo = snap.seats.find((entry) => entry.seat === seat);
-      if (seatInfo && seatInfo.kind !== "Human") {
-        return;
-      }
-    }
-
-    const reduced = reduceServerMessage(sessionState, message);
-    sessionState = reduced.state;
-
-    emitSemantic(
-      mapQuickEmoteBroadcastToSemanticEvent(
-        { seat, emote, text: trimmed },
-        buildSemanticContext(sessionState),
-      ),
-    );
-
-    scheduleSeatBubble({
-      kind: "quick_emote",
-      bubbleId: nextBubbleId++,
-      banterId: null,
-      priority: "normal",
-      seat,
-      personaId: null,
-      mood: null,
-      emote,
-      text: trimmed,
-      eventSeq: snap?.seq ?? 0,
-      replyToSeat: null,
-    });
-  }
-
   function handleTableChatBroadcast(
     message: Extract<ServerMessage, { TableChatBroadcast: unknown }>,
   ): void {
@@ -912,7 +866,6 @@ export function createPresentationQueue(
         seat,
         personaId: null,
         mood: null,
-        emote: null,
         text: trimmed,
         eventSeq: snap?.seq ?? 0,
         replyToSeat: null,
@@ -1105,10 +1058,6 @@ export function createPresentationQueue(
       }
       if ("TableBanterAudioFallback" in message) {
         handleTableBanterAudioFallback(message);
-        return;
-      }
-      if ("QuickEmoteBroadcast" in message) {
-        handleQuickEmoteBroadcast(message);
         return;
       }
       if ("TableChatBroadcast" in message) {

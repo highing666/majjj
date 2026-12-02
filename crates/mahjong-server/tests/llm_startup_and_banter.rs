@@ -15,9 +15,7 @@ use common::{connect_and_hello, recv_msg, recv_snapshot, send_msg, tile, tiles, 
 use mahjong_ai::AiDifficulty;
 use mahjong_core::{build_preset_wall, MatchMode, PlayerAction, PresetWallProvider, Seat};
 use mahjong_server::persona::{PersonaId, PersonaMood};
-use mahjong_server::protocol::{
-    ClientMessage, QuickEmote, SeatingRule, ServerMessage, TablePace, TablePhase,
-};
+use mahjong_server::protocol::{ClientMessage, SeatingRule, ServerMessage, TablePace, TablePhase};
 use mahjong_server::session::{BoxedWallProvider, TableOptions, WallProviderFactory};
 use mahjong_server::{LlmClient, PacingMode, ServerConfig, ServerError};
 use tokio::net::TcpListener;
@@ -388,25 +386,25 @@ async fn fake_llama_server_end_to_end_json_schema_banter_timeout_and_recovery() 
     let start_snap = recv_snapshot(&mut east).await;
     assert_eq!(start_snap.phase, TablePhase::InMatch);
 
-    // 1. Trigger autonomous banter via QuickEmote (no forced HandStarted opening banter) and verify
+    // 1. Trigger autonomous banter via TableChat (no forced HandStarted opening banter) and verify
     // exact OpenAI request body sent to fake llama-server (native thinking + {speak, mood, text}).
     send_msg(
         &mut east,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::IsThatIt,
+        &ClientMessage::SendTableChat {
+            text: "就这？".to_string(),
         },
     )
     .await;
-    let emote_banter = loop {
+    let chat_banter = loop {
         match recv_msg(&mut east).await {
             msg @ ServerMessage::TableBanter { .. } => break msg,
-            ServerMessage::QuickEmoteBroadcast { .. }
+            ServerMessage::TableChatBroadcast { .. }
             | ServerMessage::LobbyUpdated { .. }
             | ServerMessage::ServerPing { .. } => continue,
-            other => panic!("expected QuickEmote TableBanter, got {other:?}"),
+            other => panic!("expected TableChat TableBanter, got {other:?}"),
         }
     };
-    match emote_banter {
+    match chat_banter {
         ServerMessage::TableBanter { mood, text, .. } => {
             assert_eq!(mood, PersonaMood::Smug);
             assert_eq!(text, "开局手牌顺得很，你们都别想胡！");
@@ -537,7 +535,7 @@ async fn fake_llama_server_end_to_end_json_schema_banter_timeout_and_recovery() 
         }
     }
 
-    // 4. Switch fake server back to Ok -> trigger QuickEmote -> emits recovery LlmStatusNotice + TableBanter!
+    // 4. Switch fake server back to Ok -> trigger TableChat -> emits recovery LlmStatusNotice + TableBanter!
     fake.set_mode(FakeCompletionMode::Ok {
         speak: true,
         mood: "Tilted",
@@ -547,8 +545,8 @@ async fn fake_llama_server_end_to_end_json_schema_banter_timeout_and_recovery() 
     tokio::time::sleep(Duration::from_secs(4)).await;
     send_msg(
         &mut east,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::HurryUp,
+        &ClientMessage::SendTableChat {
+            text: "搞快点".to_string(),
         },
     )
     .await;
@@ -565,7 +563,7 @@ async fn fake_llama_server_end_to_end_json_schema_banter_timeout_and_recovery() 
                 assert_eq!(text, "碰完照样回喷，看你还怎么装！");
                 saw_recovered_banter = true;
             }
-            ServerMessage::QuickEmoteBroadcast { .. }
+            ServerMessage::TableChatBroadcast { .. }
             | ServerMessage::EventBatch { .. }
             | ServerMessage::ServerPing { .. }
             | ServerMessage::LobbyUpdated { .. } => {}
@@ -717,7 +715,7 @@ async fn openai_client_serializes_strict_alternating_multiturn_messages_without_
                         "[东一局·余50张] 上家 大川（得意欠揍）：「这北风刮得冻人」",
                     ),
                     mahjong_server::BanterHistoryMessage::user(
-                        "[东一局·余48张] 对门 小王 发了快捷互动：「这手我要做大的！」",
+                        "[东一局·余48张] 对门 小王 插话：「这手我要做大的！」",
                     ),
                 ],
             ),

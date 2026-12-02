@@ -1,6 +1,6 @@
 import {
-  computeQuickEmoteDockHeight,
-  isCompactQuickEmoteViewport,
+  TABLE_CHAT_DOCK_METRICS,
+  isCompactTableChatViewport,
   type Rect,
   type TableLayout,
 } from "./layout";
@@ -52,20 +52,13 @@ function resolveSafeOverlayBounds(layout: TableLayout): SafeOverlayBounds {
   };
 }
 
-function toQuickEmoteInput(layout: TableLayout) {
+function toTableChatDockInput(layout: TableLayout) {
   return {
     width: layout.width,
     height: layout.height,
     isShortLandscape: layout.isShortLandscape,
     rightWingWidth: layout.rightWing.width,
   };
-}
-
-/**
- * Single-sourced compact breakpoint shared by `layout.ts`, `computeQuickEmoteDockRect`, and `QuickEmoteBar.svelte`.
- */
-export function isCompactQuickEmoteDock(layout: TableLayout): boolean {
-  return isCompactQuickEmoteViewport(toQuickEmoteInput(layout));
 }
 
 /**
@@ -221,47 +214,8 @@ export function computeBanterBubbleAnchor(
   };
 }
 
-/**
- * Computes a viewport-clamped thumb-reachable dock rect for the 6-button `QuickEmoteBar`
- * that stays strictly clear of `viewerHandRect`, `turnBarRect`, and `badges.bottom`.
- */
-export function computeQuickEmoteDockRect(layout: TableLayout): Rect {
-  const dockH = computeQuickEmoteDockHeight(toQuickEmoteInput(layout));
-  const bounds = resolveSafeOverlayBounds(layout);
-
-  if (layout.height > layout.width) {
-    const width = Math.max(180, bounds.width);
-    const maxBottom = Math.min(
-      layout.badges.bottom.y,
-      layout.turnBarRect.y,
-      layout.viewerHandRect.y,
-    ) - GAP;
-    const top = clamp(maxBottom - dockH, bounds.top, bounds.bottom - dockH);
-    return {
-      x: bounds.left,
-      y: top,
-      width,
-      height: dockH,
-    };
-  }
-
-  const width = clamp(
-    layout.rightWing.width,
-    92,
-    Math.max(92, bounds.right - layout.rightWing.x),
-  );
-  const x = clamp(layout.rightWing.x, bounds.left, bounds.right - width);
-  const y = clamp(bounds.bottom - dockH, bounds.top, bounds.bottom - dockH);
-  return {
-    x,
-    y,
-    width,
-    height: dockH,
-  };
-}
-
-const TABLE_CHAT_DESKTOP_HEIGHT = 44;
-const TABLE_CHAT_COMPACT_BTN_HEIGHT = 34;
+const TABLE_CHAT_DESKTOP_HEIGHT = TABLE_CHAT_DOCK_METRICS.desktopHeight;
+const TABLE_CHAT_COMPACT_BTN_HEIGHT = TABLE_CHAT_DOCK_METRICS.compactHeight;
 const TABLE_CHAT_COMPACT_BTN_WIDTH = 84;
 const TABLE_CHAT_DRAWER_HEIGHT = 44;
 
@@ -270,7 +224,7 @@ const TABLE_CHAT_DRAWER_HEIGHT = 44;
  * single-line bar; phone landscape and portrait fold into a compact `插话` trigger button.
  */
 export function isCompactTableChatDock(layout: TableLayout): boolean {
-  return isCompactQuickEmoteViewport(toQuickEmoteInput(layout));
+  return isCompactTableChatViewport(toTableChatDockInput(layout));
 }
 
 /**

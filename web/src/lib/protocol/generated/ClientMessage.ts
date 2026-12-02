@@ -3,7 +3,6 @@ import type { AiDifficulty } from "./AiDifficulty";
 import type { MatchMode } from "./MatchMode";
 import type { PersonaId } from "./PersonaId";
 import type { PlayerAction } from "./PlayerAction";
-import type { QuickEmote } from "./QuickEmote";
 import type { Seat } from "./Seat";
 import type { SeatingRule } from "./SeatingRule";
 import type { TablePace } from "./TablePace";
@@ -11,4 +10,4 @@ import type { TablePace } from "./TablePace";
 /**
  * Client-to-server WebSocket JSON messages.
  */
-export type ClientMessage = { "Hello": { client_id: string, nickname: string, table_id: string | null, seat_token: string | null, } } | { "JoinSeat": { seat: Seat | null, } } | "LeaveSeat" | { "UpdateLobbyConfig": { mode: MatchMode, seating: SeatingRule, ai_difficulty: AiDifficulty, pace: TablePace, require_baoting: boolean, } } | { "SetSeatPersona": { seat: Seat, persona_id: PersonaId | null, } } | { "SetSeatVoicePack": { voice_pack_id: string, } } | "StartMatch" | "ReturnToLobby" | { "SubmitAction": { expected_seq: number, client_action_id: string, action: PlayerAction, } } | { "SetPace": { pace: TablePace, } } | { "SendQuickEmote": { emote: QuickEmote, } } | { "SendTableChat": { text: string, } } | { "SetSlowThinkNudge": { enabled: boolean, } } | { "ToggleAiAssist": { seat: Seat, enabled: boolean, } } | { "TakeOverSeat": { seat: Seat, confirm: boolean, } } | "RequestEndFreeTable" | "RequestDisbandMatch" | { "ConfirmDestructiveOp": { op_id: string, accept: boolean, } } | "RequestSnapshot" | { "ClientPing": { ts_ms: number, } } | "ClientLeaving";
+export type ClientMessage = { "Hello": { client_id: string, nickname: string, table_id: string | null, seat_token: string | null, } } | { "JoinSeat": { seat: Seat | null, } } | "LeaveSeat" | { "UpdateLobbyConfig": { mode: MatchMode, seating: SeatingRule, ai_difficulty: AiDifficulty, pace: TablePace, require_baoting: boolean, } } | { "SetSeatPersona": { seat: Seat, persona_id: PersonaId | null, } } | { "SetSeatVoicePack": { voice_pack_id: string, } } | "StartMatch" | "ReturnToLobby" | { "SubmitAction": { expected_seq: number, client_action_id: string, action: PlayerAction, } } | { "SetPace": { pace: TablePace, } } | { "SendTableChat": { text: string, } } | { "SetSlowThinkNudge": { enabled: boolean, } } | { "ToggleAiAssist": { seat: Seat, enabled: boolean, } } | { "TakeOverSeat": { seat: Seat, confirm: boolean, } } | "RequestEndFreeTable" | "RequestDisbandMatch" | { "ConfirmDestructiveOp": { op_id: string, accept: boolean, } } | "RequestSnapshot" | { "ClientPing": { ts_ms: number, } } | "ClientLeaving";

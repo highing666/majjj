@@ -161,7 +161,6 @@ export type VoActionCategory =
   | "RobKong"
   | "Kong"
   | "Pon"
-  | "QuickEmote"
   | "Chi"
   | "Discard";
 

@@ -3,13 +3,11 @@ import { defaultDevicePreferences } from "../preferences/devicePreferences";
 import {
   mapLocalUiActionToSemanticEvent,
   mapPlayerEventToSemanticEvent,
-  mapQuickEmoteBroadcastToSemanticEvent,
   type SemanticMappingContext,
 } from "../presentation/semanticEvents";
 import type { PlayerEvent } from "../protocol/generated/PlayerEvent";
 import type { RevealedHand } from "../protocol/generated/RevealedHand";
 import type { SeatInfo } from "../protocol/generated/SeatInfo";
-import { QUICK_EMOTE_IDS } from "../protocol/personas";
 import { ALL_SEATS } from "../protocol/seats";
 import { createAudioEventRouter } from "./audioRouter";
 import { BGM_FADE_IN_SEC, BGM_FADE_OUT_SEC } from "./bgmPlayer";
@@ -817,35 +815,6 @@ describe("AudioEventRouter", () => {
       finishLatestSource();
     }
 
-    // 3. All 6 QuickEmotes trigger their canonical emote_* slots
-    const expectedEmoteSlots: VoiceSlotId[] = [
-      "emote_is_that_it",
-      "emote_hurry_up",
-      "emote_spare_me",
-      "emote_nice_play",
-      "emote_dealer_rigged",
-      "emote_going_big",
-    ];
-    for (let i = 0; i < QUICK_EMOTE_IDS.length; i += 1) {
-      const countBefore = env.bufferSources.length;
-      router.handleSemanticEvent(
-        mapQuickEmoteBroadcastToSemanticEvent(
-          { seat: "East", emote: QUICK_EMOTE_IDS[i]!, text: "互动" },
-          ctx,
-        ),
-      );
-      await vi.waitFor(() => {
-        expect(env.bufferSources.length).toBe(countBefore + 1);
-      });
-      const expectedSlot = expectedEmoteSlots[i]!;
-      expect(env.bufferSources.at(-1)!.startArgs[0]).toEqual([
-        5.0,
-        sprites[expectedSlot]![0],
-        sprites[expectedSlot]![1],
-      ]);
-      finishLatestSource();
-    }
-
     router.dispose();
   });
 
@@ -990,7 +959,7 @@ describe("AudioEventRouter", () => {
     router.dispose();
   });
 
-  it("enforces unified dual-track arbitration: discard yields during BanterVoice, action calls & QuickEmote fire immediately, and shared ducking holds until both tracks finish", async () => {
+  it("enforces unified dual-track arbitration: discard yields during BanterVoice, action calls fire immediately, and shared ducking holds until both tracks finish", async () => {
     const env = createFakeAudioEnv("running");
     const createAudioContext = vi.fn(() => env.ctx);
     const sprites: Partial<Record<VoiceSlotId, VoiceSpriteSlice>> = {};
@@ -1142,25 +1111,34 @@ describe("AudioEventRouter", () => {
     ponSource.onended?.();
     expect(sfxGainNode.gain.value).toBeCloseTo(0.8 * 0.45, 5);
 
-    // 5. Human QuickEmote arrives during BanterVoice -> fires IMMEDIATELY!
+    // 5. High-priority Kong arrives during BanterVoice -> fires IMMEDIATELY!
     router.handleSemanticEvent(
-      mapQuickEmoteBroadcastToSemanticEvent(
-        { seat: "East", emote: "IsThatIt", text: "就这？" },
+      mapPlayerEventToSemanticEvent(
+        {
+          seq: 13,
+          kind: {
+            MeldDeclared: {
+              seat: "East",
+              meld: { ConcealedKong: { tile: 0, seq: 13 } },
+              kong_score_deltas: null,
+            },
+          },
+        },
         ctx,
       ),
     );
     await vi.waitFor(() => {
       expect(env.bufferSources).toHaveLength(3);
     });
-    const emoteSource = env.bufferSources[2]!.node;
+    const kongSource = env.bufferSources[2]!.node;
 
-    // 6. BanterVoice finishes while QuickEmote is STILL playing -> sfxGain stays ducked until QuickEmote ends!
+    // 6. BanterVoice finishes while Kong VO is STILL playing -> sfxGain stays ducked until Kong VO ends!
     banterSource.onended?.();
     expect(router.getActiveBanterVoice()).toBeNull();
     expect(sfxGainNode.gain.value).toBeCloseTo(0.8 * 0.45, 5);
 
-    // 7. QuickEmote finishes -> BOTH tracks idle -> sfxGain restores cleanly to 0.8!
-    emoteSource.onended?.();
+    // 7. Kong VO finishes -> BOTH tracks idle -> sfxGain restores cleanly to 0.8!
+    kongSource.onended?.();
     expect(sfxGainNode.gain.value).toBeCloseTo(0.8, 5);
 
     router.dispose();
@@ -1261,138 +1239,6 @@ describe("AudioEventRouter", () => {
     expect(env.bufferSources[1]!.node.stop).toHaveBeenCalledTimes(1);
     expect(router.getActiveBanterVoice()).toBeNull();
     expect(sfxGainNode.gain.value).toBeCloseTo(1.0, 5);
-
-    router.dispose();
-  });
-
-  it("plays cross-seat QuickEmotes and QuickEmote during active Pon immediately without dropping or cutting off Pon, holding ducking until all finish", async () => {
-    const env = createFakeAudioEnv("running");
-    const sprites: Partial<Record<VoiceSlotId, VoiceSpriteSlice>> = {};
-    ALL_VOICE_SLOTS.forEach((slot, idx) => {
-      sprites[slot] = [idx * 0.75, 0.45];
-    });
-    const fetchFn: FetchLike = vi.fn(async (url: string) => {
-      const match = url.match(/^\/assets\/vo\/([^/]+)\/manifest\.json$/);
-      if (match) {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            pack_id: match[1]!,
-            version: 1,
-            audio: "sprite.m4a",
-            sample_rate: 24000,
-            duration: ALL_VOICE_SLOTS.length * 0.75,
-            sprites,
-          }),
-          arrayBuffer: async () => new ArrayBuffer(0),
-        };
-      }
-      if (url.startsWith("/api/banter-audio/")) {
-        return {
-          ok: true,
-          status: 200,
-          headers: {
-            get: (name: string) =>
-              name.toLowerCase() === "x-audio-sample-rate" ? "24000" : null,
-          },
-          body: new ReadableStream<Uint8Array>({
-            start(controller) {
-              controller.enqueue(new Uint8Array(4800));
-              controller.close();
-            },
-          }),
-          json: async () => ({}),
-          arrayBuffer: async () => new ArrayBuffer(0),
-        };
-      }
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({}),
-        arrayBuffer: async () => new ArrayBuffer(32),
-      };
-    });
-
-    const router = createAudioEventRouter({
-      initialPreferences: { ...defaultDevicePreferences(false), sfx_volume: 0.8 },
-      createAudioContext: () => env.ctx,
-      sfxBackend: {
-        getMode: () => "procedural" as const,
-        ensureLoaded: vi.fn(async () => "procedural" as const),
-        play: vi.fn(() => ({
-          backend: "procedural" as const,
-          slot: "meld_pon" as const,
-          variantIndex: 0,
-          playbackRate: 1,
-          pan: 0,
-        })),
-        dispose: vi.fn(),
-      },
-      fetchFn,
-      documentTarget: env.docTarget,
-      getVisibilityState: env.getVisibilityState,
-    });
-    router.preloadVoicePacks(["human_male", "human_female", "quick_hothead"]);
-    router.unlockFromGesture();
-    await vi.waitFor(() => expect(env.ctx.decodeAudioData).toHaveBeenCalledTimes(3));
-
-    const seats = makeSeats("human_male");
-    seats[1] = { ...seats[1], voice_pack_id: "quick_hothead" };
-    seats[2] = { ...seats[2], kind: "Human", voice_pack_id: "human_female" };
-    const ctx: SemanticMappingContext = { viewer: "East", seats, wallRemaining: 30 };
-
-    // 1. South AI calls Pon
-    router.handleSemanticEvent(
-      mapPlayerEventToSemanticEvent(
-        {
-          seq: 1,
-          kind: {
-            MeldDeclared: {
-              seat: "South",
-              meld: { Pon: { tile: 0, from_seat: "East", seq: 1 } },
-              kong_score_deltas: null,
-            },
-          },
-        },
-        ctx,
-      ),
-    );
-    await vi.waitFor(() => expect(env.bufferSources).toHaveLength(1));
-    const ponSource = env.bufferSources[0]!.node;
-    const sfxGainNode = env.gainNodes[1]!.node;
-    expect(sfxGainNode.gain.value).toBeCloseTo(0.8 * 0.45, 5);
-
-    // 2. East human fires QuickEmote during Pon -> plays immediately without cutting off Pon
-    router.handleSemanticEvent(
-      mapQuickEmoteBroadcastToSemanticEvent(
-        { seat: "East", emote: "IsThatIt", text: "就这？" },
-        ctx,
-      ),
-    );
-    await vi.waitFor(() => expect(env.bufferSources).toHaveLength(2));
-    const eastEmoteSource = env.bufferSources[1]!.node;
-    expect(ponSource.stop).not.toHaveBeenCalled();
-
-    // 3. West human fires QuickEmote back-to-back -> plays immediately without dropping or cutting off East/Pon
-    router.handleSemanticEvent(
-      mapQuickEmoteBroadcastToSemanticEvent(
-        { seat: "West", emote: "HurryUp", text: "搞快点" },
-        ctx,
-      ),
-    );
-    await vi.waitFor(() => expect(env.bufferSources).toHaveLength(3));
-    const westEmoteSource = env.bufferSources[2]!.node;
-    expect(ponSource.stop).not.toHaveBeenCalled();
-    expect(eastEmoteSource.stop).not.toHaveBeenCalled();
-
-    // 4. sfxGain restores ONLY after Pon and BOTH QuickEmotes finish
-    ponSource.onended?.();
-    expect(sfxGainNode.gain.value).toBeCloseTo(0.8 * 0.45, 5);
-    eastEmoteSource.onended?.();
-    expect(sfxGainNode.gain.value).toBeCloseTo(0.8 * 0.45, 5);
-    westEmoteSource.onended?.();
-    expect(sfxGainNode.gain.value).toBeCloseTo(0.8, 5);
 
     router.dispose();
   });
@@ -2131,17 +1977,27 @@ describe("AudioEventRouter", () => {
       expect(bgmGainNode.gain.value).toBeCloseTo(0.4, 5);
       discardVoSource.node.onended?.();
 
-      // 2. Non-discard high-priority VoicePack shout (QuickEmote) ducks BGM to 0.35 * 0.4 = 0.14 and recovers on end
+      // 2. Non-discard high-priority VoicePack shout (Pon) ducks BGM to 0.35 * 0.4 = 0.14 and recovers on end
       router.handleSemanticEvent(
-        mapQuickEmoteBroadcastToSemanticEvent(
-          { seat: "East", emote: QUICK_EMOTE_IDS[0]!, text: "就这？" },
+        mapPlayerEventToSemanticEvent(
+          {
+            seq: 2,
+            kind: {
+              MeldDeclared: {
+                seat: "East",
+                meld: { Pon: { tile: 0, from_seat: "South", seq: 2 } },
+                kong_score_deltas: null,
+              },
+            },
+          },
           gameCtx,
         ),
       );
       await Promise.resolve();
-      const emoteVoSource = env.bufferSources.at(-1)!;
+      const ponVoSource = env.bufferSources.at(-1)!;
       expect(bgmGainNode.gain.value).toBeCloseTo(0.4 * 0.35, 5);
-      emoteVoSource.node.onended?.();
+      ponVoSource.node.onended?.();
+      vi.advanceTimersByTime(700);
       expect(bgmGainNode.gain.value).toBeCloseTo(0.4, 5);
 
       // 3. BanterVoice ducks BGM to 0.35 * 0.4 = 0.14 and recovers when BanterVoice ends
@@ -2323,7 +2179,7 @@ describe("AudioEventRouter", () => {
     router.dispose();
   });
 
-  it("stops active VoicePack VO/emotes on AudioContext suspend/interrupt so TableBgm and sfxGain are never stuck ducked after resume", async () => {
+  it("stops active VoicePack VO on AudioContext suspend/interrupt so TableBgm and sfxGain are never stuck ducked after resume", async () => {
     for (const nonRunningState of ["suspended", "interrupted"] as const) {
       const env = createFakeAudioEnv("running");
       const sprites: Partial<Record<VoiceSlotId, VoiceSpriteSlice>> = {};
@@ -2396,7 +2252,7 @@ describe("AudioEventRouter", () => {
       const bgmGainNode = env.gainNodes[3]!.node;
       expect(bgmGainNode.gain.value).toBeCloseTo(0.4, 5);
 
-      // Trigger high-priority Pon VO and QuickEmote VO simultaneously (both duck BGM to 0.35x and SFX to 0.45x)
+      // Trigger high-priority Pon VO (ducks BGM to 0.35x and SFX to 0.45x)
       const gameCtx = makeContext(30, "human_male");
       router.handleSemanticEvent(
         mapPlayerEventToSemanticEvent(
@@ -2416,22 +2272,12 @@ describe("AudioEventRouter", () => {
       await Promise.resolve();
       const ponVoSource = env.bufferSources.at(-1)!;
 
-      router.handleSemanticEvent(
-        mapQuickEmoteBroadcastToSemanticEvent(
-          { seat: "East", emote: QUICK_EMOTE_IDS[0]!, text: "就这？" },
-          gameCtx,
-        ),
-      );
-      await Promise.resolve();
-      const emoteVoSource = env.bufferSources.at(-1)!;
-
       expect(bgmGainNode.gain.value).toBeCloseTo(0.4 * 0.35, 5);
       expect(sfxGainNode.gain.value).toBeCloseTo(0.8 * 0.45, 5);
 
       // Simulate iOS Safari suspend/interrupt mid-VO (source.onended does NOT fire!)
       env.setState(nonRunningState);
       expect(ponVoSource.node.stop).toHaveBeenCalled();
-      expect(emoteVoSource.node.stop).toHaveBeenCalled();
       expect(sfxGainNode.gain.value).toBeCloseTo(0.8, 5);
 
       // Resume AudioContext -> TableBgm restarts at full bgm_volume (0.4), NOT stuck ducked at 0.14!
@@ -2667,7 +2513,6 @@ describe("AudioEventRouter", () => {
       winners: [],
       meldKind: null,
       tile: null,
-      quickEmote: null,
       isReplacement: false,
       isDrawGame: false,
       isMultiRon: false,

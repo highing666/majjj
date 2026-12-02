@@ -2381,9 +2381,6 @@ impl TableRuntime {
                         ClientMessage::SetPace { pace } => {
                             session.handle_set_pace(conn_id, pace);
                         }
-                        ClientMessage::SendQuickEmote { emote } => {
-                            session.handle_send_quick_emote(conn_id, emote);
-                        }
                         ClientMessage::SendTableChat { text } => {
                             session.handle_send_table_chat(conn_id, text);
                         }

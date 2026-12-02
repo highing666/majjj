@@ -13,12 +13,12 @@ use common::{
 };
 use mahjong_ai::AiDifficulty;
 use mahjong_core::{build_preset_wall, MatchMode, PlayerAction, PresetWallProvider, Seat, Tile};
-use mahjong_server::banter::QUICK_EMOTE_COOLDOWN;
+use mahjong_server::banter::TABLE_CHAT_COOLDOWN;
 use mahjong_server::llm::BanterOutput;
 use mahjong_server::persona::PersonaMood;
 use mahjong_server::protocol::{
-    ClientMessage, LanUrlInfo, QuickEmote, RemoteAuthResponse, SeatKind, SeatingRule,
-    ServerMessage, TablePace, TablePhase,
+    ClientMessage, LanUrlInfo, RemoteAuthResponse, SeatKind, SeatingRule, ServerMessage, TablePace,
+    TablePhase,
 };
 use mahjong_server::remote_access::{
     GLOBAL_FAILURE_THRESHOLD, GLOBAL_LOCK_DURATION, REMOTE_SESSION_COOKIE_NAME,
@@ -806,29 +806,28 @@ async fn remote_session_sanitizes_snapshot_blocks_offline_human_takeover_allows_
         .clone()
         .expect("remote seat_token");
 
-    // Remote player quick emote cooldown: first emote broadcasts, rapid follow-up is rejected without LLM call.
+    // Remote player table chat cooldown: first chat broadcasts, rapid follow-up is rejected without LLM call.
     let _ = remote_friend.drain_all();
     remote_friend
         .send(
             &runtime,
-            &ClientMessage::SendQuickEmote {
-                emote: QuickEmote::NicePlay,
+            &ClientMessage::SendTableChat {
+                text: "漂亮！".to_string(),
             },
         )
         .await;
     yield_tasks().await;
-    let first_emote = remote_friend.drain_all();
-    assert!(first_emote.iter().any(|m| matches!(
+    let first_chat = remote_friend.drain_all();
+    assert!(first_chat.iter().any(|m| matches!(
         m,
-        ServerMessage::QuickEmoteBroadcast {
+        ServerMessage::TableChatBroadcast {
             seat: Seat::West,
-            emote: QuickEmote::NicePlay,
-            ..
-        }
+            text,
+        } if text == "漂亮！"
     )));
 
     // Even if the remote player disconnects and reconnects with their own seat_token,
-    // they restore West seamlessly AND still cannot bypass the per-seat quick-emote cooldown!
+    // they restore West seamlessly AND still cannot bypass the per-seat table-chat cooldown!
     runtime.on_disconnect(remote_friend.conn_id).await;
 
     // While West (remote human) is offline, another remote observer ALSO cannot take over West!
@@ -874,14 +873,14 @@ async fn remote_session_sanitizes_snapshot_blocks_offline_human_takeover_allows_
     assert_eq!(restored_snap.lan_urls, LanUrlInfo::default());
     let _ = remote_reconnected.drain_all();
 
-    // Still inside QUICK_EMOTE_COOLDOWN (only 1s elapsed) -> rejected without LLM call!
+    // Still inside TABLE_CHAT_COOLDOWN (only 1s elapsed) -> rejected without LLM call!
     tokio::time::advance(Duration::from_secs(1)).await;
     let prompts_before = llm.captured().len();
     remote_reconnected
         .send(
             &runtime,
-            &ClientMessage::SendQuickEmote {
-                emote: QuickEmote::HurryUp,
+            &ClientMessage::SendTableChat {
+                text: "搞快点".to_string(),
             },
         )
         .await;
@@ -892,17 +891,17 @@ async fn remote_session_sanitizes_snapshot_blocks_offline_human_takeover_allows_
             m,
             ServerMessage::ActionRejected { reason, .. } if reason.contains("冷却")
         )),
-        "remote quick emote inside cooldown must be rejected: {spam_msgs:?}"
+        "remote table chat inside cooldown must be rejected: {spam_msgs:?}"
     );
     assert_eq!(llm.captured().len(), prompts_before);
 
     // After cooldown expires -> allowed again.
-    tokio::time::advance(QUICK_EMOTE_COOLDOWN).await;
+    tokio::time::advance(TABLE_CHAT_COOLDOWN).await;
     remote_reconnected
         .send(
             &runtime,
-            &ClientMessage::SendQuickEmote {
-                emote: QuickEmote::HurryUp,
+            &ClientMessage::SendTableChat {
+                text: "搞快点".to_string(),
             },
         )
         .await;
@@ -910,11 +909,10 @@ async fn remote_session_sanitizes_snapshot_blocks_offline_human_takeover_allows_
     let after_cd = remote_reconnected.drain_all();
     assert!(after_cd.iter().any(|m| matches!(
         m,
-        ServerMessage::QuickEmoteBroadcast {
+        ServerMessage::TableChatBroadcast {
             seat: Seat::West,
-            emote: QuickEmote::HurryUp,
-            ..
-        }
+            text,
+        } if text == "搞快点"
     )));
 }
 

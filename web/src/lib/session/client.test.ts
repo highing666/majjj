@@ -935,7 +935,7 @@ describe("TableClient", () => {
 
     expect(client.toggleAiAssist("South", true)).toBe(false);
     expect(client.takeOverSeat("West", true)).toBe(false);
-    expect(client.sendQuickEmote("IsThatIt")).toBe(false);
+    expect(client.sendTableChat("就这？")).toBe(false);
     expect(client.setSlowThinkNudge(false)).toBe(false);
 
     client.connect();
@@ -946,7 +946,7 @@ describe("TableClient", () => {
     expect(client.takeOverSeat("West", true)).toBe(true);
     expect(client.setSeatPersona("South", "QuickHothead")).toBe(true);
     expect(client.setSeatPersona("South", null)).toBe(true);
-    expect(client.sendQuickEmote("DealerRigged")).toBe(true);
+    expect(client.sendTableChat("什么破手气")).toBe(true);
     expect(client.setSlowThinkNudge(false)).toBe(true);
     expect(client.setSlowThinkNudge(true)).toBe(true);
 
@@ -956,7 +956,7 @@ describe("TableClient", () => {
       { TakeOverSeat: { seat: "West", confirm: true } },
       { SetSeatPersona: { seat: "South", persona_id: "QuickHothead" } },
       { SetSeatPersona: { seat: "South", persona_id: null } },
-      { SendQuickEmote: { emote: "DealerRigged" } },
+      { SendTableChat: { text: "什么破手气" } },
       { SetSlowThinkNudge: { enabled: false } },
       { SetSlowThinkNudge: { enabled: true } },
     ]);

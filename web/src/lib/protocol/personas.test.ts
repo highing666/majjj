@@ -3,7 +3,6 @@ import {
   aiStyleLabel,
   getPersonaMeta,
   getPersonaMoodMeta,
-  getQuickEmoteMeta,
   PERSONA_IDS,
   PERSONA_LIST,
   PERSONA_MOODS,
@@ -45,11 +44,6 @@ describe("protocol/personas metadata single source of truth", () => {
       expect(meta.tagline.length).toBeGreaterThan(0);
       expect(meta.tagline).not.toContain("发牌员");
     }
-    expect(getQuickEmoteMeta("DealerRigged")).toMatchObject({
-      id: "DealerRigged",
-      label: "什么破手气",
-      shortLabel: "破手气",
-    });
   });
 
   it("defines all 6 canonical PersonaMood labels and stable frame keys", () => {

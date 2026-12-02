@@ -35,7 +35,6 @@ import { createBgmPlayer, type BgmPlayer } from "./bgmPlayer";
 import { createSfxBackend, type SfxBackend } from "./sfxBackend";
 import {
   meldKindToVoiceSlot,
-  quickEmoteToVoiceSlot,
   tileToVoiceSlot,
   winKindToVoiceSlot,
   type VoiceSlotId,
@@ -250,15 +249,6 @@ function resolveVoTrigger(
       const category: VoActionCategory =
         event.winKind === "RobKongHu" ? "RobKong" : "Hu";
       return { category, slot };
-    }
-    case "QuickEmoteBroadcast": {
-      if (event.quickEmote === null) {
-        return null;
-      }
-      return {
-        category: "QuickEmote",
-        slot: quickEmoteToVoiceSlot(event.quickEmote),
-      };
     }
     default:
       return null;

@@ -4,25 +4,23 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::{
-    emote_nudge_responder, no_reaction_wall, yield_tasks, ScriptedLlmClient, TempDirGuard,
+    no_reaction_wall, table_chat_nudge_responder, yield_tasks, ScriptedLlmClient, TempDirGuard,
     VirtualClient,
 };
 use mahjong_ai::AiDifficulty;
 use mahjong_core::{MatchMode, PlayerAction, PresetWallProvider, Seat};
-use mahjong_server::banter::{QUICK_EMOTE_COOLDOWN, SLOW_THINK_NUDGE_DELAY};
+use mahjong_server::banter::SLOW_THINK_NUDGE_DELAY;
 use mahjong_server::pacing::PacingMode;
-use mahjong_server::protocol::{
-    ClientMessage, QuickEmote, SeatingRule, ServerMessage, TablePace, TablePhase,
-};
+use mahjong_server::protocol::{ClientMessage, SeatingRule, ServerMessage, TablePace};
 use mahjong_server::session::{BoxedWallProvider, TableOptions, TableRuntime, WallProviderFactory};
 use tokio::sync::Notify;
 
-fn recording_emote_llm() -> Arc<ScriptedLlmClient> {
-    ScriptedLlmClient::with_banter_fn(emote_nudge_responder)
+fn recording_nudge_llm() -> Arc<ScriptedLlmClient> {
+    ScriptedLlmClient::with_banter_fn(table_chat_nudge_responder)
 }
 
-fn gated_emote_llm(gate: Arc<Notify>) -> Arc<ScriptedLlmClient> {
-    ScriptedLlmClient::with_gated_banter_fn(gate, emote_nudge_responder)
+fn gated_nudge_llm(gate: Arc<Notify>) -> Arc<ScriptedLlmClient> {
+    ScriptedLlmClient::with_gated_banter_fn(gate, table_chat_nudge_responder)
 }
 
 fn no_reaction_factory() -> WallProviderFactory {
@@ -36,177 +34,10 @@ fn no_reaction_factory() -> WallProviderFactory {
 }
 
 #[tokio::test(start_paused = true)]
-async fn virtual_clock_quick_emote_cooldown_and_all_six_emote_ai_replies() {
-    let llm = recording_emote_llm();
-    let options = TableOptions::with_wall_factory(101, no_reaction_factory())
-        .with_pacing(PacingMode::Immediate)
-        .with_llm_client(llm.clone());
-    let runtime = TableRuntime::with_options(8789, None, options);
-
-    let mut east = VirtualClient::connect(&runtime, "e1", "小王").await;
-    let mut south = VirtualClient::connect(&runtime, "s1", "小李").await;
-
-    // Lobby: quick emote must be rejected without disconnecting.
-    east.send(
-        &runtime,
-        &ClientMessage::JoinSeat {
-            seat: Some(Seat::East),
-        },
-    )
-    .await;
-    let _ = east.recv_snapshot().await;
-    south
-        .send(
-            &runtime,
-            &ClientMessage::JoinSeat {
-                seat: Some(Seat::South),
-            },
-        )
-        .await;
-    let _ = south.recv_snapshot().await;
-    let _ = east.drain_all();
-    let _ = south.drain_all();
-
-    east.send(
-        &runtime,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::IsThatIt,
-        },
-    )
-    .await;
-    let lobby_reject = east.drain_all();
-    assert!(
-        lobby_reject
-            .iter()
-            .any(|m| matches!(m, ServerMessage::ActionRejected { .. })),
-        "quick emote in Lobby must be rejected: {lobby_reject:?}"
-    );
-
-    east.send(
-        &runtime,
-        &ClientMessage::UpdateLobbyConfig {
-            mode: MatchMode::FreeTable,
-            seating: SeatingRule::KeepLobbySeats,
-            ai_difficulty: AiDifficulty::Strong,
-            pace: TablePace::Standard,
-            require_baoting: false,
-        },
-    )
-    .await;
-    east.send(&runtime, &ClientMessage::StartMatch).await;
-    let start_snap = east.recv_snapshot().await;
-    let _ = south.recv_snapshot().await;
-    assert_eq!(start_snap.phase, TablePhase::InMatch);
-    assert!(start_snap.slow_think_nudge_enabled);
-
-    // Disable slow-think nudge during this 25s multi-emote test so only quick-emote replies fire.
-    east.send(
-        &runtime,
-        &ClientMessage::SetSlowThinkNudge { enabled: false },
-    )
-    .await;
-
-    yield_tasks().await;
-    let _ = east.drain_all();
-    let _ = south.drain_all();
-
-    // Send all 6 quick emotes spaced by QUICK_EMOTE_COOLDOWN; verify cooldown rejection in between.
-    for (idx, emote) in QuickEmote::ALL.into_iter().enumerate() {
-        if idx > 0 {
-            tokio::time::advance(QUICK_EMOTE_COOLDOWN).await;
-            yield_tasks().await;
-            let _ = east.drain_all();
-            let _ = south.drain_all();
-        }
-        east.send(&runtime, &ClientMessage::SendQuickEmote { emote })
-            .await;
-        yield_tasks().await;
-
-        let east_msgs = east.drain_all();
-        let south_msgs = south.drain_all();
-
-        // Both clients must see QuickEmoteBroadcast with exact label.
-        for (who, msgs) in [("east", &east_msgs), ("south", &south_msgs)] {
-            assert!(
-                msgs.iter().any(|m| matches!(
-                    m,
-                    ServerMessage::QuickEmoteBroadcast {
-                        seat: Seat::East,
-                        emote: got_emote,
-                        text,
-                    } if *got_emote == emote && text == emote.label()
-                )),
-                "{who} missing QuickEmoteBroadcast for {emote:?}: {msgs:?}"
-            );
-        }
-
-        // Key table moment wakes 1 most relevant idle AI seat immediately (referencing the emote and targeting East).
-        let replies: Vec<_> = east_msgs
-            .iter()
-            .filter_map(|m| match m {
-                ServerMessage::TableBanter {
-                    seat,
-                    text,
-                    reply_to_seat,
-                    ..
-                } => Some((*seat, text.as_str(), *reply_to_seat)),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            replies.len(),
-            1,
-            "expected exactly 1 immediate idle AI reply for {emote:?}, got {replies:?}"
-        );
-        for (ai_seat, text, reply_to) in &replies {
-            assert!(matches!(ai_seat, Seat::West | Seat::North));
-            assert_eq!(*reply_to, Some(Seat::East));
-            assert!(
-                text.contains(emote.label()),
-                "AI reply should react to emote label {}, got: {text}",
-                emote.label()
-            );
-        }
-
-        // Immediate rapid spam within cooldown MUST be rejected with ActionRejected without broadcast or AI call.
-        tokio::time::advance(Duration::from_millis(500)).await;
-        let prompts_before = llm.captured().len();
-        east.send(
-            &runtime,
-            &ClientMessage::SendQuickEmote {
-                emote: QuickEmote::HurryUp,
-            },
-        )
-        .await;
-        yield_tasks().await;
-        let spam_east = east.drain_all();
-        let spam_south = south.drain_all();
-        assert!(
-            spam_east.iter().any(|m| matches!(
-                m,
-                ServerMessage::ActionRejected { reason, .. } if reason.contains("冷却")
-            )),
-            "expected cooldown ActionRejected, got {spam_east:?}"
-        );
-        assert!(
-            !spam_south
-                .iter()
-                .any(|m| matches!(m, ServerMessage::QuickEmoteBroadcast { .. })),
-            "cooldown-rejected emote must not broadcast to peers: {spam_south:?}"
-        );
-        assert_eq!(
-            llm.captured().len(),
-            prompts_before,
-            "cooldown-rejected emote must not invoke LLM"
-        );
-    }
-}
-
-#[tokio::test(start_paused = true)]
 async fn virtual_clock_slow_think_nudge_fires_once_never_auto_plays_resets_on_action_and_respects_toggle(
 ) {
     let temp = TempDirGuard::new("majjj_nudge_virtual");
-    let llm = recording_emote_llm();
+    let llm = recording_nudge_llm();
     let options = TableOptions::with_wall_factory(202, no_reaction_factory())
         .with_pacing(PacingMode::Immediate)
         .with_data_dir(temp.path())
@@ -478,15 +309,15 @@ async fn virtual_clock_slow_think_nudge_fires_once_never_auto_plays_resets_on_ac
 }
 
 #[tokio::test(start_paused = true)]
-async fn virtual_clock_in_flight_quick_emote_reply_is_dropped_after_seat_takeover() {
+async fn virtual_clock_in_flight_table_chat_reply_is_dropped_after_seat_takeover() {
     let gate = Arc::new(Notify::new());
-    let llm = gated_emote_llm(Arc::clone(&gate));
+    let llm = gated_nudge_llm(Arc::clone(&gate));
     let options = TableOptions::with_wall_factory(303, no_reaction_factory())
         .with_pacing(PacingMode::Immediate)
         .with_llm_client(llm.clone());
     let runtime = TableRuntime::with_options(8789, None, options);
 
-    let mut east = VirtualClient::connect(&runtime, "e1", "房主").await;
+    let mut east = VirtualClient::connect(&runtime, "e1", "桌主").await;
     let mut obs1 = VirtualClient::connect(&runtime, "o1", "接管1").await;
     let mut obs2 = VirtualClient::connect(&runtime, "o2", "接管2").await;
     let mut obs3 = VirtualClient::connect(&runtime, "o3", "接管3").await;
@@ -504,23 +335,22 @@ async fn virtual_clock_in_flight_quick_emote_reply_is_dropped_after_seat_takeove
     yield_tasks().await;
     let _ = east.drain_all();
 
-    // Send a quick emote while LLM is gated -> 2 AI reply tasks are in-flight.
+    // Send a table chat while LLM is gated -> AI reply task is in-flight.
     east.send(
         &runtime,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::GoingBig,
+        &ClientMessage::SendTableChat {
+            text: "这手我要做大的".to_string(),
         },
     )
     .await;
     yield_tasks().await;
-    let emote_msgs = east.drain_all();
-    assert!(emote_msgs.iter().any(|m| matches!(
+    let chat_msgs = east.drain_all();
+    assert!(chat_msgs.iter().any(|m| matches!(
         m,
-        ServerMessage::QuickEmoteBroadcast {
+        ServerMessage::TableChatBroadcast {
             seat: Seat::East,
-            emote: QuickEmote::GoingBig,
-            ..
-        }
+            text,
+        } if text == "这手我要做大的"
     )));
 
     // Take over all 3 AI seats before LLM returns -> bumps seat_generation and converts seats to Human!
@@ -549,6 +379,6 @@ async fn virtual_clock_in_flight_quick_emote_reply_is_dropped_after_seat_takeove
         !after_release
             .iter()
             .any(|m| matches!(m, ServerMessage::TableBanter { .. })),
-        "stale quick-emote AI replies must be dropped after takeover: {after_release:?}"
+        "stale table-chat AI replies must be dropped after takeover: {after_release:?}"
     );
 }

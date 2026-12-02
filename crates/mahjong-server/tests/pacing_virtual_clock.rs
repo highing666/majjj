@@ -1956,7 +1956,7 @@ fn standard_tedashi_long_think_scales_with_wall_progress_and_persona_multipliers
 #[tokio::test(start_paused = true)]
 async fn async_banter_never_blocks_post_pon_ai_turn_pacing() {
     // South AI holds 55m 123s 567p 99p 23m E -> East discards 5m -> South Pons 5m.
-    // Even if a slow 3000ms async LLM call is running in the background (e.g. from a QuickEmote),
+    // Even if a slow 3000ms async LLM call is running in the background (e.g. from a TableChat),
     // South's post-Pon follow-up discard MUST NOT block on LLM and still obeys its Fast
     // humanized window [900..1800]ms directly from the Pon event!
     let wall = build_preset_wall(
@@ -1976,7 +1976,7 @@ async fn async_banter_never_blocks_post_pon_ai_turn_pacing() {
     });
     let llm_gate = Arc::new(tokio::sync::Notify::new());
     let llm = ScriptedLlmClient::from_replies(vec![
-        // Gated background banter (triggered by QuickEmote) stays in-flight forever until released:
+        // Gated background banter (triggered by TableChat) stays in-flight forever until released:
         // proves gameplay and post-Pon AI pacing NEVER block on LLM!
         PlannedReply::Gated(
             Arc::clone(&llm_gate),
@@ -2023,8 +2023,8 @@ async fn async_banter_never_blocks_post_pon_ai_turn_pacing() {
     // Kick off a slow 3000ms background banter call right before East discards 5m.
     east.send(
         &runtime,
-        &ClientMessage::SendQuickEmote {
-            emote: mahjong_server::protocol::QuickEmote::IsThatIt,
+        &ClientMessage::SendTableChat {
+            text: "就这？".to_string(),
         },
     )
     .await;
@@ -2073,7 +2073,7 @@ async fn async_banter_never_blocks_post_pon_ai_turn_pacing() {
             ServerMessage::EventBatch { events, .. } => break events,
             ServerMessage::TableBanter { .. }
             | ServerMessage::PersonaMoodUpdated { .. }
-            | ServerMessage::QuickEmoteBroadcast { .. }
+            | ServerMessage::TableChatBroadcast { .. }
             | ServerMessage::TableBanterAudioReady { .. }
             | ServerMessage::TableBanterAudioFallback { .. }
             | ServerMessage::LobbyUpdated { .. }
