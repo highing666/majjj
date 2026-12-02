@@ -15,12 +15,18 @@
   import type { TableSnapshot } from "../protocol/generated/TableSnapshot";
   import ActionBar from "./ActionBar.svelte";
   import BanterBubbles from "./BanterBubbles.svelte";
+  import BaotingWaitStrip from "./BaotingWaitStrip.svelte";
+  import type { BaotingWaitBannerModel } from "./baotingWaits";
   import type { TableLayout } from "./layout";
   import QuickEmoteBar from "./QuickEmoteBar.svelte";
   import SeatControlBar from "./SeatControlBar.svelte";
-  import TablePersonaPockets from "./TablePersonaPockets.svelte";
+  import TableSeatCards from "./TableSeatCards.svelte";
   import { formatRoundTitle } from "./tiles";
-  import type { TurnCueState } from "./viewModel";
+  import type { BaotingSelectControl, TurnCueState } from "./viewModel";
+
+  interface BaotingHudControl extends BaotingSelectControl {
+    waitBanner: BaotingWaitBannerModel | null;
+  }
 
   interface Props {
     seatSnapshot: TableSnapshot;
@@ -50,6 +56,7 @@
     remoteToolbarLabel?: string;
     onOpenRemoteAccess?: () => void;
     onToggleAiAssist: (seat: Seat, enabled: boolean) => void;
+    baotingControl?: BaotingHudControl;
     onAction: (action: PlayerAction) => void;
     onSendQuickEmote: (emote: QuickEmote) => boolean;
     floatingBanners?: Snippet;
@@ -83,6 +90,7 @@
     remoteToolbarLabel = "远程联机",
     onOpenRemoteAccess,
     onToggleAiAssist,
+    baotingControl,
     onAction,
     onSendQuickEmote,
     floatingBanners,
@@ -131,7 +139,7 @@
   });
 </script>
 
-<TablePersonaPockets
+<TableSeatCards
   snapshot={presentedSnapshot}
   {playerView}
   {tableLayout}
@@ -242,12 +250,19 @@
     class:turn-dock-short={isShortDock}
     style={turnBarStyle}
   >
+    {#if baotingControl?.waitBanner != null}
+      <BaotingWaitStrip
+        model={baotingControl.waitBanner}
+        compact={isShortDock}
+      />
+    {/if}
     {#if turnCue.mode === "action_prompt"}
       <ActionBar
         {playerView}
         disabled={inputLocked}
         {hasModalOpen}
         {shouldSuppressEscape}
+        {baotingControl}
         {onAction}
       />
     {:else if turnCue.turnPillText !== null}
@@ -383,7 +398,10 @@
     z-index: 20;
     max-width: calc(100% - 16px);
     display: flex;
-    justify-content: center;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 4px;
     pointer-events: none;
   }
 

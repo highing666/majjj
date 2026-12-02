@@ -27,6 +27,8 @@ pub struct RuleProfile {
     pub allow_four_of_kind_seven_pairs: bool,
     /// Whether multiple seats may win on the same discard (`一炮多响`).
     pub allow_multi_ron: bool,
+    /// Whether seats must declare `报听` before winning (exempting dealer initial 14-tile tenhou).
+    pub require_baoting: bool,
     /// Maximum capped fan per winning hand.
     pub fan_cap: u8,
     /// Total tiles in the wall deck.
@@ -45,6 +47,8 @@ pub enum PlayerAction {
     /// Discard `tile` either directly from `drawn_tile` (`from_drawn = true`, `摸打`)
     /// or from `closed_tiles` (`from_drawn = false`, `手打`).
     Discard { tile: Tile, from_drawn: bool },
+    /// Declare `报听` while discarding `tile`, locking the closed hand in a tenpai wait state.
+    DeclareBaoting { tile: Tile, from_drawn: bool },
     /// Declare a self-drawn win (`自摸`).
     Tsumo,
     /// Claim a discard to win (`点炮`).
@@ -94,6 +98,8 @@ pub struct DiscardEntry {
     /// Strictly monotonic table event sequence number of this discard.
     #[ts(type = "number")]
     pub seq: u64,
+    /// Whether this discard was the seat's `报听` declaration.
+    pub is_baoting_declare: bool,
 }
 
 /// Publicly projected meld on a seat's table area.
@@ -161,6 +167,11 @@ pub struct PublicSeatView {
     /// Sequence number of this seat's most recent draw or confirmed meld (`0` at hand start).
     #[ts(type = "number")]
     pub last_draw_or_meld_seq: u64,
+    /// Whether this seat has declared `报听` in the current hand.
+    pub is_baoting: bool,
+    /// Table event sequence number of this seat's `报听` declaration discard, if any.
+    #[ts(type = "number | null")]
+    pub baoting_seq: Option<u64>,
 }
 
 /// Publicly visible match phase (never exposes hidden reaction windows).
@@ -432,6 +443,7 @@ pub enum PlayerEventKind {
         seat: Seat,
         tile: Tile,
         is_tsumogiri: bool,
+        is_baoting: bool,
     },
     /// Emitted when an `AddedKong` opens a `RobKongHu` window.
     AddedKongAttempted { seat: Seat, tile: Tile },

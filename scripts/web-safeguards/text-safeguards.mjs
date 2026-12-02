@@ -8,7 +8,10 @@ const BANNED_SOURCE_PATTERNS = [
     name: "HTTPS-only AudioWorklet pitfall on LAN HTTP Safari (ADR-0016)",
     regex: /\b(?:AudioWorklet(?:Node)?|audioWorklet)\b/,
   },
-  { name: "prohibited in-game hint UI", regex: /听牌|叫胡|荐牌/ },
+  {
+    name: "prohibited in-game hint UI in web/src (use 报听/听口/听 instead of 听牌)",
+    regex: /听牌|叫胡|荐牌/,
+  },
   { name: "prohibited player-facing seat wind label (ADR-0008)", regex: /东座|南座|西座|北座/ },
 ];
 

@@ -41,6 +41,7 @@ function makeSnapshot(overrides: Partial<TableSnapshot> = {}): TableSnapshot {
             is_tsumogiri: idx % 3 === 0,
             claimed_by: null,
             seq: idx + 1,
+            is_baoting_declare: false,
           })),
           melds: [
             { Pon: { tile: 27, from_seat: "South", seq: 20 } },
@@ -55,6 +56,7 @@ function makeSnapshot(overrides: Partial<TableSnapshot> = {}): TableSnapshot {
             is_tsumogiri: false,
             claimed_by: null,
             seq: 30 + idx,
+            is_baoting_declare: false,
           })),
           last_draw_or_meld_seq: 30,
         }),
@@ -65,6 +67,7 @@ function makeSnapshot(overrides: Partial<TableSnapshot> = {}): TableSnapshot {
             is_tsumogiri: false,
             claimed_by: null,
             seq: 40 + idx,
+            is_baoting_declare: false,
           })),
           melds: [{ ConcealedKong: { tile: null, seq: 55 } }],
           last_draw_or_meld_seq: 40,
@@ -76,6 +79,7 @@ function makeSnapshot(overrides: Partial<TableSnapshot> = {}): TableSnapshot {
             is_tsumogiri: true,
             claimed_by: null,
             seq: 60 + idx,
+            is_baoting_declare: false,
           })),
           last_draw_or_meld_seq: 60,
         }),
@@ -218,12 +222,17 @@ describe("TableSceneRenderer standing vs laid bodies & Scheme B integration", ()
     const texts = collectTexts(stage).join(" | ");
     expect(texts).toContain("东2");
     expect(texts).toContain("牌墙余 42");
-    expect(texts).toContain("自家");
-    expect(texts).toContain("下家");
-    expect(texts).toContain("对门");
-    expect(texts).toContain("上家");
-    expect(texts).toContain("庄");
-    expect(texts).toContain("离线托管");
+
+    // Canvas badgeLayer (stage.children[6]) draws ONLY compact bottom 自家 nameplate;
+    // opponent cards (上家/对门/下家) are rendered via unified DOM TableSeatCards (ADR-0020).
+    const badgeTexts = collectTexts(stage.children[6] as Container).join(" | ");
+    expect(badgeTexts).toContain("自家");
+    expect(badgeTexts).toContain("庄");
+    expect(badgeTexts).toContain("阿东");
+    expect(badgeTexts).not.toContain("下家");
+    expect(badgeTexts).not.toContain("对门");
+    expect(badgeTexts).not.toContain("上家");
+    expect(badgeTexts).not.toContain("离线托管");
 
     renderer.destroy();
     spy.atlas.destroy();
@@ -824,6 +833,302 @@ describe("TableSceneRenderer standing vs laid bodies & Scheme B integration", ()
           child instanceof Graphics && child.label === "table-felt-fallback",
       ),
     ).toBeDefined();
+
+    renderer.destroy();
+    spy.atlas.destroy();
+  });
+
+  it("highlights only legal baoting candidate tiles in baotingSelecting mode and locks closed tiles after baoting", () => {
+    const spy = createSpyTileAtlas();
+    const stage = new Container();
+    const renderer = new TableSceneRenderer(stage, spy.atlas, {
+      onDiscard: vi.fn(),
+    });
+    renderer.resize(1280, 720);
+
+    // 1. Baoting selection mode: closed_tiles=[0, 1, 31], drawn=5; only tile 31 (from_drawn=false) is a legal baoting candidate.
+    const selectingSnap = makeSnapshot();
+    selectingSnap.player_view!.hand.closed_tiles = [0, 1, 31];
+    selectingSnap.player_view!.hand.drawn_tile = 5;
+    selectingSnap.player_view!.legal_actions = [
+      { Discard: { tile: 0, from_drawn: false } },
+      { Discard: { tile: 1, from_drawn: false } },
+      { Discard: { tile: 31, from_drawn: false } },
+      { Discard: { tile: 5, from_drawn: true } },
+      { DeclareBaoting: { tile: 31, from_drawn: false } },
+    ];
+    renderer.render({
+      snapshot: selectingSnap,
+      pendingAddedKong: null,
+      inputLocked: false,
+      baotingSelecting: true,
+    });
+
+    const viewerHandLayer = stage.children[7] as Container;
+    const faceSprites = viewerHandLayer.children.filter(
+      (c): c is Sprite => c instanceof Sprite && c.texture !== spy.atlas.shadowTexture,
+    );
+    expect(faceSprites).toHaveLength(4);
+    // Index 0 (tile 0), index 1 (tile 1), index 3 (drawn tile 5) are dimmed and disabled; index 2 (tile 31) is active & bright.
+    expect(faceSprites[0].eventMode).toBe("none");
+    expect(faceSprites[0].alpha).toBeLessThan(0.5);
+    expect(faceSprites[1].eventMode).toBe("none");
+    expect(faceSprites[1].alpha).toBeLessThan(0.5);
+    expect(faceSprites[2].eventMode).toBe("static");
+    expect(faceSprites[2].alpha).toBe(1);
+    expect(faceSprites[3].eventMode).toBe("none");
+    expect(faceSprites[3].alpha).toBeLessThan(0.5);
+
+    // 2. After baoting lock: viewer seat has is_baoting=true, only drawn tile 5 is legal; closed tiles are locked & dimmed.
+    const lockedSnap = makeSnapshot();
+    lockedSnap.player_view!.seats[0].is_baoting = true;
+    lockedSnap.player_view!.seats[0].baoting_seq = 12;
+    lockedSnap.player_view!.hand.closed_tiles = [0, 1, 2];
+    lockedSnap.player_view!.hand.drawn_tile = 5;
+    lockedSnap.player_view!.legal_actions = [
+      { Discard: { tile: 5, from_drawn: true } },
+    ];
+    renderer.render({
+      snapshot: lockedSnap,
+      pendingAddedKong: null,
+      inputLocked: false,
+      baotingSelecting: false,
+    });
+
+    const lockedSprites = viewerHandLayer.children.filter(
+      (c): c is Sprite => c instanceof Sprite && c.texture !== spy.atlas.shadowTexture,
+    );
+    expect(lockedSprites).toHaveLength(4);
+    for (let i = 0; i < 3; i += 1) {
+      expect(lockedSprites[i].eventMode).toBe("none");
+      expect(lockedSprites[i].alpha).toBeLessThan(0.8);
+    }
+    expect(lockedSprites[3].eventMode).toBe("static");
+    expect(lockedSprites[3].alpha).toBe(1);
+
+    renderer.destroy();
+    spy.atlas.destroy();
+  });
+
+  it("renders the golden 听 pill on self bottom nameplate iff viewer seat is_baoting is true", () => {
+    const spy = createSpyTileAtlas();
+    const stage = new Container();
+    const renderer = new TableSceneRenderer(stage, spy.atlas, {
+      onDiscard: vi.fn(),
+    });
+    renderer.resize(1280, 720);
+
+    const normalSnap = makeSnapshot();
+    renderer.render({
+      snapshot: normalSnap,
+      pendingAddedKong: null,
+      inputLocked: false,
+    });
+    const badgeLayer = stage.children[6] as Container;
+    expect(collectTexts(badgeLayer)).not.toContain("听");
+
+    const baotingSnap = makeSnapshot();
+    baotingSnap.player_view!.seats[0].is_baoting = true;
+    baotingSnap.player_view!.seats[0].baoting_seq = 12;
+    renderer.render({
+      snapshot: baotingSnap,
+      pendingAddedKong: null,
+      inputLocked: false,
+    });
+    expect(collectTexts(badgeLayer)).toContain("听");
+
+    renderer.destroy();
+    spy.atlas.destroy();
+  });
+
+  it("renders sideways baoting discard in riverLayer, shifts when claimed, and restores on reconnect snapshot", () => {
+    const spy = createSpyTileAtlas();
+    const stage = new Container();
+    const renderer = new TableSceneRenderer(stage, spy.atlas, {
+      onDiscard: vi.fn(),
+    });
+    renderer.resize(1280, 720);
+
+    // East (bottom) declares baoting on seq 10 (tile 5) which is still unclaimed;
+    // South (right) declared baoting on seq 30 (tile 9) which was claimed by West Pon, so seq 31 (tile 10) shifts sideways.
+    const snap = makeSnapshot();
+    snap.player_view!.seats[0] = makePublicSeatView("East", {
+      score: 12,
+      hand_count: 13,
+      is_baoting: true,
+      baoting_seq: 10,
+      river: [
+        { tile: 0, is_tsumogiri: false, claimed_by: null, seq: 1, is_baoting_declare: false },
+        { tile: 5, is_tsumogiri: false, claimed_by: null, seq: 10, is_baoting_declare: true },
+        { tile: 7, is_tsumogiri: true, claimed_by: null, seq: 14, is_baoting_declare: false },
+      ],
+    });
+    snap.player_view!.seats[1] = makePublicSeatView("South", {
+      score: -4,
+      hand_count: 13,
+      is_baoting: true,
+      baoting_seq: 30,
+      river: [
+        { tile: 9, is_tsumogiri: false, claimed_by: "West", seq: 30, is_baoting_declare: true },
+        { tile: 10, is_tsumogiri: true, claimed_by: null, seq: 31, is_baoting_declare: false },
+      ],
+    });
+    snap.player_view!.seats[2] = makePublicSeatView("West", { river: [] });
+    snap.player_view!.seats[3] = makePublicSeatView("North", { river: [] });
+
+    renderer.render({
+      snapshot: snap,
+      pendingAddedKong: null,
+      inputLocked: false,
+    });
+
+    const riverLayer = stage.children[2] as Container;
+    const faceSprites = riverLayer.children.filter(
+      (c): c is Sprite => c instanceof Sprite && c.texture !== spy.atlas.shadowTexture,
+    );
+    // East visible: 3 tiles (tile 0, tile 5 sideways, tile 7); South visible: 1 tile (tile 10 sideways)
+    expect(faceSprites).toHaveLength(4);
+    expect(faceSprites[0].rotation).toBeCloseTo(0, 4); // East normal
+    expect(faceSprites[1].rotation).toBeCloseTo(-Math.PI / 2, 4); // East baoting sideways
+    expect(faceSprites[2].rotation).toBeCloseTo(0, 4); // East subsequent normal
+    expect(faceSprites[3].rotation).toBeCloseTo(Math.PI, 4); // South claimed-shift sideways
+
+    // Fresh renderer from reconnect snapshot restores identical sideways rotations & self 听 badge
+    const reconnectStage = new Container();
+    const reconnectRenderer = new TableSceneRenderer(reconnectStage, spy.atlas, {
+      onDiscard: vi.fn(),
+    });
+    reconnectRenderer.resize(1280, 720);
+    reconnectRenderer.render({
+      snapshot: structuredClone(snap),
+      pendingAddedKong: null,
+      inputLocked: false,
+    });
+    const reconnectRiverSprites = (reconnectStage.children[2] as Container).children.filter(
+      (c): c is Sprite => c instanceof Sprite && c.texture !== spy.atlas.shadowTexture,
+    );
+    expect(reconnectRiverSprites.map((s) => s.rotation)).toEqual(
+      faceSprites.map((s) => s.rotation),
+    );
+    expect(collectTexts(reconnectStage.children[6] as Container)).toContain("听");
+
+    reconnectRenderer.destroy();
+    renderer.destroy();
+    spy.atlas.destroy();
+  });
+
+  it("resets pre-existing touch selection when entering baotingSelecting and re-emits desktop hover preview for legal candidates", () => {
+    const spy = createSpyTileAtlas();
+    const stage = new Container();
+    const onDiscard = vi.fn();
+    const onPreviewChange = vi.fn();
+    const renderer = new TableSceneRenderer(stage, spy.atlas, {
+      onDiscard,
+      onPreviewChange,
+    });
+    renderer.resize(1280, 720);
+
+    const makeBaotingTurnSnap = () => {
+      const snap = makeSnapshot();
+      snap.player_view!.hand.closed_tiles = [0, 1, 31];
+      snap.player_view!.hand.drawn_tile = 5;
+      snap.player_view!.legal_actions = [
+        { Discard: { tile: 0, from_drawn: false } },
+        { Discard: { tile: 1, from_drawn: false } },
+        { Discard: { tile: 31, from_drawn: false } },
+        { Discard: { tile: 5, from_drawn: true } },
+        { DeclareBaoting: { tile: 31, from_drawn: false } },
+      ];
+      return snap;
+    };
+
+    const findTile31Sprite = () => {
+      const viewerHandLayer = stage.children[7] as Container;
+      const sprite = viewerHandLayer.children.find(
+        (c): c is Sprite =>
+          c instanceof Sprite && c.texture === spy.standingTextures.get(31),
+      );
+      expect(sprite).toBeDefined();
+      return sprite!;
+    };
+
+    // (a) Touch mode: tile 31 is lifted in normal mode before entering baotingSelecting
+    const snap = makeBaotingTurnSnap();
+    renderer.render({
+      snapshot: snap,
+      pendingAddedKong: null,
+      inputLocked: false,
+      confirmDiscard: true,
+      baotingSelecting: false,
+    });
+    const normalSprite = findTile31Sprite();
+    normalSprite.emit(
+      "pointerdown",
+      makePointerEvent(normalSprite.x, normalSprite.y),
+    );
+    stage.emit("pointerup", makePointerEvent(normalSprite.x, normalSprite.y));
+    expect(onDiscard).not.toHaveBeenCalled();
+
+    // Entering baotingSelecting clears the lifted selection
+    onPreviewChange.mockClear();
+    renderer.render({
+      snapshot: snap,
+      pendingAddedKong: null,
+      inputLocked: false,
+      confirmDiscard: true,
+      baotingSelecting: true,
+    });
+    expect(onPreviewChange).toHaveBeenCalledWith(null);
+
+    // First tap on tile 31 inside baotingSelecting previews waits instead of committing DeclareBaoting
+    onPreviewChange.mockClear();
+    const baotingSprite = findTile31Sprite();
+    baotingSprite.emit(
+      "pointerdown",
+      makePointerEvent(baotingSprite.x, baotingSprite.y),
+    );
+    stage.emit("pointerup", makePointerEvent(baotingSprite.x, baotingSprite.y));
+    expect(onDiscard).not.toHaveBeenCalled();
+    expect(onPreviewChange).toHaveBeenLastCalledWith({
+      slotId: "closed-2",
+      tile: 31,
+      fromDrawn: false,
+    });
+
+    // Second tap on tile 31 commits
+    baotingSprite.emit(
+      "pointerdown",
+      makePointerEvent(baotingSprite.x, baotingSprite.y),
+    );
+    stage.emit("pointerup", makePointerEvent(baotingSprite.x, baotingSprite.y));
+    expect(onDiscard).toHaveBeenCalledTimes(1);
+    expect(onDiscard).toHaveBeenCalledWith(31, false);
+
+    // (b) Desktop mode: hovering legal candidate tile 31 when entering baotingSelecting populates preview immediately
+    renderer.render({
+      snapshot: snap,
+      pendingAddedKong: null,
+      inputLocked: false,
+      confirmDiscard: false,
+      baotingSelecting: false,
+    });
+    const desktopNormalSprite = findTile31Sprite();
+    desktopNormalSprite.emit("pointerover", makePointerEvent());
+    onPreviewChange.mockClear();
+
+    renderer.render({
+      snapshot: snap,
+      pendingAddedKong: null,
+      inputLocked: false,
+      confirmDiscard: false,
+      baotingSelecting: true,
+    });
+    expect(onPreviewChange).toHaveBeenCalledTimes(1);
+    expect(onPreviewChange).toHaveBeenCalledWith({
+      slotId: "closed-2",
+      tile: 31,
+      fromDrawn: false,
+    });
 
     renderer.destroy();
     spy.atlas.destroy();

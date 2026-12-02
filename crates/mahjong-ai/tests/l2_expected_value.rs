@@ -5,8 +5,8 @@ use mahjong_ai::{
     decide, AiDifficulty, AiStyle, DecisionBudget, DecisionContext, TileEfficiencyBot,
 };
 use mahjong_core::{
-    build_preset_wall, project_view, Match, MatchMode, PlayerAction, PresetWallProvider,
-    PublicPhase, Seat, Tile, TuidaohuRuleset,
+    build_preset_wall, project_view, AnyRuleset, Match, MatchMode, PlayerAction,
+    PresetWallProvider, PublicPhase, Seat, Tile, TuidaohuRuleset,
 };
 use rand_chacha::ChaCha8Rng;
 use rand_core::SeedableRng;
@@ -911,4 +911,215 @@ fn l2_handles_s2_dp_and_escapes_dead_tenpai_waits() {
             from_drawn: false,
         }
     );
+}
+
+#[test]
+fn l2_baoting_declares_best_live_wait_and_delays_dead_wait_for_pivot() {
+    let mut rng = ChaCha8Rng::seed_from_u64(707);
+    let strong = l2_ctx();
+    let intermediate = DecisionContext {
+        difficulty: AiDifficulty::Intermediate,
+        style: AiStyle::Balanced,
+        budget: DecisionBudget::Deterministic { max_samples: 64 },
+    };
+
+    // 1. Active baoting with wait-width preference:
+    //    East holds `123m 456m 789s 3456p 9p` (14 tiles, not winning).
+    //    - `DeclareBaoting(9p)` waits on `3p, 6p` (6 live copies).
+    //    - `DeclareBaoting(6p)` / `DeclareBaoting(3p)` waits on `9p` tanki (3 live copies).
+    //    Both Strong and Intermediate must declare baoting on `9p`.
+    let width_game = Match::new(
+        MatchMode::EastOnly,
+        AnyRuleset::tuidaohu(true),
+        PresetWallProvider::single(
+            Seat::East,
+            build_preset_wall(
+                &tiles("123m 456m 789s 3456p 9p"),
+                &tiles("777m 888m 999m 111s E"),
+                &tiles("222s 333s 444s 555s S"),
+                &tiles("666s 777p 888p FFF W"),
+                &[],
+                &[],
+            )
+            .expect("valid wall"),
+        ),
+    )
+    .expect("match starts");
+    let width_view = project_view(&width_game, Seat::East);
+    assert!(width_view.rule_profile.require_baoting);
+    assert!(width_view
+        .legal_actions
+        .contains(&PlayerAction::DeclareBaoting {
+            tile: tile_one("9p"),
+            from_drawn: false,
+        }));
+    assert!(width_view
+        .legal_actions
+        .contains(&PlayerAction::DeclareBaoting {
+            tile: tile_one("6p"),
+            from_drawn: false,
+        }));
+    for (label, ctx) in [("Intermediate", &intermediate), ("Strong", &strong)] {
+        let act = decide(&width_view, ctx, &mut rng);
+        assert_eq!(
+            act,
+            PlayerAction::DeclareBaoting {
+                tile: tile_one("9p"),
+                from_drawn: false,
+            },
+            "{label} must declare baoting on wider 3p/6p wait (discard 9p), got {act:?}"
+        );
+    }
+
+    // 2. Active baoting with higher expected fan:
+    //    East holds `111m 234m 789m EEE 5m 6p` (14 tiles).
+    //    - `DeclareBaoting(6p)` yields 混一色 + 门前清 (2 fan), 3 copies of `5m`.
+    //    - `DeclareBaoting(5m)` yields 门前清 only (1 fan), 3 copies of `6p`.
+    //    Both Strong and Intermediate must declare baoting on `6p`.
+    let fan_game = Match::new(
+        MatchMode::EastOnly,
+        AnyRuleset::tuidaohu(true),
+        PresetWallProvider::single(
+            Seat::East,
+            build_preset_wall(
+                &tiles("111m 234m 789m EEE 5m 6p"),
+                &tiles("111s 222s 333s 444s S"),
+                &tiles("555s 666s 777s 888s W"),
+                &tiles("999s 111p 222p 333p N"),
+                &[],
+                &[],
+            )
+            .expect("valid wall"),
+        ),
+    )
+    .expect("match starts");
+    let fan_view = project_view(&fan_game, Seat::East);
+    for (label, ctx) in [("Intermediate", &intermediate), ("Strong", &strong)] {
+        let act = decide(&fan_view, ctx, &mut rng);
+        assert_eq!(
+            act,
+            PlayerAction::DeclareBaoting {
+                tile: tile_one("6p"),
+                from_drawn: false,
+            },
+            "{label} must declare baoting on 混一色 (discard 6p) for higher expected fan, got {act:?}"
+        );
+    }
+
+    // 3. Dead 0-remaining wait with live 0-shanten tanki pivot:
+    //    South holds 4 completed melds `123m 456m 789s 234s` + `5p` + drawn `9p`,
+    //    while the other 3 copies of `5p` and `9p` are already visible in rivers.
+    //    - `DeclareBaoting(9p)` locks into dead 0-copy tanki on `5p`.
+    //    - `DeclareBaoting(5p)` locks into dead 0-copy tanki on `9p`.
+    //    - Normal `Discard(9p)` or `Discard(5p)` keeps 4 completed melds unlocked so almost any
+    //      next draw immediately yields a live tanki baoting (far superior to breaking a meld or
+    //      locking into 0-copy dead wait).
+    let mut dead_tanki_game = Match::new(
+        MatchMode::EastOnly,
+        AnyRuleset::tuidaohu(true),
+        PresetWallProvider::single(
+            Seat::East,
+            build_preset_wall(
+                &tiles("777m 888m 999m 111p 5p 9p"),
+                &tiles("123m 456m 789s 234s 5p"),
+                &tiles("222p 333p 444p 55s 5p 9p"),
+                &tiles("666p 777p 888p 66s 5p 9p"),
+                &tiles("E S W N F C B 1s 9p"),
+                &[],
+            )
+            .expect("valid wall"),
+        ),
+    )
+    .expect("match starts");
+    for (seat, tok, from_drawn) in [
+        (Seat::East, "5p", false),
+        (Seat::South, "E", true),
+        (Seat::West, "5p", false),
+        (Seat::North, "5p", false),
+        (Seat::East, "9p", false),
+        (Seat::South, "F", true),
+        (Seat::West, "9p", false),
+        (Seat::North, "9p", false),
+        (Seat::East, "1s", true),
+    ] {
+        dead_tanki_game
+            .apply_action(
+                seat,
+                PlayerAction::Discard {
+                    tile: tile_one(tok),
+                    from_drawn,
+                },
+            )
+            .unwrap();
+    }
+    let dead_tanki_view = project_view(&dead_tanki_game, Seat::South);
+    assert!(dead_tanki_view
+        .legal_actions
+        .contains(&PlayerAction::DeclareBaoting {
+            tile: tile_one("9p"),
+            from_drawn: true,
+        }));
+    for (label, ctx) in [("Intermediate", &intermediate), ("Strong", &strong)] {
+        let act = decide(&dead_tanki_view, ctx, &mut rng);
+        assert!(
+            matches!(act, PlayerAction::Discard { tile: t, .. } if t == tile_one("9p") || t == tile_one("5p")),
+            "{label} must delay baoting with normal Discard(9p/5p) to keep 4-meld live tanki pivot instead of locking dead wait or breaking a meld, got {act:?}"
+        );
+    }
+
+    // 4. Dead 0-remaining kanchan wait with live 1-shanten pivot:
+    //    All 4 copies of `2p` are in rivers; South holds `123m 456m 789s 22s 1p 3p + 5s`.
+    //    Both Strong and Intermediate must avoid `DeclareBaoting(5s)` and pivot via `Discard(1p/3p)`.
+    let mut dead_kanchan_game = Match::new(
+        MatchMode::EastOnly,
+        AnyRuleset::tuidaohu(true),
+        PresetWallProvider::single(
+            Seat::East,
+            build_preset_wall(
+                &tiles("999p 999m 888s E 3m 7m 2p 2p"),
+                &tiles("123m 456m 789s 22s 1p S"),
+                &tiles("888m 777p 666s WW 4m 2p"),
+                &tiles("555p 444p 333s CC 7s 2p"),
+                &tiles("B F N 1s 3p 4s 8p 5m 5s"),
+                &[],
+            )
+            .expect("valid wall"),
+        ),
+    )
+    .expect("match starts");
+    for (seat, tok, from_drawn) in [
+        (Seat::East, "2p", false),
+        (Seat::South, "B", true),
+        (Seat::West, "2p", false),
+        (Seat::North, "2p", false),
+        (Seat::East, "2p", false),
+        (Seat::South, "S", false),
+        (Seat::West, "4s", true),
+        (Seat::North, "8p", true),
+        (Seat::East, "E", false),
+    ] {
+        dead_kanchan_game
+            .apply_action(
+                seat,
+                PlayerAction::Discard {
+                    tile: tile_one(tok),
+                    from_drawn,
+                },
+            )
+            .unwrap();
+    }
+    let dead_kanchan_view = project_view(&dead_kanchan_game, Seat::South);
+    assert!(dead_kanchan_view
+        .legal_actions
+        .contains(&PlayerAction::DeclareBaoting {
+            tile: tile_one("5s"),
+            from_drawn: true,
+        }));
+    for (label, ctx) in [("Intermediate", &intermediate), ("Strong", &strong)] {
+        let act = decide(&dead_kanchan_view, ctx, &mut rng);
+        assert!(
+            matches!(act, PlayerAction::Discard { tile: t, .. } if t == tile_one("1p") || t == tile_one("3p")),
+            "{label} must escape dead 2p wait by discarding 1p/3p rather than declaring baoting, got {act:?}"
+        );
+    }
 }

@@ -67,6 +67,10 @@ pub struct SimState {
     pub public_remaining: [u8; Tile::COUNT],
     /// Whether 4-of-a-kind counts as two pairs in `豪华七对`.
     pub allow_four_of_kind_seven_pairs: bool,
+    /// Whether mandatory `报听` is active for this hand.
+    pub require_baoting: bool,
+    /// 4-bit mask of seats that have publicly declared `报听` (`1 << seat_idx`).
+    pub baoting_mask: u8,
     /// Maximum capped fan per winning hand.
     pub fan_cap: u8,
     /// Decision-making seat index (`0..4`).
@@ -251,7 +255,7 @@ pub fn decide_with_l4<R: RngCore + ?Sized>(
     }
 
     let opp_weights = build_opponent_tile_weights(view, model);
-    let opp_p_tenpai = Seat::ALL.map(|s| model.opponent_signal(s).p_tenpai);
+    let opp_p_tenpai = effective_opponent_p_tenpai(view, model);
     let mut completed_batches = 0usize;
     let mut sample_offset = 0usize;
 
@@ -327,7 +331,10 @@ pub fn decide_with_l4<R: RngCore + ?Sized>(
                             && cand_stat.cand.ukeire <= 4
                             && model.max_opponent_tenpai() >= 0.28
                             && model.discard_risk(tile) <= 0.04)
-                        || (eff_w >= 2.2 && model.discard_risk(tile) <= 0.05)
+                        || (cand_stat.cand.shanten_after >= 1
+                            && (!view.rule_profile.require_baoting || cand_stat.cand.ukeire <= 4)
+                            && eff_w >= 2.2
+                            && model.discard_risk(tile) <= 0.05)
                     {
                         sim.viewer_folding = true;
                     }
@@ -373,13 +380,26 @@ pub fn decide_with_l4<R: RngCore + ?Sized>(
     select_best_from_stats(&pool_stats[..pool_len], rng).unwrap_or(view.legal_actions[0])
 }
 
+/// Under mandatory `报听`, an opponent who has not declared `报听` is rarely already tenpai
+/// (only confirmed `is_baoting` opponents should be dealt 0-shanten hands; un-baoting opponents
+/// fall through to realistic 1-/2-shanten mid-game hand sampling).
+fn effective_opponent_p_tenpai(view: &PlayerView, model: &L3DefenseModel) -> [f64; 4] {
+    Seat::ALL.map(|s| {
+        if view.rule_profile.require_baoting && !view.seats[s.index()].is_baoting {
+            0.0
+        } else {
+            model.opponent_signal(s).p_tenpai
+        }
+    })
+}
+
 /// Deterministically samples a `SimState` from public `view` and `model` with strict
 /// 136-tile conservation (including locking 4-copy tiles for opponent hidden `ConcealedKong`).
 #[cfg(test)]
 #[must_use]
 pub fn sample_sim_state(view: &PlayerView, model: &L3DefenseModel, seed: u64) -> SimState {
     let opp_weights = build_opponent_tile_weights(view, model);
-    let opp_p_tenpai = Seat::ALL.map(|s| model.opponent_signal(s).p_tenpai);
+    let opp_p_tenpai = effective_opponent_p_tenpai(view, model);
     sample_sim_state_with_weights(view, &opp_weights, &opp_p_tenpai, seed)
 }
 
@@ -398,6 +418,8 @@ fn empty_sim_state() -> SimState {
         wait_masks: [0; 4],
         public_remaining: [0; Tile::COUNT],
         allow_four_of_kind_seven_pairs: true,
+        require_baoting: false,
+        baoting_mask: 0,
         fan_cap: 4,
         viewer: 0,
         current_actor: 0,
@@ -410,10 +432,23 @@ fn empty_sim_state() -> SimState {
     }
 }
 
+fn is_dominated_same_tile_discard(candidates: &[CandidateEv], cand: &CandidateEv) -> bool {
+    let PlayerAction::Discard { tile, .. } = cand.action else {
+        return false;
+    };
+    candidates.iter().any(|other| {
+        matches!(other.action, PlayerAction::DeclareBaoting { tile: bt, .. } if bt == tile)
+            && other.ev > cand.ev
+    })
+}
+
 fn top_two_score_gap(candidates: &[CandidateEv]) -> f64 {
     let mut best1 = f64::NEG_INFINITY;
     let mut best2 = f64::NEG_INFINITY;
     for cand in candidates {
+        if is_dominated_same_tile_discard(candidates, cand) {
+            continue;
+        }
         if cand.ev > best1 {
             best2 = best1;
             best1 = cand.ev;
@@ -448,7 +483,7 @@ fn candidate_style_offset(
     let mut offset = 1.6 * profile.speed_bias * cand.p_win
         + 1.4 * profile.big_hand_bias * cand.p_win * (cand.expected_win_score - 2.0).max(0.0);
     match cand.action {
-        PlayerAction::Discard { tile, .. } => {
+        PlayerAction::Discard { tile, .. } | PlayerAction::DeclareBaoting { tile, .. } => {
             // Preserve L3's multi-turn Betaori / fold risk penalty when `eff_w > 1.0`,
             // since a greedy L1 rollout only observes single-turn deal-in loss at 1.0x.
             let eff_w = crate::l3::candidate_effective_risk_weight(cand, view, model, profile);
@@ -461,9 +496,18 @@ fn candidate_style_offset(
                 view.wall_remaining <= 36,
             );
             if eff_w > 1.20 {
-                offset -= (eff_w - 1.20) * 0.55 * risk;
+                let extra_scale = if view.rule_profile.require_baoting {
+                    0.30
+                } else {
+                    0.55
+                };
+                offset -= (eff_w - 1.20) * extra_scale * risk;
             }
-            offset -= tail_penalty;
+            offset -= if view.rule_profile.require_baoting {
+                0.50 * tail_penalty
+            } else {
+                tail_penalty
+            };
         }
         PlayerAction::Pon { .. } | PlayerAction::ExposedKong { .. } => {
             offset += if profile.meld_bias > 0.0 {
@@ -507,8 +551,8 @@ fn select_candidate_pool(
         active: false,
     };
 
-    let mut ordered = [0usize; 40];
-    let n = candidates.len().min(40);
+    let mut ordered = [0usize; CandidateBuffer::CAP];
+    let n = candidates.len().min(CandidateBuffer::CAP);
     for (i, slot) in ordered[..n].iter_mut().enumerate() {
         *slot = i;
     }
@@ -523,13 +567,16 @@ fn select_candidate_pool(
             .then_with(|| a.cmp(&b))
     });
 
-    let mut chosen = [false; 40];
+    let mut chosen = [false; CandidateBuffer::CAP];
     let mut pool = [EMPTY_STAT; MAX_CANDIDATES];
     let mut pool_len = 0usize;
 
-    for &idx in ordered[..n].iter().take(BASE_CANDIDATES) {
-        if pool_len >= MAX_CANDIDATES {
+    for &idx in &ordered[..n] {
+        if pool_len >= BASE_CANDIDATES || pool_len >= MAX_CANDIDATES {
             break;
+        }
+        if is_dominated_same_tile_discard(candidates, &candidates[idx]) {
+            continue;
         }
         chosen[idx] = true;
         pool[pool_len] = CandidateStats {
@@ -559,6 +606,54 @@ fn select_candidate_pool(
                 active: true,
             };
             pool_len += 1;
+        }
+    }
+
+    if let Some(best_ev) = pool[..pool_len].first().map(|st| st.cand.ev) {
+        // Under mandatory baoting, retain a close non-dominated Discard or DeclareBaoting counterpart
+        // so L4 can compare declaring baoting vs pivoting when their L2/L3 priors are competitive.
+        if view.rule_profile.require_baoting
+            && !view.seats[view.viewer.index()].is_baoting
+            && pool_len < MAX_CANDIDATES
+        {
+            let pool_has_baoting = pool[..pool_len]
+                .iter()
+                .any(|st| matches!(st.cand.action, PlayerAction::DeclareBaoting { .. }));
+            let pool_has_discard = pool[..pool_len]
+                .iter()
+                .any(|st| matches!(st.cand.action, PlayerAction::Discard { .. }));
+            for &idx in &ordered[..n] {
+                if pool_len >= MAX_CANDIDATES {
+                    break;
+                }
+                if chosen[idx]
+                    || best_ev - candidates[idx].ev > TRIGGER_SCORE_GAP
+                    || is_dominated_same_tile_discard(candidates, &candidates[idx])
+                {
+                    continue;
+                }
+                let want = (!pool_has_discard
+                    && matches!(candidates[idx].action, PlayerAction::Discard { .. }))
+                    || (!pool_has_baoting
+                        && matches!(candidates[idx].action, PlayerAction::DeclareBaoting { .. }));
+                if want {
+                    pool[pool_len] = CandidateStats {
+                        cand: candidates[idx],
+                        style_offset: candidate_style_offset(
+                            view,
+                            model,
+                            &candidates[idx],
+                            profile,
+                        ),
+                        sum: 0.0,
+                        sum_sq: 0.0,
+                        count: 0,
+                        active: true,
+                    };
+                    pool_len += 1;
+                    break;
+                }
+            }
         }
     }
 
@@ -715,7 +810,12 @@ fn build_opponent_tile_weights(
                 }
             }
             if sig.p_tenpai >= 0.22 {
-                if is_passed_hu_zero_risk(view, seat, tile) {
+                let post_baoting_safe = view.seats[s_idx].baoting_seq.is_some_and(|b_seq| {
+                    view.seats
+                        .iter()
+                        .any(|sv| sv.river.iter().any(|d| d.tile == tile && d.seq > b_seq))
+                });
+                if is_passed_hu_zero_risk(view, seat, tile) || post_baoting_safe {
                     w = (w * 2) / 5;
                 } else if river[recent_start..].iter().any(|d| d.tile == tile) {
                     w /= 3;
@@ -741,7 +841,13 @@ fn sample_sim_state_with_weights(
     let mut sim = empty_sim_state();
     sim.viewer = view.viewer.index() as u8;
     sim.allow_four_of_kind_seven_pairs = view.rule_profile.allow_four_of_kind_seven_pairs;
+    sim.require_baoting = view.rule_profile.require_baoting;
     sim.fan_cap = view.rule_profile.fan_cap;
+    for seat in Seat::ALL {
+        if view.seats[seat.index()].is_baoting {
+            sim.baoting_mask |= 1u8 << seat.index();
+        }
+    }
 
     let mut visible = [0u8; Tile::COUNT];
     for &t in &view.hand.closed_tiles {
@@ -835,14 +941,58 @@ fn sample_sim_state_with_weights(
             p_tenpai >= 0.08 && (rng.next_u64() % 1000) < (p_tenpai * 1000.0) as u64;
 
         if sample_tenpai {
-            deal_tenpai_conditioned_hand(
-                &mut unseen,
-                &mut sim.hands[s_idx],
-                &opp_weights[s_idx],
-                need,
-                true,
-                &mut rng,
-            );
+            let post_baoting_safe_mask = view.seats[s_idx].baoting_seq.map_or(0u64, |b_seq| {
+                let mut mask = 0u64;
+                for sv in &view.seats {
+                    for d in &sv.river {
+                        if d.seq > b_seq {
+                            mask |= 1u64 << d.tile.index();
+                        }
+                    }
+                }
+                mask
+            });
+            if view.seats[s_idx].is_baoting && post_baoting_safe_mask != 0 {
+                let mut chosen_unseen = unseen;
+                let mut chosen_hand = [0u8; Tile::COUNT];
+                let mut have_any = false;
+                for _attempt in 0..4 {
+                    let mut try_unseen = unseen;
+                    let mut try_hand = [0u8; Tile::COUNT];
+                    deal_tenpai_conditioned_hand(
+                        &mut try_unseen,
+                        &mut try_hand,
+                        &opp_weights[s_idx],
+                        need,
+                        true,
+                        &mut rng,
+                    );
+                    let wm = compute_wait_mask(
+                        &try_hand,
+                        &sim.melds[s_idx],
+                        sim.allow_four_of_kind_seven_pairs,
+                    );
+                    if !have_any || (wm != 0 && (wm & post_baoting_safe_mask) == 0) {
+                        chosen_unseen = try_unseen;
+                        chosen_hand = try_hand;
+                        have_any = true;
+                        if wm != 0 && (wm & post_baoting_safe_mask) == 0 {
+                            break;
+                        }
+                    }
+                }
+                unseen = chosen_unseen;
+                sim.hands[s_idx] = chosen_hand;
+            } else {
+                deal_tenpai_conditioned_hand(
+                    &mut unseen,
+                    &mut sim.hands[s_idx],
+                    &opp_weights[s_idx],
+                    need,
+                    true,
+                    &mut rng,
+                );
+            }
         } else if view.wall_remaining <= 56 && need >= 4 {
             // Mid/late-game non-tenpai opponents are typically 1-shanten or 2-shanten, not 3.8-shanten.
             let mid_rate = ((64.0 - f64::from(view.wall_remaining)) / 48.0).clamp(0.25, 0.85);
@@ -1214,6 +1364,21 @@ fn evaluate_rollout(
                 return score;
             }
         }
+        PlayerAction::DeclareBaoting { tile, .. } => {
+            let t_idx = tile.index();
+            debug_assert!(sim.hands[viewer][t_idx] > 0);
+            sim.hands[viewer][t_idx] -= 1;
+            sim.baoting_mask |= 1u8 << viewer;
+            sim.drawn_tile = NO_DRAWN_TILE;
+            sim.wait_masks[viewer] = compute_wait_mask(
+                &sim.hands[viewer],
+                &sim.melds[viewer],
+                sim.allow_four_of_kind_seven_pairs,
+            );
+            if let Some(score) = resolve_discard_step(&mut sim, viewer, t_idx, profile, &mut rng) {
+                return score;
+            }
+        }
         PlayerAction::ConcealedKong { tile } => {
             let t_idx = tile.index();
             debug_assert!(sim.hands[viewer][t_idx] >= 4);
@@ -1334,9 +1499,11 @@ fn evaluate_rollout(
 
     for _ply in 0..MAX_ROLLOUT_PLIES {
         let actor = usize::from(sim.current_actor);
+        let actor_baoting = (sim.baoting_mask & (1u8 << actor)) != 0;
 
-        // Iron Rule 1: Immediate Tsumo check when draw source allows it.
-        if sim.current_turn_source != TurnSource::AfterMeld {
+        // Iron Rule 1: Immediate Tsumo check when draw source and baoting rules allow it.
+        let tsumo_allowed_by_baoting = !sim.require_baoting || actor_baoting;
+        if tsumo_allowed_by_baoting && sim.current_turn_source != TurnSource::AfterMeld {
             let can_win = if sim.drawn_tile != NO_DRAWN_TILE {
                 (sim.wait_masks[actor] & (1u64 << sim.drawn_tile)) != 0
             } else {
@@ -1365,7 +1532,7 @@ fn evaluate_rollout(
             }
         }
 
-        // Fast rollout concealed kong when tenpai or 1-shanten and wall > 0.
+        // Fast rollout concealed kong when tenpai (or wait-preserving when locked in baoting).
         if sim.wall_len() > 0 && sim.current_turn_source != TurnSource::AfterMeld {
             if let Some(kong_t_idx) = maybe_rollout_concealed_kong(&sim, actor) {
                 let kong_tile = Tile::new(kong_t_idx as u8).expect("idx bounded by Tile::COUNT");
@@ -1390,7 +1557,19 @@ fn evaluate_rollout(
             }
         }
 
-        let (discard_idx, shanten_after) = choose_rollout_discard(&mut sim, actor, &mut rng);
+        let (discard_idx, shanten_after) = if sim.require_baoting && actor_baoting {
+            // Locked baoting hand: strictly tsumogiri drawn tile without changing closed waits.
+            let t_idx = if sim.drawn_tile != NO_DRAWN_TILE
+                && sim.hands[actor][usize::from(sim.drawn_tile)] > 0
+            {
+                usize::from(sim.drawn_tile)
+            } else {
+                choose_rollout_discard(&mut sim, actor, &mut rng).0
+            };
+            (t_idx, 0)
+        } else {
+            choose_rollout_discard(&mut sim, actor, &mut rng)
+        };
         sim.hands[actor][discard_idx] -= 1;
         sim.drawn_tile = NO_DRAWN_TILE;
         if actor != viewer {
@@ -1405,6 +1584,14 @@ fn evaluate_rollout(
         } else {
             0
         };
+        if sim.require_baoting
+            && !actor_baoting
+            && shanten_after == 0
+            && sim.wait_masks[actor] != 0
+            && ukeire_from_mask(sim.wait_masks[actor], &sim.public_remaining) > 0
+        {
+            sim.baoting_mask |= 1u8 << actor;
+        }
 
         if let Some(score) = resolve_discard_step(&mut sim, actor, discard_idx, profile, &mut rng) {
             return score;
@@ -1437,7 +1624,10 @@ fn resolve_discard_step(
 
     for offset in 1..4 {
         let opp = (discarder + offset) % 4;
-        if (sim.passed_pon_masks[opp] & tile_bit) != 0 || sim.hands[opp][tile_idx] < 2 {
+        if (sim.require_baoting && (sim.baoting_mask & (1u8 << opp)) != 0)
+            || (sim.passed_pon_masks[opp] & tile_bit) != 0
+            || sim.hands[opp][tile_idx] < 2
+        {
             continue;
         }
         let melds_count = usize::from(sim.melds[opp].count);
@@ -1512,6 +1702,9 @@ fn check_hu_reactions(
     for offset in 1..4 {
         let reactor = (source_seat + offset) % 4;
         if skip_seat == Some(reactor) {
+            continue;
+        }
+        if sim.require_baoting && (sim.baoting_mask & (1u8 << reactor)) == 0 {
             continue;
         }
         if (sim.passed_hu_mask & (1u8 << reactor)) != 0
@@ -1593,6 +1786,29 @@ fn add_kong_delta(sim: &mut SimState, actor: usize, kind: KongKind, from_seat: O
 }
 
 fn maybe_rollout_concealed_kong(sim: &SimState, actor: usize) -> Option<usize> {
+    if sim.require_baoting && (sim.baoting_mask & (1u8 << actor)) != 0 {
+        // Under locked `报听`, only the drawn tile forming a quad with an identical non-empty
+        // wait set before and after the kong is legal.
+        if sim.drawn_tile == NO_DRAWN_TILE {
+            return None;
+        }
+        let idx = usize::from(sim.drawn_tile);
+        if sim.hands[actor][idx] != 4 {
+            return None;
+        }
+        let waits_before = sim.wait_masks[actor];
+        if waits_before == 0 {
+            return None;
+        }
+        let mut work = sim.hands[actor];
+        work[idx] -= 4;
+        let kong_tile = Tile::new(idx as u8).expect("idx bounded by Tile::COUNT");
+        let melds_after = sim.melds[actor].with_added_concealed_kong(kong_tile);
+        let waits_after =
+            compute_wait_mask(&work, &melds_after, sim.allow_four_of_kind_seven_pairs);
+        return (waits_after == waits_before).then_some(idx);
+    }
+
     let melds_count = usize::from(sim.melds[actor].count);
     for idx in 0..Tile::COUNT {
         if sim.hands[actor][idx] == 4 {
@@ -1851,7 +2067,12 @@ fn terminal_heuristic(sim: &SimState, profile: L3Profile) -> f64 {
                 let u = f64::from(uk);
                 u / (u + 4.0)
             };
-            0.55 * wall_frac * live_factor * v_scale
+            let baoting_mult = if sim.require_baoting && (sim.baoting_mask & (1u8 << viewer)) == 0 {
+                0.75
+            } else {
+                1.0
+            };
+            0.55 * wall_frac * live_factor * v_scale * baoting_mult
         }
         1 => 0.16 * wall_frac * v_scale,
         2 => 0.04 * wall_frac * v_scale,
@@ -1869,10 +2090,19 @@ fn terminal_heuristic(sim: &SimState, profile: L3Profile) -> f64 {
         );
         let o_scale =
             estimate_hand_value_scale(&sim.hands[opp], &sim.melds[opp], allow_quad, sim.fan_cap);
+        let opp_s0_weight = if sim.require_baoting {
+            if (sim.baoting_mask & (1u8 << opp)) != 0 {
+                0.36
+            } else {
+                0.22
+            }
+        } else {
+            0.30
+        };
         score -= profile.risk_weight
             * wall_frac
             * match o_sh {
-                ..=0 => 0.30 * o_scale,
+                ..=0 => opp_s0_weight * o_scale,
                 1 => 0.08 * o_scale,
                 _ => 0.0,
             };
@@ -2236,5 +2466,129 @@ mod tests {
             let a_no_l4 = decide_with_options(&view, &inter_ctx, false, &mut r2);
             assert_eq!(a_decide, a_no_l4, "Intermediate must match L1-L3 directly");
         }
+    }
+
+    #[test]
+    fn baoting_sim_state_and_rollouts_enforce_baoting_gates_and_locked_tsumogiri() {
+        use mahjong_core::AnyRuleset;
+
+        // 1. Sampled SimState reflects `require_baoting` and opponent `baoting_mask` while conserving 136 tiles.
+        let wall = build_preset_wall(
+            &tiles("123m 456m 789s 3456p 9p"),
+            &tiles("123s 456p 789p 23m 99m"),
+            &tiles("111p 222p 333p 4p 6s 8s E"),
+            &tiles("777m 888m 555s 66s S W"),
+            &tiles("9m 1s 2s 4s 3s B 5s 5m"),
+            &[],
+        )
+        .expect("valid wall");
+        let mut game = Match::new(
+            MatchMode::EastOnly,
+            AnyRuleset::tuidaohu(true),
+            PresetWallProvider::single(Seat::East, wall),
+        )
+        .expect("match starts");
+        game.apply_action(
+            Seat::East,
+            PlayerAction::Discard {
+                tile: tile("9p"),
+                from_drawn: false,
+            },
+        )
+        .unwrap();
+        game.apply_action(
+            Seat::South,
+            PlayerAction::DeclareBaoting {
+                tile: tile("9m"),
+                from_drawn: true,
+            },
+        )
+        .unwrap();
+        game.apply_action(
+            Seat::West,
+            PlayerAction::Discard {
+                tile: tile("4p"),
+                from_drawn: false,
+            },
+        )
+        .unwrap();
+        game.apply_action(
+            Seat::North,
+            PlayerAction::Discard {
+                tile: tile("S"),
+                from_drawn: false,
+            },
+        )
+        .unwrap();
+
+        let east_view = project_view(&game, Seat::East);
+        let profile = L3Profile::from_context(&strong_det_ctx(32));
+        let model = L3DefenseModel::new(&east_view, profile);
+        for seed in 1..=16u64 {
+            let sim = sample_sim_state(&east_view, &model, seed);
+            assert!(sim.require_baoting);
+            assert_ne!(sim.baoting_mask & (1u8 << Seat::South.index()), 0);
+            assert_eq!(sim.baoting_mask & (1u8 << Seat::East.index()), 0);
+            verify_sim_conservation(&sim, &east_view);
+        }
+
+        // 2. Rollout respects mandatory baoting: dead 0-copy `DeclareBaoting` locks into 0 win chance,
+        //    whereas delaying with normal `Discard` lets the rollout pivot into a live wait and win!
+        let mut dead_sim = empty_sim_state();
+        dead_sim.require_baoting = true;
+        dead_sim.viewer = 0;
+        dead_sim.current_actor = 0;
+        for &t in &tiles("123m 456m 789s 234s 5p 9p") {
+            dead_sim.hands[0][t.index()] += 1;
+        }
+        for &t in &tiles("111p 222p 333p 66s 7p") {
+            dead_sim.hands[1][t.index()] += 1;
+        }
+        for &t in &tiles("777m 888m 999m 55s 8p") {
+            dead_sim.hands[2][t.index()] += 1;
+        }
+        for &t in &tiles("444p 666p EEE N W C F") {
+            dead_sim.hands[3][t.index()] += 1;
+        }
+        // Wall has live tiles including multiple 1s/6p/7p/8p and ZERO 5p/9p.
+        let wall_tiles = tiles("1s 1s 1s 6p 6p 7p 7p 6p 8p 8p 4p 2p 3p 1p 6s 5s 6s 5s E N W C F B");
+        for (i, &t) in wall_tiles.iter().enumerate() {
+            dead_sim.wall[i] = t.as_u8();
+        }
+        dead_sim.wall_head = 0;
+        dead_sim.wall_tail = wall_tiles.len() as u8;
+        dead_sim.public_remaining.fill(2);
+        dead_sim.public_remaining[tile("5p").index()] = 0;
+        dead_sim.public_remaining[tile("9p").index()] = 0;
+        dead_sim.drawn_tile = tile("9p").as_u8();
+
+        let mut sum_lock = 0.0f64;
+        let mut sum_delay = 0.0f64;
+        for seed in 1..=24u64 {
+            let lock_score = evaluate_rollout(
+                dead_sim,
+                PlayerAction::DeclareBaoting {
+                    tile: tile("9p"),
+                    from_drawn: true,
+                },
+                profile,
+                seed,
+            );
+            let delay_score = evaluate_rollout(
+                dead_sim,
+                PlayerAction::Discard {
+                    tile: tile("9p"),
+                    from_drawn: true,
+                },
+                profile,
+                seed,
+            );
+            sum_lock += lock_score;
+            sum_delay += delay_score;
+        }
+        assert!(
+            sum_delay > sum_lock + 1.0,
+            "delayed Discard ({sum_delay:.2}) must beat locked dead DeclareBaoting ({sum_lock:.2}) in baoting rollouts"
+        );
     }
 }

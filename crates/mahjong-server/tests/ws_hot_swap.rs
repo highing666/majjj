@@ -109,6 +109,7 @@ async fn disconnect_pauses_indefinitely_and_toggle_ai_assist_plays_and_reclaims(
             seating: SeatingRule::FixedAdjacent,
             ai_difficulty: AiDifficulty::Strong,
             pace: TablePace::Standard,
+            require_baoting: false,
         },
     )
     .await;
@@ -319,6 +320,7 @@ async fn toggle_ai_assist_auto_confirms_between_hands_and_rejects_invalid_target
             seating: SeatingRule::FixedAdjacent,
             ai_difficulty: AiDifficulty::Strong,
             pace: TablePace::Standard,
+            require_baoting: false,
         },
     )
     .await;
@@ -488,6 +490,7 @@ async fn take_over_offline_human_rotates_token_invalidates_old_device_and_reconc
             seating: SeatingRule::FixedAdjacent,
             ai_difficulty: AiDifficulty::Strong,
             pace: TablePace::Standard,
+            require_baoting: false,
         },
     )
     .await;
@@ -603,6 +606,7 @@ async fn mid_match_hot_takeover_of_ai_seat_cancels_in_flight_ai_and_grants_immed
             seating: SeatingRule::FixedAdjacent,
             ai_difficulty: AiDifficulty::Strong,
             pace: TablePace::Standard,
+            require_baoting: false,
         },
     )
     .await;
@@ -724,6 +728,7 @@ async fn reclaim_ai_assist_during_humanized_delay_cancels_ghost_move() {
             seating: SeatingRule::FixedAdjacent,
             ai_difficulty: AiDifficulty::Strong,
             pace: TablePace::Standard,
+            require_baoting: false,
         },
     )
     .await;

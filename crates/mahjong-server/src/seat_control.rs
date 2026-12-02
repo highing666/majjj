@@ -109,6 +109,12 @@ impl TableSession {
     pub(crate) fn bump_seat_generation(&mut self, seat: Seat) -> u64 {
         let idx = seat.index();
         self.seat_generation[idx] += 1;
+        if self
+            .in_flight_auto_discard
+            .is_some_and(|ticket| ticket.seat == seat)
+        {
+            self.in_flight_auto_discard = None;
+        }
         self.banter.cancel_in_flight_for_seat(seat);
         self.banter.clear_nudge_for_seat(seat);
         self.cancel_in_flight_tts_for_seat(seat, true);
@@ -447,6 +453,7 @@ mod tests {
                 seating: SeatingRule::FixedAdjacent,
                 ai_difficulty: mahjong_ai::AiDifficulty::Strong,
                 pace: TablePace::Standard,
+                require_baoting: false,
             },
         );
         session.handle_start_match(c1);
@@ -530,6 +537,7 @@ mod tests {
                 seating: SeatingRule::FixedAdjacent,
                 ai_difficulty: mahjong_ai::AiDifficulty::Strong,
                 pace: TablePace::Standard,
+                require_baoting: false,
             },
         );
         session.handle_start_match(c1);

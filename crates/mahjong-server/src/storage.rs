@@ -574,6 +574,7 @@ impl HistoryStore {
             && self.preferences.default_seating == config.seating
             && self.preferences.default_ai_difficulty == config.ai_difficulty
             && self.preferences.default_pace == config.pace
+            && self.preferences.default_require_baoting == config.require_baoting
         {
             return;
         }
@@ -581,6 +582,7 @@ impl HistoryStore {
         self.preferences.default_seating = config.seating;
         self.preferences.default_ai_difficulty = config.ai_difficulty;
         self.preferences.default_pace = config.pace;
+        self.preferences.default_require_baoting = config.require_baoting;
         self.save_preferences();
     }
 
@@ -742,11 +744,13 @@ mod tests {
         assert!(nested.is_dir());
         assert_eq!(store.preferences().schema_version, HISTORY_SCHEMA_VERSION);
 
+        assert!(store.preferences().default_require_baoting);
         store.record_lobby_config(LobbyConfig {
             mode: MatchMode::FreeTable,
             seating: SeatingRule::FixedOpposite,
             ai_difficulty: AiDifficulty::Intermediate,
             pace: TablePace::Fast,
+            require_baoting: false,
         });
         store.record_nickname("  Alice  ");
         store.record_nickname("Bob");
@@ -765,25 +769,30 @@ mod tests {
             AiDifficulty::Intermediate
         );
         assert_eq!(reopened.preferences().default_pace, TablePace::Fast);
+        assert!(!reopened.preferences().default_require_baoting);
         assert!(!reopened.preferences().slow_think_nudge_enabled);
         assert_eq!(
             reopened.preferences().recent_nicknames,
             vec!["Alice".to_string(), "Bob".to_string()]
         );
 
-        // Legacy preferences.json lacking slow_think_nudge_enabled defaults cleanly to true.
+        // Legacy preferences.json lacking slow_think_nudge_enabled and default_require_baoting defaults cleanly to true.
         fs::write(
             nested.join("preferences.json"),
             r#"{"schema_version":1,"recent_nicknames":[],"default_mode":"EastOnly","default_seating":"KeepLobbySeats","default_ai_difficulty":"Strong","default_pace":"Standard"}"#,
         )
         .expect("write legacy prefs");
-        let legacy = HistoryStore::open(&nested).expect("legacy prefs should default nudge true");
+        let legacy =
+            HistoryStore::open(&nested).expect("legacy prefs should default nudge & baoting true");
         assert!(legacy.preferences().slow_think_nudge_enabled);
+        assert!(legacy.preferences().default_require_baoting);
+        assert!(LobbyConfig::from(legacy.preferences()).require_baoting);
 
         // Corrupt preferences.json falls back cleanly without failing startup.
         fs::write(nested.join("preferences.json"), "{corrupt").expect("write corrupt prefs");
         let recovered = HistoryStore::open(&nested).expect("corrupt prefs should not fail open");
         assert_eq!(recovered.preferences().default_mode, MatchMode::EastOnly);
+        assert!(recovered.preferences().default_require_baoting);
         assert!(recovered.preferences().slow_think_nudge_enabled);
         assert!(recovered.preferences().recent_nicknames.is_empty());
     }
@@ -903,6 +912,7 @@ mod tests {
             seating: SeatingRule::FixedOpposite,
             ai_difficulty: AiDifficulty::Intermediate,
             pace: TablePace::Fast,
+            require_baoting: true,
         });
 
         // Hand 1 (match-1): East ("  Alice  ") wins by Tsumo (+6), AI assisted. South is AI 1.

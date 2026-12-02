@@ -86,6 +86,8 @@ impl L3Profile {
 pub struct OpponentSignal {
     /// Opponent seat.
     pub seat: Seat,
+    /// Whether this opponent has publicly declared `报听`.
+    pub is_baoting: bool,
     /// Estimated probability `P(Tenpai_opp)` in `[0.0, 1.0]`.
     pub p_tenpai: f64,
     /// Whether `门前清` is still intact (no `Pon`, `ExposedKong`, `AddedKong`, or `Chi`).
@@ -241,6 +243,7 @@ impl OpponentSignal {
         let p_tenpai = opponent_p_tenpai(view, opp_seat);
         Self {
             seat: opp_seat,
+            is_baoting: seat_view.is_baoting,
             p_tenpai,
             is_menqing: melds_summary.is_menqing,
             melds_count: usize::from(melds_summary.count),
@@ -458,10 +461,12 @@ pub fn extract_wait_features(
     ]
 }
 
-/// Estimates `P(Tenpai_opp)` from public state using static calibrated logistic weights.
+/// Estimates `P(Tenpai_opp)` from public state using static calibrated logistic weights,
+/// locking immediately to `1.0` when the opponent has publicly declared `报听` or has `<= 1` closed tile.
 #[must_use]
 pub fn opponent_p_tenpai(view: &PlayerView, opp_seat: Seat) -> f64 {
-    if view.seats[opp_seat.index()].hand_count <= 1 {
+    let seat_view = &view.seats[opp_seat.index()];
+    if seat_view.is_baoting || seat_view.hand_count <= 1 {
         return 1.0;
     }
     let feats = extract_tenpai_features(view, opp_seat);
@@ -488,7 +493,8 @@ pub fn is_wait_structurally_blocked(
             || any_other_orphan_dead(remaining, tile))
 }
 
-/// Estimates `P(Wait_opp(tile) | Tenpai_opp)` with exact `过水胡` and structural dead-wait gates.
+/// Estimates `P(Wait_opp(tile) | Tenpai_opp)` with exact `过水胡`, structural dead-wait gates,
+/// and post-`报听` safe-discard attenuation.
 #[must_use]
 pub fn opponent_p_wait_given_tenpai(
     view: &PlayerView,
@@ -502,7 +508,32 @@ pub fn opponent_p_wait_given_tenpai(
     }
 
     let feats = extract_wait_features(view, opp_seat, tile, remaining, sig);
-    sigmoid(dot(&WAIT_WEIGHTS, &feats))
+    let mut p_wait = sigmoid(dot(&WAIT_WEIGHTS, &feats));
+
+    // A publicly `报听` opponent cannot change their wait set after `baoting_seq`.
+    // Tiles discarded by that opponent strictly after `baoting_seq` (tsumogiri without Tsumo)
+    // or by any other seat strictly after `baoting_seq` (without Ron) are strong safe signals.
+    let opp_view = &view.seats[opp_seat.index()];
+    if opp_view.is_baoting {
+        if let Some(b_seq) = opp_view.baoting_seq {
+            let opp_post_baoting = opp_view
+                .river
+                .iter()
+                .any(|d| d.tile == tile && d.seq > b_seq);
+            if opp_post_baoting {
+                p_wait *= 0.02;
+            } else {
+                let table_post_baoting = view.seats.iter().any(|sv| {
+                    sv.seat != opp_seat && sv.river.iter().any(|d| d.tile == tile && d.seq > b_seq)
+                });
+                if table_post_baoting {
+                    p_wait *= 0.04;
+                }
+            }
+        }
+    }
+
+    p_wait
 }
 
 /// Estimates expected `Ron` payout `E[Score_opp(tile)]` (`1.0` open / `2.0` `门前清`,
@@ -582,6 +613,7 @@ pub struct L3DefenseModel {
     remaining: [u8; Tile::COUNT],
     signals: [OpponentSignal; 4],
     viewer: Seat,
+    require_baoting: bool,
     tile_risks: [f64; Tile::COUNT],
     max_payout: f64,
 }
@@ -592,6 +624,7 @@ impl L3DefenseModel {
     pub fn new(view: &PlayerView, profile: L3Profile) -> Self {
         let remaining = compute_remaining(view);
         let signals = Seat::ALL.map(|seat| OpponentSignal::from_view(view, seat));
+        let require_baoting = view.rule_profile.require_baoting;
         let max_payout = 2.0_f64.powf(f64::from(view.rule_profile.fan_cap));
         let mut tile_risks = [0.0f64; Tile::COUNT];
 
@@ -603,6 +636,9 @@ impl L3DefenseModel {
                     continue;
                 }
                 let sig = &signals[opp.index()];
+                if require_baoting && !sig.is_baoting {
+                    continue;
+                }
                 let p_wait = opponent_p_wait_given_tenpai(view, opp, tile, &remaining, sig);
                 if p_wait > 0.0 {
                     let e_score = opponent_expected_ron_score(view, opp, tile, &remaining, sig);
@@ -617,8 +653,19 @@ impl L3DefenseModel {
             remaining,
             signals,
             viewer: view.viewer,
+            require_baoting,
             tile_risks,
             max_payout,
+        }
+    }
+
+    #[inline]
+    fn immediate_ron_tenpai(&self, opp: Seat) -> f64 {
+        let sig = &self.signals[opp.index()];
+        if self.require_baoting && !sig.is_baoting {
+            0.0
+        } else {
+            sig.p_tenpai
         }
     }
 
@@ -634,25 +681,25 @@ impl L3DefenseModel {
         &self.signals[seat.index()]
     }
 
-    /// Returns the maximum estimated `P(Tenpai_opp)` among the three opponents.
+    /// Returns the maximum immediate Ron-capable `P(Tenpai_opp)` among the three opponents.
     #[must_use]
     pub fn max_opponent_tenpai(&self) -> f64 {
         let mut peak = 0.0f64;
         for opp in Seat::ALL {
             if opp != self.viewer {
-                peak = peak.max(self.signals[opp.index()].p_tenpai);
+                peak = peak.max(self.immediate_ron_tenpai(opp));
             }
         }
         peak
     }
 
-    /// Returns `P(at least one opponent is tenpai) = 1 - prod_{opp}(1 - P(Tenpai_opp))`.
+    /// Returns `P(at least one Ron-capable opponent is tenpai)`.
     #[must_use]
     pub fn any_opponent_tenpai(&self) -> f64 {
         let mut p_none = 1.0f64;
         for opp in Seat::ALL {
             if opp != self.viewer {
-                p_none *= 1.0 - self.signals[opp.index()].p_tenpai.clamp(0.0, 1.0);
+                p_none *= 1.0 - self.immediate_ron_tenpai(opp).clamp(0.0, 1.0);
             }
         }
         (1.0 - p_none).clamp(0.0, 1.0)
@@ -667,6 +714,10 @@ impl L3DefenseModel {
             if opp == self.viewer {
                 continue;
             }
+            let p_tenpai = self.immediate_ron_tenpai(opp);
+            if p_tenpai <= 0.0 {
+                continue;
+            }
             let sig = &self.signals[opp.index()];
             let flush_peak = sig
                 .flush_concentration
@@ -675,7 +726,7 @@ impl L3DefenseModel {
                 .fold(0.0f64, f64::max)
                 .max(sig.all_honors_prob);
             let amp = 1.0 + 0.75 * flush_peak + if sig.melds_count >= 2 { 0.25 } else { 0.0 };
-            peak = peak.max(sig.p_tenpai * amp);
+            peak = peak.max(p_tenpai * amp);
         }
         peak
     }
@@ -706,6 +757,10 @@ impl RobKongRiskModel for L3DefenseModel {
             if opp == self.viewer {
                 continue;
             }
+            let p_tenpai = self.immediate_ron_tenpai(opp);
+            if p_tenpai <= 0.0 {
+                continue;
+            }
             let sig = &self.signals[opp.index()];
             let p_wait = opponent_p_wait_given_tenpai(view, opp, tile, &self.remaining, sig);
             if p_wait <= 0.0 {
@@ -714,7 +769,7 @@ impl RobKongRiskModel for L3DefenseModel {
             let flush_suit_conc = number_suit_index(tile)
                 .map_or(sig.honor_flush_affinity, |s| sig.flush_concentration[s]);
             let rob_wait = (p_wait * (1.0 + 1.1 * flush_suit_conc)).clamp(0.0, 0.95);
-            let p_rob = (sig.p_tenpai * rob_wait).clamp(0.0, 1.0);
+            let p_rob = (p_tenpai * rob_wait).clamp(0.0, 1.0);
             p_none_rob *= 1.0 - p_rob;
             let base_ron = opponent_expected_ron_score(view, opp, tile, &self.remaining, sig);
             let rob_payout = (base_ron * 2.0).min(self.max_payout);
@@ -752,7 +807,7 @@ pub fn evaluate_l3_candidates(
     for cand in buf.as_mut_slice() {
         let off = style_adjusted_offense(cand, profile);
         match cand.action {
-            PlayerAction::Discard { tile, .. } => {
+            PlayerAction::Discard { tile, .. } | PlayerAction::DeclareBaoting { tile, .. } => {
                 let eff_w =
                     effective_risk_weight(cand, view, threat, effective_fold_threat, profile);
                 let risk = model.discard_risk(tile);
@@ -1690,6 +1745,174 @@ mod tests {
                 tile: tile("1p"),
                 from_drawn: false,
             }
+        );
+    }
+
+    #[test]
+    fn baoting_opponent_locks_tenpai_prior_and_attenuates_post_baoting_safe_discards() {
+        use mahjong_core::AnyRuleset;
+
+        let wall = build_preset_wall(
+            &tiles("123s 13m 79m 79s 45p 88p 5m"),
+            &tiles("123m 456p 789p 23s 99s"),
+            &tiles("111p 222p 333p 4p 6s 8s E"),
+            &tiles("777m 888m 999m 66s S W"),
+            &tiles("9s 1s 2s 4m 3m B 5s 5p"),
+            &[],
+        )
+        .expect("valid wall");
+        let mut game = Match::new(
+            MatchMode::EastOnly,
+            AnyRuleset::tuidaohu(true),
+            PresetWallProvider::single(Seat::East, wall),
+        )
+        .expect("match starts");
+
+        // Turn 1: East discards 7s? Keep East's hand intact: East discards 7m -> no, let's
+        // discard drawn tiles cleanly. Initial East discards 9m (or give East E initially and draw 5m later).
+        // Let's trace directly from initial East discard of 13m/5m:
+        // Actually East discards 9s? East doesn't have 9s. East discards 1m -> not needed for unit test;
+        // just advance: East discards 1m, South draws 9s and declares baoting on 9s!
+        game.apply_action(
+            Seat::East,
+            PlayerAction::Discard {
+                tile: tile("1m"),
+                from_drawn: false,
+            },
+        )
+        .unwrap();
+
+        // Before South declares baoting: under require_baoting, no opponent can Ron yet.
+        let pre_view = project_view(&game, Seat::South);
+        assert!(pre_view.rule_profile.require_baoting);
+        assert!(pre_view
+            .legal_actions
+            .contains(&PlayerAction::DeclareBaoting {
+                tile: tile("9s"),
+                from_drawn: true,
+            }));
+        let pre_model = L3DefenseModel::new(
+            &pre_view,
+            L3Profile::from_context(&DecisionContext {
+                difficulty: AiDifficulty::Strong,
+                style: AiStyle::Balanced,
+                budget: DecisionBudget::Deterministic { max_samples: 32 },
+            }),
+        );
+        assert_eq!(
+            pre_model.discard_risk(tile("5m")),
+            0.0,
+            "un-baoting opponents have 0 immediate Ron risk under require_baoting"
+        );
+
+        // South declares baoting discarding 9s!
+        game.apply_action(
+            Seat::South,
+            PlayerAction::DeclareBaoting {
+                tile: tile("9s"),
+                from_drawn: true,
+            },
+        )
+        .unwrap();
+        // West draws 1s, discards 4p (post-baoting table discard, South does not Ron).
+        game.apply_action(
+            Seat::West,
+            PlayerAction::Discard {
+                tile: tile("4p"),
+                from_drawn: false,
+            },
+        )
+        .unwrap();
+        // North draws 2s, discards S.
+        game.apply_action(
+            Seat::North,
+            PlayerAction::Discard {
+                tile: tile("S"),
+                from_drawn: false,
+            },
+        )
+        .unwrap();
+        // East draws 4m, discards 4m.
+        game.apply_action(
+            Seat::East,
+            PlayerAction::Discard {
+                tile: tile("4m"),
+                from_drawn: true,
+            },
+        )
+        .unwrap();
+        // South (baoting) draws 3m and must tsumogiri 3m (expires single-turn 过水胡 on 4p!).
+        game.apply_action(
+            Seat::South,
+            PlayerAction::Discard {
+                tile: tile("3m"),
+                from_drawn: true,
+            },
+        )
+        .unwrap();
+        // West draws B, discards B; North draws 5s, discards 5s; East draws 5p.
+        game.apply_action(
+            Seat::West,
+            PlayerAction::Discard {
+                tile: tile("B"),
+                from_drawn: true,
+            },
+        )
+        .unwrap();
+        game.apply_action(
+            Seat::North,
+            PlayerAction::Discard {
+                tile: tile("5s"),
+                from_drawn: true,
+            },
+        )
+        .unwrap();
+
+        let view = project_view(&game, Seat::East);
+        assert!(view.seats[Seat::South.index()].is_baoting);
+        assert!(view.seats[Seat::South.index()].baoting_seq.is_some());
+        assert!(
+            !is_passed_hu_zero_risk(&view, Seat::South, tile("4p")),
+            "4p single-turn 过水胡 must have expired after South drew 3m"
+        );
+
+        // 1. Confirmed tenpai prior == 1.0 even with 0 melds and short river.
+        assert_eq!(opponent_p_tenpai(&view, Seat::South), 1.0);
+
+        let remaining = compute_remaining(&view);
+        let sig = OpponentSignal::from_view(&view, Seat::South);
+        assert_eq!(sig.p_tenpai, 1.0);
+
+        // 2. Post-baoting discards (South's own 3m and West's 4p after baoting_seq) are sharply safer
+        //    than live unseen middle tile 5m.
+        let p_live = opponent_p_wait_given_tenpai(&view, Seat::South, tile("5m"), &remaining, &sig);
+        let p_table_safe =
+            opponent_p_wait_given_tenpai(&view, Seat::South, tile("4p"), &remaining, &sig);
+        let p_self_safe =
+            opponent_p_wait_given_tenpai(&view, Seat::South, tile("3m"), &remaining, &sig);
+        assert!(
+            p_table_safe < p_live * 0.10,
+            "post-baoting table discard 4p ({p_table_safe}) must be <10% of live 5m ({p_live})"
+        );
+        assert!(
+            p_self_safe < p_table_safe && p_self_safe < 0.001,
+            "post-baoting self tsumogiri 3m ({p_self_safe}) must be near-zero and safer than 4p ({p_table_safe})"
+        );
+
+        let model = L3DefenseModel::new(
+            &view,
+            L3Profile::from_context(&DecisionContext {
+                difficulty: AiDifficulty::Strong,
+                style: AiStyle::Balanced,
+                budget: DecisionBudget::Deterministic { max_samples: 32 },
+            }),
+        );
+        assert_eq!(model.max_opponent_tenpai(), 1.0);
+        assert!(
+            model.discard_risk(tile("5m")) > 10.0 * model.discard_risk(tile("4p")),
+            "risk(5m)={} should be >10x risk(4p)={}",
+            model.discard_risk(tile("5m")),
+            model.discard_risk(tile("4p"))
         );
     }
 }

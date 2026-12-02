@@ -24,6 +24,7 @@ export type SemanticGameEventType =
   | "HandStarted"
   | "TileDrawn"
   | "TileDiscarded"
+  | "BaotingDeclared"
   | "AddedKongAttempted"
   | "MeldDeclared"
   | "HandSettled"
@@ -203,12 +204,17 @@ export function mapPlayerEventToSemanticEvent(
   }
 
   if ("TileDiscarded" in kind) {
-    const { seat, tile, is_tsumogiri } = kind.TileDiscarded;
-    return makeBaseEvent("TileDiscarded", context, seat, {
-      seq,
-      tile,
-      isTsumogiri: is_tsumogiri,
-    });
+    const { seat, tile, is_tsumogiri, is_baoting } = kind.TileDiscarded;
+    return makeBaseEvent(
+      is_baoting ? "BaotingDeclared" : "TileDiscarded",
+      context,
+      seat,
+      {
+        seq,
+        tile,
+        isTsumogiri: is_tsumogiri,
+      },
+    );
   }
 
   if ("AddedKongAttempted" in kind) {

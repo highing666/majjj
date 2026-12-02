@@ -53,11 +53,13 @@
   import { createTableClient } from "./lib/session/client";
   import type { SessionState } from "./lib/session/reducer";
   import DestructiveOpModal from "./lib/table/DestructiveOpModal.svelte";
+  import { buildBaotingWaitBannerModel } from "./lib/table/baotingWaits";
   import {
     buildHumanVoicePackSyncKey,
     resolveHumanVoicePackSyncTarget,
     shouldHideBanterBubbles,
   } from "./lib/table/banterVisibility";
+  import type { DiscardPreviewCandidate } from "./lib/table/discardInteraction";
   import MatchHud from "./lib/table/MatchHud.svelte";
   import MatchSummaryView from "./lib/table/MatchSummaryView.svelte";
   import {
@@ -78,7 +80,9 @@
   import type { TableLayout } from "./lib/table/layout";
   import {
     deriveTurnCueState,
+    findLegalBaotingAction,
     findLegalDiscardAction,
+    hasLegalBaotingAction,
   } from "./lib/table/viewModel";
   import type { WebGLRecoveryState } from "./lib/table/webglRecovery";
   import AudioResumeCapsule from "./lib/ui/AudioResumeCapsule.svelte";
@@ -414,12 +418,64 @@
     viewportDisplay.setModalOpen(hasModalOpen);
   });
 
+  let baotingSelecting = $state(false);
+  let baotingPreviewCandidate = $state<DiscardPreviewCandidate | null>(null);
+
+  const baotingWaitBanner = $derived(
+    buildBaotingWaitBannerModel({
+      playerView: presentedPlayerView,
+      baotingSelecting,
+      previewCandidate: baotingPreviewCandidate,
+    }),
+  );
+
+  const baotingControl = $derived({
+    selecting: baotingSelecting,
+    waitBanner: baotingWaitBanner,
+    onEnter: () => {
+      baotingSelecting = true;
+    },
+    onCancel: () => {
+      baotingSelecting = false;
+    },
+  });
+
+  $effect(() => {
+    if (
+      !playerView ||
+      inputLocked ||
+      playerView.phase !== "Playing" ||
+      !hasLegalBaotingAction(playerView.legal_actions)
+    ) {
+      baotingSelecting = false;
+      baotingPreviewCandidate = null;
+    }
+  });
+
+  $effect(() => {
+    if (!baotingSelecting) {
+      baotingPreviewCandidate = null;
+    }
+  });
+
   function reloadPage(): void {
     window.location.reload();
   }
 
   function handleCanvasDiscard(tile: Tile, fromDrawn: boolean): void {
     if (!playerView || inputLocked) {
+      return;
+    }
+    if (baotingSelecting) {
+      const baotingAction = findLegalBaotingAction(
+        playerView.legal_actions,
+        tile,
+        fromDrawn,
+      );
+      if (baotingAction) {
+        baotingSelecting = false;
+        client.submitAction(baotingAction);
+      }
       return;
     }
     const action = findLegalDiscardAction(
@@ -436,6 +492,7 @@
     if (inputLocked) {
       return;
     }
+    baotingSelecting = false;
     if (action === "Pass") {
       presentationQueue.emitLocalUiAction({ type: "UiPassClicked" });
     }
@@ -693,6 +750,7 @@
             snapshot={presentedSnapshot}
             pendingAddedKong={presentationState.pendingAddedKong}
             {inputLocked}
+            {baotingSelecting}
             safeArea={viewportState.safeArea}
             confirmDiscard={devicePrefs.confirm_discard}
             paperGrainEnabled={renderQualityState.paperGrainEnabled}
@@ -714,6 +772,9 @@
                 tile,
                 fromDrawn,
               })}
+            onPreviewChange={(candidate) => {
+              baotingPreviewCandidate = baotingSelecting ? candidate : null;
+            }}
           />
 
           <MatchHud
@@ -755,6 +816,7 @@
             )}
             onOpenRemoteAccess={openRemoteAccessModal}
             onToggleAiAssist={(seat, enabled) => client.toggleAiAssist(seat, enabled)}
+            {baotingControl}
             onAction={handleActionBar}
             onSendQuickEmote={(emote) => client.sendQuickEmote(emote)}
           >

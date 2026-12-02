@@ -251,6 +251,7 @@ async fn start_match_assigns_ai_voice_packs_preserves_humans_and_takeover_update
             seating: SeatingRule::FixedOpposite,
             ai_difficulty: AiDifficulty::Strong,
             pace: TablePace::Standard,
+            require_baoting: false,
         },
     )
     .await;

@@ -434,7 +434,7 @@ describe("AudioEventRouter", () => {
     // 1. Tsumogiri in mid-game (wall=40) -> discard_light; South (下家) -> +0.35
     const tsumogiriEvent: PlayerEvent = {
       seq: 1,
-      kind: { TileDiscarded: { seat: "South", tile: 0, is_tsumogiri: true } },
+      kind: { TileDiscarded: { seat: "South", tile: 0, is_tsumogiri: true, is_baoting: false } },
     };
     router.handleSemanticEvent(
       mapPlayerEventToSemanticEvent(tsumogiriEvent, makeContext(40)),
@@ -444,7 +444,7 @@ describe("AudioEventRouter", () => {
     // 2. Hand-cut (is_tsumogiri=false) in mid-game -> discard_heavy; North (上家) -> -0.35
     const handCutEvent: PlayerEvent = {
       seq: 2,
-      kind: { TileDiscarded: { seat: "North", tile: 1, is_tsumogiri: false } },
+      kind: { TileDiscarded: { seat: "North", tile: 1, is_tsumogiri: false, is_baoting: false } },
     };
     router.handleSemanticEvent(
       mapPlayerEventToSemanticEvent(handCutEvent, makeContext(40)),
@@ -454,7 +454,7 @@ describe("AudioEventRouter", () => {
     // 3. Tsumogiri in endgame (wall <= 24) -> discard_heavy; West (对门) -> 0
     const endgameDiscard: PlayerEvent = {
       seq: 3,
-      kind: { TileDiscarded: { seat: "West", tile: 2, is_tsumogiri: true } },
+      kind: { TileDiscarded: { seat: "West", tile: 2, is_tsumogiri: true, is_baoting: false } },
     };
     router.handleSemanticEvent(
       mapPlayerEventToSemanticEvent(endgameDiscard, makeContext(24)),
@@ -681,7 +681,7 @@ describe("AudioEventRouter", () => {
         mapPlayerEventToSemanticEvent(
           {
             seq: 100 + tile,
-            kind: { TileDiscarded: { seat: "East", tile, is_tsumogiri: true } },
+            kind: { TileDiscarded: { seat: "East", tile, is_tsumogiri: true, is_baoting: false } },
           },
           ctx,
         ),
@@ -881,7 +881,7 @@ describe("AudioEventRouter", () => {
 
     router.handleSemanticEvent(
       mapPlayerEventToSemanticEvent(
-        { seq: 1, kind: { TileDiscarded: { seat: "East", tile: 0, is_tsumogiri: false } } },
+        { seq: 1, kind: { TileDiscarded: { seat: "East", tile: 0, is_tsumogiri: false, is_baoting: false } } },
         makeContext(30, "human_male"),
       ),
     );
@@ -1107,7 +1107,7 @@ describe("AudioEventRouter", () => {
     const sfxCallsBefore = fakeSfxBackend.play.mock.calls.length;
     router.handleSemanticEvent(
       mapPlayerEventToSemanticEvent(
-        { seq: 10, kind: { TileDiscarded: { seat: "East", tile: 0, is_tsumogiri: true } } },
+        { seq: 10, kind: { TileDiscarded: { seat: "East", tile: 0, is_tsumogiri: true, is_baoting: false } } },
         ctx,
       ),
     );
@@ -1508,7 +1508,7 @@ describe("AudioEventRouter", () => {
     const ctx = makeContext(30, "human_male");
     router.handleSemanticEvent(
       mapPlayerEventToSemanticEvent(
-        { seq: 1, kind: { TileDiscarded: { seat: "East", tile: 0, is_tsumogiri: true } } },
+        { seq: 1, kind: { TileDiscarded: { seat: "East", tile: 0, is_tsumogiri: true, is_baoting: false } } },
         ctx,
       ),
     );
@@ -1977,7 +1977,7 @@ describe("AudioEventRouter", () => {
 
     router.handleSemanticEvent(
       mapPlayerEventToSemanticEvent(
-        { seq: 1, kind: { TileDiscarded: { seat: "East", tile: 0, is_tsumogiri: true } } },
+        { seq: 1, kind: { TileDiscarded: { seat: "East", tile: 0, is_tsumogiri: true, is_baoting: false } } },
         makeContext(40),
       ),
     );
@@ -2009,7 +2009,7 @@ describe("AudioEventRouter", () => {
     // 4. Endgame discards (wall <= 10) NEVER switch BGM track
     router.handleSemanticEvent(
       mapPlayerEventToSemanticEvent(
-        { seq: 2, kind: { TileDiscarded: { seat: "South", tile: 5, is_tsumogiri: false } } },
+        { seq: 2, kind: { TileDiscarded: { seat: "South", tile: 5, is_tsumogiri: false, is_baoting: false } } },
         makeContext(8),
       ),
     );
@@ -2122,7 +2122,7 @@ describe("AudioEventRouter", () => {
       // 1. Discard tile-call VO MUST NOT duck TableBgm
       router.handleSemanticEvent(
         mapPlayerEventToSemanticEvent(
-          { seq: 1, kind: { TileDiscarded: { seat: "East", tile: 0, is_tsumogiri: true } } },
+          { seq: 1, kind: { TileDiscarded: { seat: "East", tile: 0, is_tsumogiri: true, is_baoting: false } } },
           gameCtx,
         ),
       );
@@ -2194,6 +2194,38 @@ describe("AudioEventRouter", () => {
           makeContext(20, null),
         ),
       );
+      expect(bgmGainNode.gain.value).toBeCloseTo(0.4 * 0.35, 5);
+
+      vi.advanceTimersByTime(700);
+      expect(bgmGainNode.gain.value).toBeCloseTo(0.4, 5);
+
+      // 6. BaotingDeclared triggers baoting action SFX (with seat pan), ducks BGM, and skips VoicePack VO
+      fakeSfxBackend.play.mockClear();
+      const bufferSourcesBeforeBaoting = env.bufferSources.length;
+      router.handleSemanticEvent(
+        mapPlayerEventToSemanticEvent(
+          {
+            seq: 12,
+            kind: {
+              TileDiscarded: {
+                seat: "South",
+                tile: 4,
+                is_tsumogiri: false,
+                is_baoting: true,
+              },
+            },
+          },
+          makeContext(20, "human_male"),
+        ),
+      );
+      expect(fakeSfxBackend.play).toHaveBeenCalledTimes(1);
+      expect(fakeSfxBackend.play).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.anything(),
+        "baoting",
+        { pan: 0.35 },
+      );
+      expect(env.bufferSources).toHaveLength(bufferSourcesBeforeBaoting);
       expect(bgmGainNode.gain.value).toBeCloseTo(0.4 * 0.35, 5);
 
       vi.advanceTimersByTime(700);

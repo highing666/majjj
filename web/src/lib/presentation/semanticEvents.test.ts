@@ -46,6 +46,7 @@ describe("semanticEvents", () => {
           seat: "South",
           tile: 15,
           is_tsumogiri: true,
+          is_baoting: false,
         },
       },
     };
@@ -502,5 +503,51 @@ describe("semanticEvents", () => {
       { viewer: null, seats, wallRemaining: 22 },
     );
     expect(spectatorKong.tile).toBeNull();
+  });
+
+  it("maps TileDiscarded with is_baoting=true to BaotingDeclared while keeping normal discards as TileDiscarded", () => {
+    const seats = makeSeats();
+    seats[1] = {
+      ...seats[1],
+      kind: "Ai",
+      nickname: "大川",
+      persona_id: "QuickHothead",
+      mood: "Smug",
+    };
+    const ctx: SemanticMappingContext = {
+      viewer: "East",
+      seats,
+      wallRemaining: 31,
+    };
+
+    const baotingEvent = mapPlayerEventToSemanticEvent(
+      {
+        seq: 70,
+        kind: {
+          TileDiscarded: {
+            seat: "South",
+            tile: 12,
+            is_tsumogiri: false,
+            is_baoting: true,
+          },
+        },
+      },
+      ctx,
+    );
+    expect(baotingEvent).toMatchObject({
+      type: "BaotingDeclared",
+      seq: 70,
+      seat: "South",
+      relativeRole: "下家",
+      tile: 12,
+      isTsumogiri: false,
+      wallRemaining: 31,
+      actor: {
+        displayName: "下家 · 大川",
+        seatKind: "Ai",
+        personaId: "QuickHothead",
+        mood: "Smug",
+      },
+    });
   });
 });

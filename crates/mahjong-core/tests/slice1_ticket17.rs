@@ -1635,6 +1635,7 @@ fn slice8_ruleset_seam_open_melds_basic_hu_situational_fans_and_after_meld_guard
         melds: &[pon_1m],
         source: TurnSource::AfterMeld,
         wall_remaining: 20,
+        is_baoting: false,
     });
     assert!(!after_meld_actions.contains(&PlayerAction::Tsumo));
 
@@ -1675,6 +1676,7 @@ fn slice8_ruleset_seam_open_melds_basic_hu_situational_fans_and_after_meld_guard
         melds: &[concealed_east],
         source: TurnSource::ReplacementDraw,
         wall_remaining: 10,
+        is_baoting: false,
     });
     assert!(replacement_actions.contains(&PlayerAction::Tsumo));
 

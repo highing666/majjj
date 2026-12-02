@@ -48,6 +48,7 @@ pub(crate) struct SeatState {
     pub(crate) river: Vec<DiscardEntry>,
     pub(crate) melds: Vec<RevealedMeld>,
     pub(crate) last_draw_or_meld_seq: u64,
+    pub(crate) baoting_seq: Option<u64>,
     pub(crate) passed_hu_lock: bool,
     pub(crate) passed_pon_lock: Vec<Tile>,
 }
@@ -61,9 +62,14 @@ impl SeatState {
             river: Vec::new(),
             melds: Vec::new(),
             last_draw_or_meld_seq: 0,
+            baoting_seq: None,
             passed_hu_lock: false,
             passed_pon_lock: Vec::new(),
         }
+    }
+
+    pub(crate) fn is_baoting(&self) -> bool {
+        self.baoting_seq.is_some()
     }
 
     fn empty() -> Self {
@@ -74,7 +80,13 @@ impl SeatState {
         (self.closed_tiles.len() + usize::from(self.drawn_tile.is_some())) as u8
     }
 
-    pub(crate) fn discard_tile(&mut self, tile: Tile, from_drawn: bool, seq: u64) {
+    pub(crate) fn discard_tile(
+        &mut self,
+        tile: Tile,
+        from_drawn: bool,
+        seq: u64,
+        is_baoting: bool,
+    ) {
         if from_drawn {
             debug_assert_eq!(self.drawn_tile, Some(tile));
             self.drawn_tile = None;
@@ -85,11 +97,16 @@ impl SeatState {
                 self.closed_tiles.sort_unstable();
             }
         }
+        if is_baoting {
+            debug_assert!(self.baoting_seq.is_none());
+            self.baoting_seq = Some(seq);
+        }
         self.river.push(DiscardEntry {
             tile,
             is_tsumogiri: from_drawn,
             claimed_by: None,
             seq,
+            is_baoting_declare: is_baoting,
         });
     }
 
@@ -256,6 +273,7 @@ pub(crate) enum TableEventKind {
         seat: Seat,
         tile: Tile,
         is_tsumogiri: bool,
+        is_baoting: bool,
     },
     AddedKongAttempted {
         seat: Seat,
@@ -429,7 +447,9 @@ impl<R: Ruleset, W: WallProvider> Match<R, W> {
     ) -> Result<Vec<RecordedEvent>, MatchError> {
         let mut out = Vec::new();
         match action {
-            PlayerAction::Discard { tile, from_drawn } => {
+            PlayerAction::Discard { tile, from_drawn }
+            | PlayerAction::DeclareBaoting { tile, from_drawn } => {
+                let is_baoting = matches!(action, PlayerAction::DeclareBaoting { .. });
                 let discard_seq = Self::push_event(
                     &mut self.state,
                     &mut out,
@@ -437,9 +457,15 @@ impl<R: Ruleset, W: WallProvider> Match<R, W> {
                         seat: actor,
                         tile,
                         is_tsumogiri: from_drawn,
+                        is_baoting,
                     },
                 );
-                self.state.seats[actor.index()].discard_tile(tile, from_drawn, discard_seq);
+                self.state.seats[actor.index()].discard_tile(
+                    tile,
+                    from_drawn,
+                    discard_seq,
+                    is_baoting,
+                );
 
                 self.advance_after_discard(actor, tile, &mut out);
                 Ok(out)
@@ -679,6 +705,7 @@ pub(crate) fn legal_actions_for_state<R: Ruleset>(
                 melds: &seat_state.melds,
                 source: *source,
                 wall_remaining: state.wall_remaining(),
+                is_baoting: seat_state.is_baoting(),
             })
         }
         TablePhase::AwaitingDiscardReactions(window) => window.legal_actions(seat),

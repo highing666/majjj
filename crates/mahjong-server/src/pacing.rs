@@ -17,6 +17,9 @@ const LONG_THINK_SEED_SALT: u64 = 0x9E37_79B9_517C_C1B7;
 /// Inclusive `(min_ms, max_ms)` window for occasional `Standard` `手打` long-think pauses (ADR-0014).
 pub const LONG_THINK_RANGE_MS: (u64, u64) = (5_000, 9_000);
 
+/// Server-driven pause before automatically submitting `摸打` for a baoting-locked human seat (ADR-0020).
+pub const BAOTING_AUTO_DISCARD_DELAY: Duration = Duration::from_millis(600);
+
 /// Identity and target release instant for a deferred two-beat `EventBatch`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ReleaseTicket {
@@ -24,6 +27,27 @@ pub(crate) struct ReleaseTicket {
     pub public_seq: u64,
     pub release_generation: u64,
     pub release_at: tokio::time::Instant,
+}
+
+/// Identity and target fire instant for a server-driven baoting human auto-`摸打` (ADR-0020).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BaotingAutoDiscardTicket {
+    pub match_id: u64,
+    pub seq: u64,
+    pub seat: Seat,
+    pub seat_generation: u64,
+    pub tile: Tile,
+    pub fire_at: tokio::time::Instant,
+}
+
+/// Delay before the server automatically performs `摸打` for a baoting-locked human seat
+/// whose only legal action is discarding the newly drawn tile.
+#[must_use]
+pub const fn baoting_auto_discard_delay(mode: PacingMode) -> Duration {
+    match mode {
+        PacingMode::Humanized => BAOTING_AUTO_DISCARD_DELAY,
+        PacingMode::Immediate => Duration::ZERO,
+    }
 }
 
 /// Controls whether `TableSession` applies humanized server pacing and two-beat discard releases.
@@ -84,11 +108,17 @@ pub fn action_delay_range_ms(action: PlayerAction, pace: TablePace) -> Option<(u
         (
             PlayerAction::Discard {
                 from_drawn: true, ..
+            }
+            | PlayerAction::DeclareBaoting {
+                from_drawn: true, ..
             },
             TablePace::Standard,
         ) => Some((1_400, 2_600)),
         (
             PlayerAction::Discard {
+                from_drawn: true, ..
+            }
+            | PlayerAction::DeclareBaoting {
                 from_drawn: true, ..
             },
             TablePace::Fast,
@@ -96,11 +126,17 @@ pub fn action_delay_range_ms(action: PlayerAction, pace: TablePace) -> Option<(u
         (
             PlayerAction::Discard {
                 from_drawn: false, ..
+            }
+            | PlayerAction::DeclareBaoting {
+                from_drawn: false, ..
             },
             TablePace::Standard,
         ) => Some((2_000, 4_000)),
         (
             PlayerAction::Discard {
+                from_drawn: false, ..
+            }
+            | PlayerAction::DeclareBaoting {
                 from_drawn: false, ..
             },
             TablePace::Fast,
@@ -184,6 +220,9 @@ pub fn sample_humanized_delay_ms(
         PlayerAction::Discard {
             from_drawn: false,
             ..
+        } | PlayerAction::DeclareBaoting {
+            from_drawn: false,
+            ..
         }
     );
     let triggers_long_think = is_tedashi
@@ -243,6 +282,7 @@ pub(crate) fn apply_discard_to_view(
     tile: Tile,
     from_drawn: bool,
     discard_seq: u64,
+    is_baoting: bool,
 ) {
     view.phase = PublicPhase::Playing;
     view.turn.active_seat = Some(discarder);
@@ -251,11 +291,16 @@ pub(crate) fn apply_discard_to_view(
 
     let seat_view = &mut view.seats[discarder.index()];
     seat_view.hand_count = seat_view.hand_count.saturating_sub(1);
+    if is_baoting {
+        seat_view.is_baoting = true;
+        seat_view.baoting_seq = Some(discard_seq);
+    }
     seat_view.river.push(DiscardEntry {
         tile,
         is_tsumogiri: from_drawn,
         claimed_by: None,
         seq: discard_seq,
+        is_baoting_declare: is_baoting,
     });
 
     if view.viewer == discarder {

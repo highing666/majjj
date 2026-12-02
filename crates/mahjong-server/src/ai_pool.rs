@@ -15,7 +15,7 @@ use crate::banter::{
 };
 use crate::banter_audio::{BeginTtsStreamOutcome, DispatchedTtsJob, PcmEvenAligner};
 use crate::llm::{LlmClient, LlmError};
-use crate::pacing::{overlapped_wait, AiTurnTrigger, ReleaseTicket};
+use crate::pacing::{overlapped_wait, AiTurnTrigger, BaotingAutoDiscardTicket, ReleaseTicket};
 use crate::persona_memory::MemoryNoteJob;
 use crate::server::ServerError;
 use crate::session::TableSession;
@@ -68,6 +68,7 @@ pub(crate) struct PendingAiJob {
 pub(crate) struct ScheduledWork {
     pub ai_jobs: Vec<PendingAiJob>,
     pub pending_release: Option<ReleaseTicket>,
+    pub auto_discard: Option<BaotingAutoDiscardTicket>,
     pub async_banter: Vec<DispatchedBanterJob>,
     pub slow_think_nudge: Option<SlowThinkTicket>,
     pub memory_notes: Vec<MemoryNoteJob>,
@@ -77,6 +78,7 @@ impl ScheduledWork {
     pub(crate) fn is_empty(&self) -> bool {
         self.ai_jobs.is_empty()
             && self.pending_release.is_none()
+            && self.auto_discard.is_none()
             && self.async_banter.is_empty()
             && self.slow_think_nudge.is_none()
             && self.memory_notes.is_empty()
@@ -413,6 +415,7 @@ fn spawn_gameplay_work(
     llm_client: Option<Arc<dyn LlmClient>>,
     tts_client: Option<Arc<dyn TtsClient>>,
     pending_release: Option<ReleaseTicket>,
+    auto_discard: Option<BaotingAutoDiscardTicket>,
     ai_jobs: Vec<PendingAiJob>,
 ) {
     if let Some(ticket) = pending_release {
@@ -428,6 +431,26 @@ fn spawn_gameplay_work(
             let next_work = {
                 let mut session = runtime.lock().await;
                 session.complete_pending_release(ticket)
+            };
+            if !next_work.is_empty() {
+                spawn_scheduled_work(runtime, ai_pool, llm_client, tts_client, next_work);
+            }
+        });
+    }
+
+    if let Some(ticket) = auto_discard {
+        let runtime = Arc::clone(&runtime);
+        let ai_pool = Arc::clone(&ai_pool);
+        let llm_client = llm_client.clone();
+        let tts_client = tts_client.clone();
+        tokio::spawn(async move {
+            let now = tokio::time::Instant::now();
+            if ticket.fire_at > now {
+                tokio::time::sleep_until(ticket.fire_at).await;
+            }
+            let next_work = {
+                let mut session = runtime.lock().await;
+                session.complete_baoting_auto_discard(ticket)
             };
             if !next_work.is_empty() {
                 spawn_scheduled_work(runtime, ai_pool, llm_client, tts_client, next_work);
@@ -497,6 +520,7 @@ pub(crate) fn spawn_scheduled_work(
     let ScheduledWork {
         ai_jobs,
         pending_release,
+        auto_discard,
         async_banter,
         slow_think_nudge,
         memory_notes,
@@ -566,6 +590,7 @@ pub(crate) fn spawn_scheduled_work(
         llm_client,
         tts_client,
         pending_release,
+        auto_discard,
         ai_jobs,
     );
 }

@@ -163,6 +163,9 @@ function isRegularQueueItem(item: QueueItem): boolean {
 
 function resolveBaseDurationMs(event: PlayerEvent): number {
   const { kind } = event;
+  if ("TileDiscarded" in kind && kind.TileDiscarded.is_baoting) {
+    return IMPACT_DURATION_MS.BaotingDeclared;
+  }
   if ("HandSettled" in kind) {
     return kind.HandSettled.settlement.outcome === "DrawGame"
       ? IMPACT_DURATION_MS.HandSettledDraw
@@ -184,6 +187,7 @@ function shouldShowSettlement(snapshot: TableSnapshot | null): boolean {
 function isHighlightPlayerEvent(event: PlayerEvent): boolean {
   const { kind } = event;
   return (
+    ("TileDiscarded" in kind && kind.TileDiscarded.is_baoting) ||
     "MeldDeclared" in kind ||
     "HandSettled" in kind ||
     "MatchFinished" in kind

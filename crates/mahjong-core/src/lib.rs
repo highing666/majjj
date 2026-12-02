@@ -18,8 +18,8 @@ pub use protocol::{
 };
 pub use ruleset::{
     AnyRuleset, DiscardReactionContext, EvaluatedWin, HandProgression, HandProgressionInput,
-    ReactionPriority, RobKongContext, Ruleset, SettleHandInput, TuidaohuRuleset, TurnContext,
-    WinCandidate, WinEvalInput, WinSettlementDetails,
+    ReactionPriority, RobKongContext, Ruleset, SettleHandInput, TuidaohuBaotingRuleset,
+    TuidaohuRuleset, TurnContext, WinCandidate, WinEvalInput, WinSettlementDetails,
 };
 pub use seat::{Seat, Wind};
 pub use tile::{Suit, Tile};

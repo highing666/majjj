@@ -69,39 +69,63 @@ export interface SeatBadgeModel {
   isActive: boolean;
   isOffline: boolean;
   isAiAssisted: boolean;
+  isBaoting: boolean;
+  statusSuffix: string;
   name: string;
   scoreText: string;
   personaId: PersonaId | null;
   mood: PersonaMood | null;
 }
 
-export type OpponentPocketSlot = "top" | "left" | "right";
+export type OpponentSeatSlot = "top" | "left" | "right";
 
-export interface TablePersonaPocketModel {
-  slot: OpponentPocketSlot;
+export interface TableSeatCardModel {
+  slot: OpponentSeatSlot;
   seat: Seat;
-  personaId: PersonaId;
-  mood: PersonaMood;
+  kind: "Ai" | "Human";
+  role: RelativeRole;
   name: string;
-  styleLabel: string;
-  moodLabel: string;
-  moodShortLabel: string;
-  accentHex: string;
-  badgeBg: string;
-  badgeFg: string;
+  avatarInitial: string;
+  scoreText: string;
+  isDealer: boolean;
   isActive: boolean;
+  isOffline: boolean;
+  isAiAssisted: boolean;
+  isBaoting: boolean;
+  statusSuffix: string;
+  accentHex: string;
+  personaId: PersonaId | null;
+  mood: PersonaMood | null;
+  styleLabel: string | null;
+  moodLabel: string | null;
+  moodShortLabel: string | null;
+  badgeBg: string | null;
+  badgeFg: string | null;
 }
 
-export type TablePersonaPocketMap = Record<
-  OpponentPocketSlot,
-  TablePersonaPocketModel | null
->;
+export type TableSeatCardMap = Record<OpponentSeatSlot, TableSeatCardModel>;
 
 export interface ShortcutContext {
   disabled: boolean;
   hasModalOpen: boolean;
   isInputFocused: boolean;
   suppressEscape?: boolean;
+}
+
+export interface ActionBarKeyContext extends ShortcutContext {
+  canBaoting?: boolean;
+  baotingSelecting?: boolean;
+}
+
+export type ActionBarKeyIntent =
+  | { kind: "action"; action: PlayerAction }
+  | { kind: "enter_baoting_select" }
+  | { kind: "cancel_baoting_select" };
+
+export interface BaotingSelectControl {
+  selecting: boolean;
+  onEnter: () => void;
+  onCancel: () => void;
 }
 
 export interface MatchStandingRow {
@@ -153,6 +177,26 @@ export function buildVisibleRiverRows(
     rows.push(visible.slice(i, i + rowSize));
   }
   return rows;
+}
+
+/**
+ * Resolves the `seq` of the visible (`claimed_by === null`) discard entry that should render
+ * sideways to mark a seat's baoting declaration. Automatically shifts to the next unclaimed
+ * discard (`seq >= baoting_seq`) if the declaration discard was claimed by Pon/ExposedKong,
+ * and produces identical results across live event batches and reconnect snapshots.
+ */
+export function resolveBaotingRiverSeq(
+  seatView: PublicSeatView | null | undefined,
+): number | null {
+  if (!seatView || !seatView.is_baoting || seatView.baoting_seq === null) {
+    return null;
+  }
+  for (const entry of seatView.river) {
+    if (entry.claimed_by === null && entry.seq >= seatView.baoting_seq) {
+      return entry.seq;
+    }
+  }
+  return null;
 }
 
 function mapMeldToRenderItem(
@@ -310,6 +354,42 @@ export function findLegalDiscardAction(
       "Discard" in action &&
       action.Discard.tile === tile &&
       action.Discard.from_drawn === fromDrawn
+    ) {
+      return action;
+    }
+  }
+  return null;
+}
+
+/**
+ * Returns `true` when `legalActions` contains at least one `DeclareBaoting` action.
+ */
+export function hasLegalBaotingAction(
+  legalActions: readonly PlayerAction[],
+): boolean {
+  return legalActions.some(
+    (action) =>
+      typeof action === "object" &&
+      action !== null &&
+      "DeclareBaoting" in action,
+  );
+}
+
+/**
+ * Finds an exact matching `DeclareBaoting` action in `legalActions`, preserving `from_drawn`.
+ */
+export function findLegalBaotingAction(
+  legalActions: readonly PlayerAction[],
+  tile: Tile,
+  fromDrawn: boolean,
+): PlayerAction | null {
+  for (const action of legalActions) {
+    if (
+      typeof action === "object" &&
+      action !== null &&
+      "DeclareBaoting" in action &&
+      action.DeclareBaoting.tile === tile &&
+      action.DeclareBaoting.from_drawn === fromDrawn
     ) {
       return action;
     }
@@ -513,7 +593,39 @@ export function resolveActionBarShortcut(
 }
 
 /**
- * Builds the compact Scheme C corner seat badge view model.
+ * Single-sourced ActionBar keyboard shortcut dispatch covering `T` toggling into/out of
+ * `baotingSelecting`, `Esc` cancel (honoring `suppressEscape`), and standard `H`/`G`/`P`/`Esc`
+ * action items.
+ */
+export function resolveActionBarKeyIntent(
+  items: readonly ActionBarItem[],
+  rawKey: string,
+  ctx: ActionBarKeyContext,
+): ActionBarKeyIntent | null {
+  if (ctx.disabled || ctx.hasModalOpen || ctx.isInputFocused) {
+    return null;
+  }
+  const key = rawKey.toLowerCase();
+  const canBaoting = Boolean(ctx.canBaoting);
+  const baotingSelecting = Boolean(ctx.baotingSelecting);
+  if (baotingSelecting && canBaoting) {
+    if (key === "t") {
+      return { kind: "cancel_baoting_select" };
+    }
+    if (key === "escape" && !ctx.suppressEscape) {
+      return { kind: "cancel_baoting_select" };
+    }
+    return null;
+  }
+  if (canBaoting && key === "t") {
+    return { kind: "enter_baoting_select" };
+  }
+  const matched = resolveActionBarShortcut(items, rawKey, ctx);
+  return matched !== null ? { kind: "action", action: matched } : null;
+}
+
+/**
+ * Builds the compact corner seat badge view model (used for the self `bottom` nameplate).
  */
 export function buildSeatBadgeModel(
   seat: Seat,
@@ -522,18 +634,23 @@ export function buildSeatBadgeModel(
   viewer: Seat,
   dealer: Seat,
   activeSeat: Seat | null,
+  isBaoting = seatView.is_baoting,
 ): SeatBadgeModel {
   const role = seatRelativeRole(viewer, seat);
   const rawName =
     seatInfo.nickname.trim() ||
     (seatInfo.kind === "Ai" ? "AI" : seatNumberLabel(seat));
   const name = rawName.length > 7 ? `${rawName.slice(0, 6)}…` : rawName;
+  const isOffline = seatInfo.kind === "Human" && !seatInfo.connected;
+  const isAiAssisted = seatInfo.kind === "Human" && seatInfo.ai_assisted;
   return {
     role,
     isDealer: dealer === seat,
     isActive: activeSeat === seat,
-    isOffline: seatInfo.kind === "Human" && !seatInfo.connected,
-    isAiAssisted: seatInfo.kind === "Human" && seatInfo.ai_assisted,
+    isOffline,
+    isAiAssisted,
+    isBaoting,
+    statusSuffix: formatSeatStatusSuffix(isOffline, isAiAssisted),
     name,
     scoreText: formatScoreDelta(seatView.score),
     personaId: seatInfo.kind === "Ai" ? seatInfo.persona_id : null,
@@ -541,41 +658,114 @@ export function buildSeatBadgeModel(
   };
 }
 
+const DEFAULT_HUMAN_CARD_ACCENT = "#D4A857";
+
+function extractAvatarInitial(name: string, kind: "Ai" | "Human"): string {
+  const chars = Array.from(name.trim());
+  if (chars.length > 0) {
+    return chars[0].toUpperCase();
+  }
+  return kind === "Ai" ? "牌" : "人";
+}
+
+export function formatSeatStatusSuffix(
+  isOffline: boolean,
+  isAiAssisted: boolean,
+): string {
+  if (isOffline && isAiAssisted) {
+    return "离线托管";
+  }
+  if (isOffline) {
+    return "离线";
+  }
+  if (isAiAssisted) {
+    return "托管";
+  }
+  return "";
+}
+
 /**
- * Projects AI seats occupying the `top`, `left`, and `right` opponent slots into
- * `TablePersonaPocketModel` entries anchored inside `TableLayout.personaPockets`.
+ * Projects all three opponent seats (`top`, `left`, `right`) into unified seat card models
+ * anchored inside `TableLayout.seatCards`, covering both AI persona seats and non-self human seats.
  */
-export function buildTablePersonaPocketModels(
+export function buildTableSeatCardModels(
   snapshot: TableSnapshot,
   playerView: PlayerView,
-): TablePersonaPocketMap {
+): TableSeatCardMap {
   const relative = getRelativeSeats(playerView.viewer);
   const activeSeat = playerView.turn.active_seat;
+  const dealer = playerView.turn.dealer;
 
-  const projectSlot = (
-    slot: OpponentPocketSlot,
-  ): TablePersonaPocketModel | null => {
+  const projectSlot = (slot: OpponentSeatSlot): TableSeatCardModel => {
     const seat = relative[slot];
-    const seatInfo = snapshot.seats[seatIndex(seat)];
-    if (seatInfo.kind !== "Ai" || seatInfo.persona_id === null) {
-      return null;
+    const idx = seatIndex(seat);
+    const seatInfo = snapshot.seats[idx];
+    const seatView =
+      playerView.seats.find((entry) => entry.seat === seat) ??
+      playerView.seats[idx];
+    const role = seatRelativeRole(playerView.viewer, seat);
+    const scoreText = formatScoreDelta(seatView.score);
+    const isDealer = dealer === seat;
+    const isActive = activeSeat === seat;
+
+    if (seatInfo.kind === "Ai" && seatInfo.persona_id !== null) {
+      const personaMeta = getPersonaMeta(seatInfo.persona_id);
+      const mood = seatInfo.mood ?? personaMeta.initialMood;
+      const moodMeta = getPersonaMoodMeta(mood);
+      const name = seatInfo.nickname.trim() || personaMeta.name;
+      return {
+        slot,
+        seat,
+        kind: "Ai",
+        role,
+        name,
+        avatarInitial: extractAvatarInitial(name, "Ai"),
+        scoreText,
+        isDealer,
+        isActive,
+        isOffline: false,
+        isAiAssisted: false,
+        isBaoting: seatView.is_baoting,
+        statusSuffix: "",
+        accentHex: personaMeta.accentHex,
+        personaId: seatInfo.persona_id,
+        mood,
+        styleLabel: personaMeta.styleLabel,
+        moodLabel: moodMeta.label,
+        moodShortLabel: moodMeta.shortLabel,
+        badgeBg: moodMeta.badgeBg,
+        badgeFg: moodMeta.badgeFg,
+      };
     }
-    const personaMeta = getPersonaMeta(seatInfo.persona_id);
-    const mood = seatInfo.mood ?? personaMeta.initialMood;
-    const moodMeta = getPersonaMoodMeta(mood);
+
+    const cardKind: "Ai" | "Human" = seatInfo.kind === "Ai" ? "Ai" : "Human";
+    const isHuman = cardKind === "Human";
+    const isOffline = isHuman && !seatInfo.connected;
+    const isAiAssisted = isHuman && seatInfo.ai_assisted;
+    const name =
+      seatInfo.nickname.trim() || (isHuman ? seatNumberLabel(seat) : "AI");
     return {
       slot,
       seat,
-      personaId: seatInfo.persona_id,
-      mood,
-      name: seatInfo.nickname.trim() || personaMeta.name,
-      styleLabel: personaMeta.styleLabel,
-      moodLabel: moodMeta.label,
-      moodShortLabel: moodMeta.shortLabel,
-      accentHex: personaMeta.accentHex,
-      badgeBg: moodMeta.badgeBg,
-      badgeFg: moodMeta.badgeFg,
-      isActive: activeSeat === seat,
+      kind: cardKind,
+      role,
+      name,
+      avatarInitial: extractAvatarInitial(name, cardKind),
+      scoreText,
+      isDealer,
+      isActive,
+      isOffline,
+      isAiAssisted,
+      isBaoting: seatView.is_baoting,
+      statusSuffix: formatSeatStatusSuffix(isOffline, isAiAssisted),
+      accentHex: DEFAULT_HUMAN_CARD_ACCENT,
+      personaId: null,
+      mood: null,
+      styleLabel: null,
+      moodLabel: null,
+      moodShortLabel: null,
+      badgeBg: null,
+      badgeFg: null,
     };
   };
 
@@ -626,7 +816,11 @@ export function deriveTurnCueState(
     activeSeat !== null ? seatRelativeSlot(playerView.viewer, activeSeat) : null;
   const centerEdgeGlowSlot = activeSlot;
 
-  if (!inputLocked && buildActionBarItems(playerView).length > 0) {
+  if (
+    !inputLocked &&
+    (buildActionBarItems(playerView).length > 0 ||
+      hasLegalBaotingAction(playerView.legal_actions))
+  ) {
     return {
       mode: "action_prompt",
       activeSlot,
@@ -647,15 +841,27 @@ export function deriveTurnCueState(
 
   if (canDiscardTurn) {
     const isDrawnTurn = playerView.hand.drawn_tile !== null;
+    const viewerSeat = playerView.seats.find(
+      (seat) => seat.seat === playerView.viewer,
+    );
+    const isBaotingAutoTsumogiri =
+      Boolean(viewerSeat?.is_baoting) &&
+      playerView.legal_actions.length === 1 &&
+      typeof playerView.legal_actions[0] === "object" &&
+      playerView.legal_actions[0] !== null &&
+      "Discard" in playerView.legal_actions[0] &&
+      playerView.legal_actions[0].Discard.from_drawn;
     return {
       mode: isDrawnTurn ? "discard_drawn" : "discard_post_pon",
       activeSlot,
       showStageWash: true,
       animateBreath: !reducedEffects,
       highlightDrawnTile: isDrawnTurn,
-      turnPillText: isDrawnTurn
-        ? "轮到你出牌"
-        : "轮到你出牌 · 碰后请择牌打出",
+      turnPillText: isBaotingAutoTsumogiri
+        ? "自动摸打…"
+        : isDrawnTurn
+          ? "轮到你出牌"
+          : "轮到你出牌 · 碰后请择牌打出",
       waitHintText: null,
       dimViewerHand: false,
       centerEdgeGlowSlot,

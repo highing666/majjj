@@ -50,6 +50,8 @@ pub(crate) fn project_table_view<R: Ruleset>(
                 .map(|m| project_meld(*m, is_owner))
                 .collect(),
             last_draw_or_meld_seq: seat_state.last_draw_or_meld_seq,
+            is_baoting: seat_state.is_baoting(),
+            baoting_seq: seat_state.baoting_seq,
         }
     });
 
@@ -157,10 +159,12 @@ pub(crate) fn project_table_event(event: &TableEvent, viewer: Seat) -> PlayerEve
             seat,
             tile,
             is_tsumogiri,
+            is_baoting,
         } => PlayerEventKind::TileDiscarded {
             seat: *seat,
             tile: *tile,
             is_tsumogiri: *is_tsumogiri,
+            is_baoting: *is_baoting,
         },
         TableEventKind::AddedKongAttempted { seat, tile } => PlayerEventKind::AddedKongAttempted {
             seat: *seat,

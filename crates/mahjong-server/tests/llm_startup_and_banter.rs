@@ -380,6 +380,7 @@ async fn fake_llama_server_end_to_end_json_schema_banter_timeout_and_recovery() 
             seating: SeatingRule::KeepLobbySeats,
             ai_difficulty: AiDifficulty::Strong,
             pace: TablePace::Standard,
+            require_baoting: false,
         },
     )
     .await;

@@ -323,4 +323,32 @@ describe("SfxBackend + ProceduralFallback", () => {
     expect(receipt.backend).toBe("procedural");
     expect(fake.oscillators.length).toBeGreaterThan(0);
   });
+
+  it("synthesizes procedural-only baoting SFX cleanly even when sprite mode is active", async () => {
+    const fake = createFakeSfxContext();
+    const fetchFn: FetchLike = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({}),
+      arrayBuffer: async () => new ArrayBuffer(16),
+    }));
+
+    const backend = createSfxBackend({
+      spriteUrl: "/sfx.m4a",
+      manifest: sfxManifestJson as unknown as SfxSpriteManifest,
+      fetchFn,
+    });
+
+    const mode = await backend.ensureLoaded(fake.ctx);
+    expect(mode).toBe("sprite");
+
+    const receipt = backend.play(fake.ctx, fake.destination, "baoting", {
+      pan: 0.35,
+    });
+    expect(receipt.backend).toBe("procedural");
+    expect(receipt.slot).toBe("baoting");
+    expect(receipt.pan).toBeCloseTo(0.35, 5);
+    expect(fake.oscillators.length).toBeGreaterThan(0);
+    expect(fake.panners.at(-1)?.panValue).toBeCloseTo(0.35, 5);
+  });
 });

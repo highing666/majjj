@@ -12,9 +12,10 @@ use mahjong_core::{
 };
 use mahjong_server::llm::BanterOutput;
 use mahjong_server::pacing::{
-    action_delay_range_ms, discard_release_delay, hand_start_buffer, long_think_chance_percent,
-    meld_follow_up_min, overlapped_wait, persona_pacing_multiplier_percent,
-    sample_humanized_delay_ms, PacingMode, LONG_THINK_RANGE_MS,
+    action_delay_range_ms, baoting_auto_discard_delay, discard_release_delay, hand_start_buffer,
+    long_think_chance_percent, meld_follow_up_min, overlapped_wait,
+    persona_pacing_multiplier_percent, sample_humanized_delay_ms, PacingMode,
+    BAOTING_AUTO_DISCARD_DELAY, LONG_THINK_RANGE_MS,
 };
 use mahjong_server::persona::{PersonaId, PersonaMood};
 use mahjong_server::protocol::{
@@ -67,6 +68,15 @@ fn pacing_table_matches_spec_for_standard_fast_and_immediate() {
     );
     assert_eq!(
         meld_follow_up_min(PacingMode::Immediate, TablePace::Fast),
+        Duration::ZERO
+    );
+    assert_eq!(BAOTING_AUTO_DISCARD_DELAY, Duration::from_millis(600));
+    assert_eq!(
+        baoting_auto_discard_delay(PacingMode::Humanized),
+        Duration::from_millis(600)
+    );
+    assert_eq!(
+        baoting_auto_discard_delay(PacingMode::Immediate),
         Duration::ZERO
     );
 
@@ -356,6 +366,7 @@ async fn setup_four_human_match(
                 seating: SeatingRule::FixedAdjacent,
                 ai_difficulty: AiDifficulty::Strong,
                 pace,
+                require_baoting: false,
             },
         )
         .await;
@@ -411,6 +422,7 @@ async fn unclaimed_discard_splits_into_two_beats_and_switches_live_with_set_pace
                 seat: Seat::East,
                 tile: t,
                 is_tsumogiri: false,
+                ..
             } if t == tile("C")
         ));
         assert!(
@@ -923,6 +935,7 @@ async fn setup_seated_humans_match(
                 seating: SeatingRule::FixedAdjacent,
                 ai_difficulty: AiDifficulty::Strong,
                 pace,
+                require_baoting: false,
             },
         )
         .await;
@@ -1198,6 +1211,7 @@ async fn assert_ai_tsumogiri_and_tedashi_and_live_pace_switch() {
             seat: Seat::South,
             tile: t,
             is_tsumogiri: true,
+            ..
         } if t == tile("F")
     ));
     let south_elapsed = tokio::time::Instant::now()
@@ -1218,6 +1232,7 @@ async fn assert_ai_tsumogiri_and_tedashi_and_live_pace_switch() {
             seat: Seat::West,
             tile: t,
             is_tsumogiri: false,
+            ..
         } if t == tile("B")
     ));
     let west_elapsed = tokio::time::Instant::now()
@@ -1592,6 +1607,7 @@ async fn ai_rob_kong_hu_matches_win_window_standard() {
             seating: SeatingRule::FixedOpposite,
             ai_difficulty: AiDifficulty::Strong,
             pace: TablePace::Standard,
+            require_baoting: false,
         },
     )
     .await;
@@ -1996,6 +2012,7 @@ async fn async_banter_never_blocks_post_pon_ai_turn_pacing() {
             seating: SeatingRule::KeepLobbySeats,
             ai_difficulty: AiDifficulty::Intermediate,
             pace: TablePace::Fast,
+            require_baoting: false,
         },
     )
     .await;
@@ -2079,4 +2096,805 @@ async fn async_banter_never_blocks_post_pon_ai_turn_pacing() {
         "post-Pon AI follow-up must wait only its Fast [900..1800]ms without blocking on in-flight LLM, got {elapsed_after_pon_ms}ms"
     );
     llm_gate.notify_waiters();
+}
+
+#[tokio::test(start_paused = true)]
+async fn declare_baoting_uses_two_beat_release_and_projects_baoting_state() {
+    // East holds a 14-tile hand tenpai after discarding C (31): 123m 456m 789s 234p 5p C.
+    let east = [0, 1, 2, 3, 4, 5, 15, 16, 17, 19, 20, 21, 22, 31].map(|i| Tile::new(i).unwrap());
+    let south = [9, 9, 9, 10, 10, 10, 18, 18, 18, 25, 25, 25, 27].map(|i| Tile::new(i).unwrap());
+    let west = [6, 6, 6, 7, 7, 7, 23, 23, 23, 24, 24, 24, 28].map(|i| Tile::new(i).unwrap());
+    let north = [27, 27, 27, 28, 28, 28, 29, 29, 29, 30, 30, 30, 32].map(|i| Tile::new(i).unwrap());
+    let wall = build_preset_wall(&east, &south, &west, &north, &[Tile::new(33).unwrap()], &[])
+        .expect("valid baoting preset wall");
+
+    let factory: WallProviderFactory = Arc::new(move || {
+        BoxedWallProvider(Box::new(PresetWallProvider::single(
+            Seat::East,
+            wall.clone(),
+        )))
+    });
+    let runtime = TableRuntime::try_with_options_and_threads(
+        0,
+        None,
+        TableOptions::with_wall_factory(148, factory),
+        1,
+    )
+    .expect("create runtime");
+    let mut clients = [
+        TestClient::connect(&runtime, "bt-e", "东家").await,
+        TestClient::connect(&runtime, "bt-s", "南家").await,
+        TestClient::connect(&runtime, "bt-w", "西家").await,
+        TestClient::connect(&runtime, "bt-n", "北家").await,
+    ];
+    for (idx, seat) in Seat::ALL.into_iter().enumerate() {
+        clients[idx]
+            .send(&runtime, &ClientMessage::JoinSeat { seat: Some(seat) })
+            .await;
+        let _ = clients[idx].recv_snapshot().await;
+    }
+    for c in &mut clients {
+        c.drain_pending();
+    }
+    clients[0]
+        .send(
+            &runtime,
+            &ClientMessage::UpdateLobbyConfig {
+                mode: MatchMode::FreeTable,
+                seating: SeatingRule::KeepLobbySeats,
+                ai_difficulty: AiDifficulty::Strong,
+                pace: TablePace::Standard,
+                require_baoting: true,
+            },
+        )
+        .await;
+    for c in &mut clients {
+        c.drain_pending();
+    }
+
+    clients[0].send(&runtime, &ClientMessage::StartMatch).await;
+    let snap_e = clients[0].recv_snapshot().await;
+    let _ = clients[1].recv_snapshot().await;
+    let _ = clients[2].recv_snapshot().await;
+    let _ = clients[3].recv_snapshot().await;
+
+    let pv_e = snap_e.player_view.expect("East player_view");
+    assert!(pv_e.rule_profile.require_baoting);
+    let bt_action = PlayerAction::DeclareBaoting {
+        tile: Tile::new(31).unwrap(),
+        from_drawn: false,
+    };
+    assert!(pv_e.legal_actions.contains(&bt_action));
+
+    // Submit DeclareBaoting -> Beat 1 emits TileDiscarded { is_baoting: true } immediately.
+    clients[0]
+        .send(
+            &runtime,
+            &ClientMessage::SubmitAction {
+                expected_seq: pv_e.seq,
+                client_action_id: "bt-1".to_string(),
+                action: bt_action,
+            },
+        )
+        .await;
+    let (_, beat1_to_seq, beat1_events, beat1_legal) = clients[0].recv_event_batch().await;
+    let _ = clients[1].recv_event_batch().await;
+    let _ = clients[2].recv_event_batch().await;
+    let _ = clients[3].recv_event_batch().await;
+
+    assert_eq!(beat1_events.len(), 1);
+    assert!(beat1_legal.is_empty());
+    assert!(matches!(
+        beat1_events[0].kind,
+        PlayerEventKind::TileDiscarded {
+            seat: Seat::East,
+            tile,
+            is_tsumogiri: false,
+            is_baoting: true,
+        } if tile == Tile::new(31).unwrap()
+    ));
+
+    // RequestSnapshot during two-beat window reflects baoting state accurately!
+    clients[1]
+        .send(&runtime, &ClientMessage::RequestSnapshot)
+        .await;
+    let mid_snap = clients[1].recv_snapshot().await;
+    let mid_east = &mid_snap.player_view.unwrap().seats[Seat::East.index()];
+    assert!(mid_east.is_baoting);
+    assert_eq!(mid_east.baoting_seq, Some(beat1_to_seq));
+    assert!(mid_east.river.last().unwrap().is_baoting_declare);
+
+    // Beat 2 releases South's draw after Standard discard_release_delay.
+    let (_, _, beat2_events, beat2_legal_s) = clients[1].recv_event_batch().await;
+    assert!(matches!(
+        beat2_events[0].kind,
+        PlayerEventKind::TileDrawn {
+            seat: Seat::South,
+            ..
+        }
+    ));
+    assert!(!beat2_legal_s.is_empty());
+}
+
+async fn setup_four_human_baoting_match(
+    seed: u64,
+    wall: Vec<Tile>,
+    pace: TablePace,
+) -> (TableRuntime, [TestClient; 4], [TableSnapshot; 4]) {
+    let factory: WallProviderFactory = Arc::new(move || {
+        BoxedWallProvider(Box::new(PresetWallProvider::single(
+            Seat::East,
+            wall.clone(),
+        )))
+    });
+    let runtime = TableRuntime::try_with_options_and_threads(
+        0,
+        None,
+        TableOptions::with_wall_factory(seed, factory),
+        1,
+    )
+    .expect("create runtime");
+    let mut clients = [
+        TestClient::connect(&runtime, "bt149-e", "东家").await,
+        TestClient::connect(&runtime, "bt149-s", "南家").await,
+        TestClient::connect(&runtime, "bt149-w", "西家").await,
+        TestClient::connect(&runtime, "bt149-n", "北家").await,
+    ];
+    for (idx, seat) in Seat::ALL.into_iter().enumerate() {
+        clients[idx]
+            .send(&runtime, &ClientMessage::JoinSeat { seat: Some(seat) })
+            .await;
+        let _ = clients[idx].recv_snapshot().await;
+    }
+    for c in &mut clients {
+        c.drain_pending();
+    }
+    clients[0]
+        .send(
+            &runtime,
+            &ClientMessage::UpdateLobbyConfig {
+                mode: MatchMode::FreeTable,
+                seating: SeatingRule::KeepLobbySeats,
+                ai_difficulty: AiDifficulty::Strong,
+                pace,
+                require_baoting: true,
+            },
+        )
+        .await;
+    for c in &mut clients {
+        c.drain_pending();
+    }
+    clients[0].send(&runtime, &ClientMessage::StartMatch).await;
+    let snaps = [
+        clients[0].recv_snapshot().await,
+        clients[1].recv_snapshot().await,
+        clients[2].recv_snapshot().await,
+        clients[3].recv_snapshot().await,
+    ];
+    (runtime, clients, snaps)
+}
+
+async fn advance_seat_discard_and_release(
+    runtime: &TableRuntime,
+    clients: &mut [TestClient; 4],
+    seat_idx: usize,
+    seq: &mut u64,
+    action_id: &str,
+    action: PlayerAction,
+    release_ms: u64,
+) -> Vec<PlayerAction> {
+    clients[seat_idx]
+        .send(
+            runtime,
+            &ClientMessage::SubmitAction {
+                expected_seq: *seq,
+                client_action_id: action_id.to_string(),
+                action,
+            },
+        )
+        .await;
+    for c in clients.iter_mut() {
+        let (_, to_seq, events, _) = c.recv_event_batch().await;
+        assert_eq!(events.len(), 1);
+        *seq = to_seq;
+    }
+    tokio::time::advance(Duration::from_millis(release_ms)).await;
+    let mut next_legal = Vec::new();
+    let next_idx = (seat_idx + 1) % 4;
+    for (idx, c) in clients.iter_mut().enumerate() {
+        let (_, to_seq, _, legal) = c.recv_event_batch().await;
+        *seq = to_seq;
+        if idx == next_idx {
+            next_legal = legal;
+        }
+    }
+    next_legal
+}
+
+#[tokio::test(start_paused = true)]
+async fn baoting_human_auto_tsumogiri_fires_after_600ms_when_only_drawn_discard_is_legal() {
+    // East 14: 1m 2m 3m | 4m 5m 6m | 1s 1s 1s | 5p 5p | 7p 8p + C -> baoting on C waits {6p, 9p}.
+    let east_14 = tiles("1m 2m 3m 4m 5m 6m 1s 1s 1s 5p 5p 7p 8p C");
+    let south_13 = tiles("7m 9m 2s 4s 6s 8s 1p 3p E S W N F");
+    let west_13 = tiles("7m 9m 2s 4s 6s 8s 1p 3p E S W N F");
+    let north_13 = tiles("7m 9m 2s 4s 6s 8s 1p 3p E S W N F");
+    // Draws: South draws B, West draws B, North draws B, East draws 8m (neither Tsumo nor Kong).
+    let draws = tiles("B B B 8m 2p");
+    let wall = build_preset_wall(&east_14, &south_13, &west_13, &north_13, &draws, &[])
+        .expect("preset wall");
+
+    let (runtime, mut clients, snaps) =
+        setup_four_human_baoting_match(14901, wall, TablePace::Standard).await;
+    let mut seq = snaps[0].seq;
+
+    // East declares baoting on C; South, West, North each tsumogiri B.
+    let _ = advance_seat_discard_and_release(
+        &runtime,
+        &mut clients,
+        0,
+        &mut seq,
+        "e-bt",
+        PlayerAction::DeclareBaoting {
+            tile: tile("C"),
+            from_drawn: false,
+        },
+        200,
+    )
+    .await;
+    for (idx, aid) in [(1, "s-d1"), (2, "w-d1"), (3, "n-d1")] {
+        let _ = advance_seat_discard_and_release(
+            &runtime,
+            &mut clients,
+            idx,
+            &mut seq,
+            aid,
+            PlayerAction::Discard {
+                tile: tile("B"),
+                from_drawn: true,
+            },
+            200,
+        )
+        .await;
+    }
+
+    // East has just drawn 8m and is baoting-locked with only Discard { 8m, from_drawn: true }.
+    // At t = 599ms, no auto-discard has fired yet.
+    tokio::time::advance(Duration::from_millis(599)).await;
+    tokio::task::yield_now().await;
+    for client in &mut clients {
+        assert!(
+            client.try_recv_msg().is_none(),
+            "baoting auto-tsumogiri must not fire before 600ms"
+        );
+    }
+
+    // At t = 600ms, server automatically submits tsumogiri of 8m without any human click!
+    tokio::time::advance(Duration::from_millis(1)).await;
+    tokio::task::yield_now().await;
+    for client in &mut clients {
+        let msg = client
+            .try_recv_msg()
+            .expect("baoting auto-tsumogiri EventBatch must arrive at 600ms");
+        let ServerMessage::EventBatch { events, .. } = msg else {
+            panic!("expected EventBatch, got {msg:?}");
+        };
+        assert_eq!(events.len(), 1);
+        assert!(matches!(
+            events[0].kind,
+            PlayerEventKind::TileDiscarded {
+                seat: Seat::East,
+                tile: t,
+                is_tsumogiri: true,
+                is_baoting: false,
+            } if t == tile("8m")
+        ));
+    }
+
+    // Two-beat discard release still delivers South's next draw 200ms later.
+    tokio::time::advance(Duration::from_millis(200)).await;
+    let (_, _, draw_events, south_legal) = clients[1].recv_event_batch().await;
+    assert!(matches!(
+        draw_events[0].kind,
+        PlayerEventKind::TileDrawn {
+            seat: Seat::South,
+            tile: Some(t),
+            ..
+        } if t == tile("2p")
+    ));
+    assert!(!south_legal.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn baoting_human_pauses_auto_tsumogiri_on_tsumo_draw_and_waits_for_human() {
+    let east_14 = tiles("1m 2m 3m 4m 5m 6m 1s 1s 1s 5p 5p 7p 8p C");
+    let other_13 = tiles("7m 9m 2s 4s 6s 8s 1p 3p E S W N F");
+    // East draws 6p (winning Tsumo tile!).
+    let draws = tiles("B B B 6p 2p");
+    let wall = build_preset_wall(&east_14, &other_13, &other_13, &other_13, &draws, &[])
+        .expect("preset wall");
+
+    let (runtime, mut clients, snaps) =
+        setup_four_human_baoting_match(14902, wall, TablePace::Standard).await;
+    let mut seq = snaps[0].seq;
+
+    let _ = advance_seat_discard_and_release(
+        &runtime,
+        &mut clients,
+        0,
+        &mut seq,
+        "e-bt",
+        PlayerAction::DeclareBaoting {
+            tile: tile("C"),
+            from_drawn: false,
+        },
+        200,
+    )
+    .await;
+    let mut east_legal = Vec::new();
+    for (idx, aid) in [(1, "s-d1"), (2, "w-d1"), (3, "n-d1")] {
+        east_legal = advance_seat_discard_and_release(
+            &runtime,
+            &mut clients,
+            idx,
+            &mut seq,
+            aid,
+            PlayerAction::Discard {
+                tile: tile("B"),
+                from_drawn: true,
+            },
+            200,
+        )
+        .await;
+    }
+
+    assert!(east_legal.contains(&PlayerAction::Tsumo));
+    assert!(east_legal.contains(&PlayerAction::Discard {
+        tile: tile("6p"),
+        from_drawn: true,
+    }));
+
+    // Even after 5 seconds, server MUST NOT auto-discard while Tsumo is available!
+    tokio::time::advance(Duration::from_secs(5)).await;
+    tokio::task::yield_now().await;
+    for client in &mut clients {
+        assert!(
+            client.try_recv_msg().is_none(),
+            "baoting seat with Tsumo must never auto-discard"
+        );
+    }
+
+    // Human can then submit Tsumo cleanly.
+    clients[0]
+        .send(
+            &runtime,
+            &ClientMessage::SubmitAction {
+                expected_seq: seq,
+                client_action_id: "e-tsumo".to_string(),
+                action: PlayerAction::Tsumo,
+            },
+        )
+        .await;
+    let (_, _, events, _) = clients[0].recv_event_batch().await;
+    assert!(events.iter().any(|ev| matches!(
+        ev.kind,
+        PlayerEventKind::HandSettled {
+            settlement: mahjong_core::HandSettlement {
+                outcome: HandOutcome::Win { ref winners, .. },
+                ..
+            }
+        } if winners.len() == 1 && winners[0].seat == Seat::East && winners[0].win_kind == WinKind::Tsumo
+    )));
+}
+
+#[tokio::test(start_paused = true)]
+async fn baoting_human_pauses_auto_tsumogiri_on_wait_preserving_concealed_kong_draw() {
+    // East 14: 1m 2m 3m | 4m 5m 6m | 1s 1s 1s | 5p 5p | 7p 8p + C -> waits {6p, 9p}.
+    // Drawing 4th 1s keeps waits strictly {6p, 9p}, so ConcealedKong(1s) is legal!
+    let east_14 = tiles("1m 2m 3m 4m 5m 6m 1s 1s 1s 5p 5p 7p 8p C");
+    let other_13 = tiles("7m 9m 2s 4s 6s 8s 1p 3p E S W N F");
+    let draws = tiles("B B B 1s 2p");
+    let replacement = tiles("8m");
+    let wall = build_preset_wall(
+        &east_14,
+        &other_13,
+        &other_13,
+        &other_13,
+        &draws,
+        &replacement,
+    )
+    .expect("preset wall");
+
+    let (runtime, mut clients, snaps) =
+        setup_four_human_baoting_match(14903, wall, TablePace::Standard).await;
+    let mut seq = snaps[0].seq;
+
+    let _ = advance_seat_discard_and_release(
+        &runtime,
+        &mut clients,
+        0,
+        &mut seq,
+        "e-bt",
+        PlayerAction::DeclareBaoting {
+            tile: tile("C"),
+            from_drawn: false,
+        },
+        200,
+    )
+    .await;
+    let mut east_legal = Vec::new();
+    for (idx, aid) in [(1, "s-d1"), (2, "w-d1"), (3, "n-d1")] {
+        east_legal = advance_seat_discard_and_release(
+            &runtime,
+            &mut clients,
+            idx,
+            &mut seq,
+            aid,
+            PlayerAction::Discard {
+                tile: tile("B"),
+                from_drawn: true,
+            },
+            200,
+        )
+        .await;
+    }
+
+    assert!(east_legal.contains(&PlayerAction::ConcealedKong { tile: tile("1s") }));
+
+    // Must NOT auto-discard even after 5 seconds when legal ConcealedKong is available.
+    tokio::time::advance(Duration::from_secs(5)).await;
+    tokio::task::yield_now().await;
+    for client in &mut clients {
+        assert!(
+            client.try_recv_msg().is_none(),
+            "baoting seat with legal ConcealedKong must wait for human"
+        );
+    }
+
+    // Human chooses ConcealedKong(1s) -> draws replacement 8m -> only Discard(8m, from_drawn: true) is legal -> auto-discards at 600ms!
+    clients[0]
+        .send(
+            &runtime,
+            &ClientMessage::SubmitAction {
+                expected_seq: seq,
+                client_action_id: "e-kong".to_string(),
+                action: PlayerAction::ConcealedKong { tile: tile("1s") },
+            },
+        )
+        .await;
+    for client in &mut clients {
+        let (_, _, events, _) = client.recv_event_batch().await;
+        assert!(events
+            .iter()
+            .any(|ev| matches!(ev.kind, PlayerEventKind::MeldDeclared { .. })));
+    }
+
+    tokio::time::advance(Duration::from_millis(599)).await;
+    tokio::task::yield_now().await;
+    assert!(clients[0].try_recv_msg().is_none());
+
+    tokio::time::advance(Duration::from_millis(1)).await;
+    tokio::task::yield_now().await;
+    let msg = clients[0]
+        .try_recv_msg()
+        .expect("replacement non-win tile should auto-tsumogiri at 600ms");
+    assert!(matches!(
+        msg,
+        ServerMessage::EventBatch { ref events, .. }
+            if matches!(
+                events.as_slice(),
+                [ev] if matches!(
+                    ev.kind,
+                    PlayerEventKind::TileDiscarded {
+                        seat: Seat::East,
+                        tile: t,
+                        is_tsumogiri: true,
+                        ..
+                    } if t == tile("8m")
+                )
+            )
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn baoting_human_auto_tsumogiri_fires_when_concealed_kong_would_alter_waits() {
+    // East 14: 1m 1m 1m 2m 3m 4m 5m | 1s 1s 1s | 5p 5p 5p + C -> waits {2m, 3m, 5m}.
+    // Drawing 4th 1m is NOT Tsumo, and ConcealedKong(1m) would shrink waits to {2m, 5m},
+    // so engine omits ConcealedKong(1m) and server MUST auto-tsumogiri 1m at 600ms.
+    let east_14 = tiles("1m 1m 1m 2m 3m 4m 5m 1s 1s 1s 5p 5p 5p C");
+    let other_13 = tiles("7m 9m 2s 4s 6s 8s 1p 3p E S W N F");
+    let draws = tiles("B B B 1m 2p");
+    let wall = build_preset_wall(&east_14, &other_13, &other_13, &other_13, &draws, &[])
+        .expect("preset wall");
+
+    let (runtime, mut clients, snaps) =
+        setup_four_human_baoting_match(14904, wall, TablePace::Standard).await;
+    let mut seq = snaps[0].seq;
+
+    let _ = advance_seat_discard_and_release(
+        &runtime,
+        &mut clients,
+        0,
+        &mut seq,
+        "e-bt",
+        PlayerAction::DeclareBaoting {
+            tile: tile("C"),
+            from_drawn: false,
+        },
+        200,
+    )
+    .await;
+    let mut east_legal = Vec::new();
+    for (idx, aid) in [(1, "s-d1"), (2, "w-d1"), (3, "n-d1")] {
+        east_legal = advance_seat_discard_and_release(
+            &runtime,
+            &mut clients,
+            idx,
+            &mut seq,
+            aid,
+            PlayerAction::Discard {
+                tile: tile("B"),
+                from_drawn: true,
+            },
+            200,
+        )
+        .await;
+    }
+
+    assert_eq!(
+        east_legal,
+        vec![PlayerAction::Discard {
+            tile: tile("1m"),
+            from_drawn: true,
+        }]
+    );
+
+    tokio::time::advance(Duration::from_millis(600)).await;
+    tokio::task::yield_now().await;
+    for client in &mut clients {
+        let msg = client
+            .try_recv_msg()
+            .expect("wait-altering quad draw must auto-tsumogiri at 600ms");
+        assert!(matches!(
+            msg,
+            ServerMessage::EventBatch { ref events, .. }
+                if matches!(
+                    events.as_slice(),
+                    [ev] if matches!(
+                        ev.kind,
+                        PlayerEventKind::TileDiscarded {
+                            seat: Seat::East,
+                            tile: t,
+                            is_tsumogiri: true,
+                            ..
+                        } if t == tile("1m")
+                    )
+                )
+        ));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn baoting_human_auto_tsumogiri_is_race_free_across_ai_assist_toggles_and_early_manual_discard(
+) {
+    let east_14 = tiles("1m 2m 3m 4m 5m 6m 1s 1s 1s 5p 5p 7p 8p C");
+    let other_13 = tiles("7m 9m 2s 4s 6s 8s 1p 3p E S W N F");
+    // Turn 1: S/W/N draw B; East draws 8m (toggle AI assist ON then OFF mid-window).
+    // Turn 2: S/W/N draw 8m; East draws 7m (human manually discards early at 200ms).
+    // Turn 3: S/W/N draw 2p; East draws 3s (toggle AI assist ON at 200ms and let AI complete).
+    let draws = tiles("B B B 8m 8m 8m 8m 7m 2p 2p 2p 3s 4s");
+    let wall = build_preset_wall(&east_14, &other_13, &other_13, &other_13, &draws, &[])
+        .expect("preset wall");
+
+    let (runtime, mut clients, snaps) =
+        setup_four_human_baoting_match(14905, wall, TablePace::Standard).await;
+    let mut seq = snaps[0].seq;
+
+    let _ = advance_seat_discard_and_release(
+        &runtime,
+        &mut clients,
+        0,
+        &mut seq,
+        "e-bt",
+        PlayerAction::DeclareBaoting {
+            tile: tile("C"),
+            from_drawn: false,
+        },
+        200,
+    )
+    .await;
+    for (idx, aid) in [(1, "s-d1"), (2, "w-d1"), (3, "n-d1")] {
+        let _ = advance_seat_discard_and_release(
+            &runtime,
+            &mut clients,
+            idx,
+            &mut seq,
+            aid,
+            PlayerAction::Discard {
+                tile: tile("B"),
+                from_drawn: true,
+            },
+            200,
+        )
+        .await;
+    }
+
+    // Sub-case A+B: Mid-window (t=200ms), toggle AI assist ON, then at t=300ms toggle AI assist OFF.
+    tokio::time::advance(Duration::from_millis(200)).await;
+    clients[0]
+        .send(
+            &runtime,
+            &ClientMessage::ToggleAiAssist {
+                seat: Seat::East,
+                enabled: true,
+            },
+        )
+        .await;
+    for c in &mut clients {
+        c.drain_pending();
+    }
+
+    tokio::time::advance(Duration::from_millis(100)).await;
+    clients[0]
+        .send(
+            &runtime,
+            &ClientMessage::ToggleAiAssist {
+                seat: Seat::East,
+                enabled: false,
+            },
+        )
+        .await;
+    for c in &mut clients {
+        c.drain_pending();
+    }
+
+    // At t=600ms (300ms after toggle-OFF), the OLD auto-discard ticket must NOT have fired!
+    tokio::time::advance(Duration::from_millis(300)).await;
+    tokio::task::yield_now().await;
+    for client in &mut clients {
+        assert!(
+            client.try_recv_msg().is_none(),
+            "stale pre-toggle auto-discard ticket must be invalidated"
+        );
+    }
+
+    // At t=900ms (600ms after toggle-OFF), the FRESH auto-discard ticket fires exactly once!
+    tokio::time::advance(Duration::from_millis(300)).await;
+    tokio::task::yield_now().await;
+    for client in &mut clients {
+        let msg = client
+            .try_recv_msg()
+            .expect("fresh auto-discard ticket must fire 600ms after AI assist disabled");
+        let ServerMessage::EventBatch {
+            to_seq, ref events, ..
+        } = msg
+        else {
+            panic!("expected EventBatch, got {msg:?}");
+        };
+        seq = to_seq;
+        assert!(matches!(
+            events.as_slice(),
+            [ev] if matches!(
+                ev.kind,
+                PlayerEventKind::TileDiscarded {
+                    seat: Seat::East,
+                    tile: t,
+                    is_tsumogiri: true,
+                    ..
+                } if t == tile("8m")
+            )
+        ));
+    }
+
+    // Wait 200ms for South's draw release, and verify no stray Error/ActionRejected/duplicate batch.
+    tokio::time::advance(Duration::from_millis(200)).await;
+    for client in &mut clients {
+        let (_, to_seq, events, _) = client.recv_event_batch().await;
+        seq = to_seq;
+        assert!(matches!(
+            events[0].kind,
+            PlayerEventKind::TileDrawn {
+                seat: Seat::South,
+                ..
+            }
+        ));
+    }
+
+    // Advance S/W/N tsumogiri 8m -> East draws 7m.
+    for (idx, aid) in [(1, "s-d2"), (2, "w-d2"), (3, "n-d2")] {
+        let _ = advance_seat_discard_and_release(
+            &runtime,
+            &mut clients,
+            idx,
+            &mut seq,
+            aid,
+            PlayerAction::Discard {
+                tile: tile("8m"),
+                from_drawn: true,
+            },
+            200,
+        )
+        .await;
+    }
+
+    // Sub-case C: Human manually submits drawn discard early at t=200ms.
+    tokio::time::advance(Duration::from_millis(200)).await;
+    let _ = advance_seat_discard_and_release(
+        &runtime,
+        &mut clients,
+        0,
+        &mut seq,
+        "e-early-manual",
+        PlayerAction::Discard {
+            tile: tile("7m"),
+            from_drawn: true,
+        },
+        200,
+    )
+    .await;
+
+    // Advance past the original 600ms mark -> zero errors or duplicate discards!
+    tokio::time::advance(Duration::from_millis(500)).await;
+    tokio::task::yield_now().await;
+    for client in &mut clients {
+        assert!(
+            client.try_recv_msg().is_none(),
+            "stale timer after early manual discard must be a clean no-op"
+        );
+    }
+
+    // Sub-case D: Advance S/W/N tsumogiri 2p -> East draws 3s -> toggle AI assist ON at 200ms and leave ON.
+    for (idx, aid) in [(1, "s-d3"), (2, "w-d3"), (3, "n-d3")] {
+        let _ = advance_seat_discard_and_release(
+            &runtime,
+            &mut clients,
+            idx,
+            &mut seq,
+            aid,
+            PlayerAction::Discard {
+                tile: tile("2p"),
+                from_drawn: true,
+            },
+            200,
+        )
+        .await;
+    }
+
+    tokio::time::advance(Duration::from_millis(200)).await;
+    clients[0]
+        .send(
+            &runtime,
+            &ClientMessage::ToggleAiAssist {
+                seat: Seat::East,
+                enabled: true,
+            },
+        )
+        .await;
+    for c in &mut clients {
+        c.drain_pending();
+    }
+
+    // At t=600ms (400ms after toggle ON), the invalidated auto-discard timer must NOT fire!
+    tokio::time::advance(Duration::from_millis(400)).await;
+    tokio::task::yield_now().await;
+    for client in &mut clients {
+        assert!(
+            client.try_recv_msg().is_none(),
+            "invalidated auto-discard timer must not fire while AI assist is enabled"
+        );
+    }
+
+    // AI assist takes over and completes the tsumogiri within Standard AI window (1400..2600ms).
+    let (_, _, ai_events, _) = clients[0].recv_event_batch().await;
+    assert!(matches!(
+        ai_events.as_slice(),
+        [ev] if matches!(
+            ev.kind,
+            PlayerEventKind::TileDiscarded {
+                seat: Seat::East,
+                tile: t,
+                is_tsumogiri: true,
+                ..
+            } if t == tile("3s")
+        )
+    ));
 }

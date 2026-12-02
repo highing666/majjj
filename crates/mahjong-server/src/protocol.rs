@@ -44,6 +44,10 @@ pub enum SeatingRule {
     FixedAdjacent,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// Shared lobby configuration synchronized across all clients at the table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 pub struct LobbyConfig {
@@ -55,6 +59,9 @@ pub struct LobbyConfig {
     pub ai_difficulty: AiDifficulty,
     /// Table-wide animation and AI pacing tier.
     pub pace: TablePace,
+    /// Whether mandatory `报听` rule is enabled (default `true`).
+    #[serde(default = "default_true")]
+    pub require_baoting: bool,
 }
 
 impl Default for LobbyConfig {
@@ -64,6 +71,7 @@ impl Default for LobbyConfig {
             seating: SeatingRule::KeepLobbySeats,
             ai_difficulty: AiDifficulty::Strong,
             pace: TablePace::Standard,
+            require_baoting: true,
         }
     }
 }
@@ -316,6 +324,8 @@ pub enum ClientMessage {
         seating: SeatingRule,
         ai_difficulty: AiDifficulty,
         pace: TablePace,
+        #[serde(default = "default_true")]
+        require_baoting: bool,
     },
     /// Assign or clear (`None` = random backfill) a table persona for a non-human seat.
     SetSeatPersona {

@@ -23,7 +23,7 @@ export const SEATING_RULE_OPTIONS: ReadonlyArray<ConfigOption<SeatingRule>> = [
 
 export const AI_DIFFICULTY_OPTIONS: ReadonlyArray<ConfigOption<AiDifficulty>> = [
   { value: "Strong", label: "强力" },
-  { value: "Intermediate", label: "进阶" },
+  { value: "Intermediate", label: "标准" },
 ];
 
 export const TABLE_PACE_OPTIONS: ReadonlyArray<ConfigOption<TablePace>> = [

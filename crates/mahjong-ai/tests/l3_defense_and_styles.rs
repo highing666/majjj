@@ -6,8 +6,8 @@ use mahjong_ai::{
     decide, AiDifficulty, AiStyle, DecisionBudget, DecisionContext, TileEfficiencyBot,
 };
 use mahjong_core::{
-    build_preset_wall, project_view, Match, MatchMode, PlayerAction, PresetWallProvider, Seat,
-    TuidaohuRuleset,
+    build_preset_wall, project_view, AnyRuleset, Match, MatchMode, PlayerAction,
+    PresetWallProvider, Seat, TuidaohuRuleset,
 };
 use rand_chacha::ChaCha8Rng;
 use rand_core::SeedableRng;
@@ -1144,4 +1144,145 @@ fn difficulty_and_style_profiles_produce_distinct_decisions() {
             from_drawn: true
         }
     );
+}
+
+#[test]
+fn baoting_opponent_triggers_strong_defense_using_post_baoting_safe_discards() {
+    let mut rng = ChaCha8Rng::seed_from_u64(3601);
+    let strong = strong_ctx();
+    let intermediate = DecisionContext {
+        difficulty: AiDifficulty::Intermediate,
+        style: AiStyle::Balanced,
+        budget: DecisionBudget::Deterministic { max_samples: 64 },
+    };
+
+    // Build identical games under `AnyRuleset::tuidaohu(true)` where East holds a slow 2-shanten
+    // hand (`123s 12m 89m 78s 45p 88p + drawn 5m`) whose clear offensive discard is isolated `5m`,
+    // while `4p` is part of the `45p` ryanmen.
+    // In Game A (control), South does NOT declare baoting -> East pushes offense and discards `5m`.
+    // In Game B, South publicly declares `DeclareBaoting`, West then discards `4p` (post-baoting
+    // safe tile, with single-turn `过水胡` later expired after South's next draw), so East must
+    // fold safe `4p` instead of throwing live dangerous `5m`!
+    let make_view = |south_declares_baoting: bool| {
+        let wall = build_preset_wall(
+            &tiles("123s 12m 89m 78s 45p 88p E"),
+            &tiles("123m 456p 789p 23s 99s"),
+            &tiles("111p 222p 333p 4p 6s 5s W"),
+            &tiles("777m 444m 666m 66s S N"),
+            &tiles("9s 1s 2s F 3m 2p 6p 5m"),
+            &[],
+        )
+        .expect("valid wall");
+        let mut game = Match::new(
+            MatchMode::EastOnly,
+            AnyRuleset::tuidaohu(true),
+            PresetWallProvider::single(Seat::East, wall),
+        )
+        .expect("match starts");
+
+        game.apply_action(
+            Seat::East,
+            PlayerAction::Discard {
+                tile: tile("E"),
+                from_drawn: false,
+            },
+        )
+        .unwrap();
+        let south_act = if south_declares_baoting {
+            PlayerAction::DeclareBaoting {
+                tile: tile("9s"),
+                from_drawn: true,
+            }
+        } else {
+            PlayerAction::Discard {
+                tile: tile("9s"),
+                from_drawn: true,
+            }
+        };
+        game.apply_action(Seat::South, south_act).unwrap();
+        // West discards 4p (post-baoting safe tile when South declared baoting).
+        game.apply_action(
+            Seat::West,
+            PlayerAction::Discard {
+                tile: tile("4p"),
+                from_drawn: false,
+            },
+        )
+        .unwrap();
+        game.apply_action(
+            Seat::North,
+            PlayerAction::Discard {
+                tile: tile("S"),
+                from_drawn: false,
+            },
+        )
+        .unwrap();
+        game.apply_action(
+            Seat::East,
+            PlayerAction::Discard {
+                tile: tile("F"),
+                from_drawn: true,
+            },
+        )
+        .unwrap();
+        // South draws 3m and tsumogiris 3m (expiring single-turn 过水胡 on 4p).
+        game.apply_action(
+            Seat::South,
+            PlayerAction::Discard {
+                tile: tile("3m"),
+                from_drawn: true,
+            },
+        )
+        .unwrap();
+        game.apply_action(
+            Seat::West,
+            PlayerAction::Discard {
+                tile: tile("2p"),
+                from_drawn: true,
+            },
+        )
+        .unwrap();
+        game.apply_action(
+            Seat::North,
+            PlayerAction::Discard {
+                tile: tile("6p"),
+                from_drawn: true,
+            },
+        )
+        .unwrap();
+        // East has now drawn 5m -> hand is `123s 13m 79m 79s 45p 88p + drawn 5m`.
+        project_view(&game, Seat::East)
+    };
+
+    let calm_view = make_view(false);
+    assert!(!calm_view.seats[Seat::South.index()].is_baoting);
+    let baoting_view = make_view(true);
+    assert!(baoting_view.seats[Seat::South.index()].is_baoting);
+
+    // Without baoting opponent, both Strong and Intermediate discard isolated 5m for offense.
+    for (label, ctx) in [("Intermediate", &intermediate), ("Strong", &strong)] {
+        let calm_act = decide(&calm_view, ctx, &mut rng);
+        assert_eq!(
+            calm_act,
+            PlayerAction::Discard {
+                tile: tile("5m"),
+                from_drawn: true,
+            },
+            "{label} should discard isolated 5m when no opponent has declared baoting, got {calm_act:?}"
+        );
+    }
+
+    // Once South publicly declares baoting, Strong (and Intermediate) must avoid dangerous live 5m
+    // and discard post-baoting safe 4p instead!
+    for (label, ctx) in [("Intermediate", &intermediate), ("Strong", &strong)] {
+        let def_act = decide(&baoting_view, ctx, &mut rng);
+        assert_eq!(
+            def_act,
+            PlayerAction::Discard {
+                tile: tile("4p"),
+                from_drawn: false,
+            },
+            "{label} must fold post-baoting safe 4p instead of throwing live 5m into baoting South, got {def_act:?}"
+        );
+    }
 }

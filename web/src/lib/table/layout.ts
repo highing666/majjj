@@ -78,6 +78,8 @@ export interface SeatBadgeLayout {
   dealerGap: number;
   dealerPillW: number;
   dealerPillRect: Rect | null;
+  baotingPillW: number;
+  baotingPillRect: Rect | null;
   scoreFontSize: number;
   scoreRightX: number;
   scoreGap: number;
@@ -85,6 +87,17 @@ export interface SeatBadgeLayout {
   nameFontSize: number;
   nameMaxW: number;
   centerY: number;
+}
+
+export const SEAT_CARD_FRAME_CHROME_PX = 6;
+
+/**
+ * Single-sourced rounded-square avatar pixel size for a unified opponent seat card.
+ */
+export function computeSeatCardAvatarSize(rect: Rect): number {
+  const innerH = Math.floor(rect.height - SEAT_CARD_FRAME_CHROME_PX);
+  const maxByWidth = Math.floor(rect.width * 0.56);
+  return clamp(Math.min(innerH, maxByWidth), 24, 72);
 }
 
 export const MELD_TILE_GAP = 1;
@@ -225,11 +238,8 @@ export interface TableLayout {
   };
   badges: {
     bottom: Rect;
-    right: Rect;
-    top: Rect;
-    left: Rect;
   };
-  personaPockets: {
+  seatCards: {
     top: Rect;
     left: Rect;
     right: Rect;
@@ -561,7 +571,7 @@ function computeLandscapeTheaterLayout(
 
   const hasSafeHorizontalCompact = isShortLandscape && safeSide > 0;
   const wingW = hasSafeHorizontalCompact
-    ? clamp(Math.round((width - margin * 2) * 0.125), 92, 96)
+    ? clamp(Math.round((width - margin * 2) * 0.132), 96, 100)
     : width >= 1024
       ? clamp(
           Math.round(width * profile.wingRatioDesktop),
@@ -593,7 +603,7 @@ function computeLandscapeTheaterLayout(
   // Compact bottom-left 自家 badge & reclaimed bottom corridor extending up to rightWing
   const viewerCardH = isShortLandscape ? 22 : 32;
   const bottomBadgeW = hasSafeHorizontalCompact
-    ? clamp(Math.round(wingW * 0.88), 82, 86)
+    ? clamp(Math.round(wingW * 0.84), 82, 86)
     : isShortLandscape
       ? clamp(Math.round(wingW * 0.94), 90, 112)
       : clamp(Math.round(wingW * 0.78), 126, 156);
@@ -715,9 +725,7 @@ function computeLandscapeTheaterLayout(
 
   const turnBarH = isShortLandscape ? 19 : 26;
   const turnBarGap = isShortLandscape ? 4 : 7;
-  const topBadgeH = isTightVertical ? 17 : isShortLandscape ? 19 : 26;
-  const topBandMinH = isTightVertical ? 17 : isShortLandscape ? 20 : 28;
-  const topMeldGap = isTightVertical ? 2 : isShortLandscape ? 3 : 7;
+  const topMeldGap = isTightVertical ? 2 : isShortLandscape ? 3 : 6;
   const topMeldPad = isTightVertical ? 2 : isShortLandscape ? 3 : 6;
   const playBottomGap = isTightVertical ? 2 : isShortLandscape ? 3 : 7;
   const sealH = isShortLandscape ? 20 : 28;
@@ -737,34 +745,27 @@ function computeLandscapeTheaterLayout(
     ? profile.maxLinesHCompact
     : profile.maxLinesHDesktop;
 
-  // Wing badges & persona pockets (strictly preserved at top of wings, never occluded)
-  const wingBadgeH = isShortLandscape ? 19 : 26;
-  const wingPocketH = isShortLandscape ? 20 : 36;
+  // Unified opponent seat cards (ADR-0020): 64-72px desktop / 44-52px mobile landscape avatars
+  const seatCardH = !isShortLandscape
+    ? clamp(Math.round(height * 0.088), 70, 78)
+    : isTightVertical
+      ? clamp(Math.round(theaterH * 0.15), 32, 42)
+      : height >= 360
+        ? clamp(Math.round(height * 0.135), 50, 58)
+        : clamp(Math.round(theaterH * 0.145), 40, 46);
   const wingInnerGap = isTightVertical ? 2 : isShortLandscape ? 3 : 5;
 
-  const leftBadge: Rect = {
+  const leftSeatCard: Rect = {
     x: leftWing.x,
     y: wingTop,
     width: wingW,
-    height: wingBadgeH,
+    height: seatCardH,
   };
-  const leftPocket: Rect = {
-    x: leftWing.x,
-    y: leftBadge.y + leftBadge.height + wingInnerGap,
-    width: wingW,
-    height: wingPocketH,
-  };
-  const rightBadge: Rect = {
+  const rightSeatCard: Rect = {
     x: rightWing.x,
     y: wingTop,
     width: wingW,
-    height: wingBadgeH,
-  };
-  const rightPocket: Rect = {
-    x: rightWing.x,
-    y: rightBadge.y + rightBadge.height + wingInnerGap,
-    width: wingW,
-    height: wingPocketH,
+    height: seatCardH,
   };
 
   // QuickEmoteBar sits at bottom of rightWing (single-sourced with banterLayout.ts)
@@ -776,7 +777,7 @@ function computeLandscapeTheaterLayout(
       rightWingWidth: wingW,
     }) + QUICK_EMOTE_DOCK_METRICS.reservePadY;
   const wingMidPad = isTightVertical ? 1 : 2;
-  const wingMidTop = leftPocket.y + leftPocket.height + wingInnerGap + wingMidPad;
+  const wingMidTop = leftSeatCard.y + leftSeatCard.height + wingInnerGap + wingMidPad;
   const leftMidBottom = bottomBadge.y - wingInnerGap - wingMidPad;
   const rightMidBottom = height - bottomPad - quickEmoteReserveH - wingInnerGap;
   const wingMidH = Math.max(
@@ -793,22 +794,29 @@ function computeLandscapeTheaterLayout(
 
   if (isTightVertical) {
     const estOppH = Math.round(computeOppHandTileW(handTileW) * TILE_ASPECT);
-    const estTopBandH = Math.max(estOppH, topBandMinH);
     const minCenterRiverH = Math.round(12 * TILE_ASPECT);
     const minPlayH =
       sealH +
       sealGap * 2 +
       troughPadY * 4 +
       2 * (maxLinesV * minCenterRiverH + (maxLinesV - 1) * riverGap);
-    const fixedCenterVertOverhead =
-      estTopBandH +
+    const fixedWithoutTopMeld =
+      seatCardH +
+      topMeldPad +
+      minPlayH +
+      playBottomGap +
+      turnBarH +
+      turnBarGap;
+    const fixedWithTopMeld =
+      estOppH +
       topMeldGap +
       topMeldPad +
       minPlayH +
       playBottomGap +
       turnBarH +
       turnBarGap;
-    const availHandAndMeldH = Math.max(36, theaterH - fixedCenterVertOverhead);
+    const availHandOnlyH = Math.max(24, theaterH - fixedWithoutTopMeld);
+    const availHandAndMeldH = Math.max(36, theaterH - fixedWithTopMeld);
     const curHandH = Math.round(handTileW * TILE_ASPECT);
     const curMeldH = Math.round(meldTileW * TILE_ASPECT);
     if (curHandH + curMeldH > availHandAndMeldH) {
@@ -823,6 +831,12 @@ function computeLandscapeTheaterLayout(
           Math.min(handTileW, Math.floor(remainingH / TILE_ASPECT)),
         );
       }
+    }
+    if (Math.round(handTileW * TILE_ASPECT) > availHandOnlyH) {
+      handTileW = Math.max(
+        14,
+        Math.min(handTileW, Math.floor(availHandOnlyH / TILE_ASPECT)),
+      );
     }
 
     // Ensure 3-tile side meld below 5-tile side river stays strictly above QuickEmoteBar
@@ -883,36 +897,43 @@ function computeLandscapeTheaterLayout(
     height: turnBarH,
   };
 
-  // Top theater band: 对门 inline badge + concealed hand + persona pocket
+  // Top theater band: unified 对门 seat card on left + concealed hand and top meld stack on right
   const oppGap = OPP_HAND_GAP;
   const oppHandTileW = computeOppHandTileW(handTileW);
   const oppHandTileH = Math.round(oppHandTileW * TILE_ASPECT);
   const topOppW = 14 * oppHandTileW + 13 * oppGap;
-  const topBandH = Math.max(oppHandTileH, topBandMinH);
   const topBandGap = centerW >= 460 ? 8 : 4;
-  const availTopFlank = Math.max(40, centerW - topOppW - topBandGap * 2);
-  const topBadgeW = clamp(Math.round(availTopFlank * 0.52), 64, 160);
-  const topPocketW = clamp(availTopFlank - topBadgeW, 44, 152);
-  const topGroupW = topBadgeW + topBandGap + topOppW + topBandGap + topPocketW;
-  const topGroupX = Math.round(centerCx - topGroupW / 2);
+  const max4KongTopMeldW = computeMeldSpan(16, 4, meldTileW);
+  const maxTopCardByMeld = Math.max(
+    80,
+    centerW - 2 - max4KongTopMeldW - topBandGap,
+  );
+  const maxTopCardByOpp = Math.max(80, centerW - topOppW - topBandGap);
+  const desiredTopCardW =
+    width >= 1024 ? wingW : Math.min(168, Math.round(wingW * 1.45));
+  const maxTopCardW = Math.min(214, maxTopCardByMeld, maxTopCardByOpp);
+  const topCardW = clamp(
+    desiredTopCardW,
+    Math.min(96, maxTopCardW),
+    maxTopCardW,
+  );
 
-  const topBadge: Rect = {
-    x: topGroupX,
-    y: wingTop + Math.round((topBandH - topBadgeH) / 2),
-    width: topBadgeW,
-    height: topBadgeH,
+  const topSeatCard: Rect = {
+    x: centerStage.x,
+    y: wingTop,
+    width: topCardW,
+    height: seatCardH,
   };
+  const topRightZoneX = topSeatCard.x + topSeatCard.width + topBandGap;
+  const topRightZoneW = Math.max(
+    topOppW,
+    centerStage.x + centerStage.width - topRightZoneX,
+  );
   const topOppRect: Rect = {
-    x: topBadge.x + topBadge.width + topBandGap,
-    y: wingTop + Math.round((topBandH - oppHandTileH) / 2),
+    x: Math.round(topRightZoneX + (topRightZoneW - topOppW) / 2),
+    y: wingTop,
     width: topOppW,
     height: oppHandTileH,
-  };
-  const topPocket: Rect = {
-    x: topOppRect.x + topOppRect.width + topBandGap,
-    y: topBadge.y,
-    width: topPocketW,
-    height: topBadge.height,
   };
 
   const maxSideTileByH = Math.floor((wingMidH - 13 * oppGap) / 14);
@@ -938,12 +959,12 @@ function computeLandscapeTheaterLayout(
     height: sideOppSpan,
   };
 
-  // Dedicated top meld strip strictly taller than meldTileH so top melds never touch riverTroughs.top
-  const topMeldY = wingTop + topBandH + topMeldGap;
-  const topMeldBandH = meldTileH + topMeldPad;
-
-  // River sizing across centerStage (10/row) and wings (6/col desktop, 5/col compact, 2 cols)
-  const playTop = topMeldY + topMeldBandH;
+  // Dedicated top meld strip sits under topOppRect (clearing topSeatCard horizontally)
+  // and strictly above riverTroughs.top
+  const topMeldY = topOppRect.y + topOppRect.height + topMeldGap;
+  const playTop =
+    Math.max(topSeatCard.y + topSeatCard.height, topMeldY + meldTileH) +
+    topMeldPad;
   const playBottom = turnBarRect.y - playBottomGap;
   const playH = Math.max(60, playBottom - playTop);
   const cy = Math.round(playTop + playH / 2);
@@ -1064,14 +1085,11 @@ function computeLandscapeTheaterLayout(
     riverTroughs,
     badges: {
       bottom: bottomBadge,
-      right: rightBadge,
-      top: topBadge,
-      left: leftBadge,
     },
-    personaPockets: {
-      top: topPocket,
-      left: leftPocket,
-      right: rightPocket,
+    seatCards: {
+      top: topSeatCard,
+      left: leftSeatCard,
+      right: rightSeatCard,
     },
     melds: {
       bottom: bottomMeldAnchor,
@@ -1107,20 +1125,17 @@ function computePortraitFallbackLayout(
     safeArea.top,
   );
   const topBandY = safeBottom + 6;
-  const topBadgeH = 24;
-  const topHalfW = Math.floor((width - margin * 2 - 8) / 2);
+  const portraitCardH = height >= 700 ? 50 : 46;
+  const topCardW = Math.min(
+    width - margin * 2,
+    clamp(Math.round(width * 0.68), 210, 268),
+  );
 
-  const topBadge: Rect = {
-    x: margin,
+  const topSeatCard: Rect = {
+    x: Math.round(width / 2 - topCardW / 2),
     y: topBandY,
-    width: topHalfW,
-    height: topBadgeH,
-  };
-  const topPocket: Rect = {
-    x: width - margin - topHalfW,
-    y: topBandY,
-    width: topHalfW,
-    height: topBadgeH,
+    width: topCardW,
+    height: portraitCardH,
   };
 
   // Viewer hand across full portrait width
@@ -1197,7 +1212,7 @@ function computePortraitFallbackLayout(
   const topOppW = 14 * oppHandTileW + 13 * oppGap;
   const topOppRect: Rect = {
     x: Math.round(width / 2 - topOppW / 2),
-    y: topBandY + topBadgeH + 6,
+    y: topSeatCard.y + topSeatCard.height + 5,
     width: topOppW,
     height: oppHandTileH,
   };
@@ -1208,7 +1223,7 @@ function computePortraitFallbackLayout(
   const playBottom = bottomRowY - 6;
   const playH = Math.max(180, playBottom - playTop);
   const colGap = 4;
-  const wingW = width >= 370 ? 94 : 84;
+  const wingW = width >= 370 ? 104 : 84;
   const centerW = width - margin * 2 - wingW * 2 - colGap * 2;
 
   const leftWing: Rect = { x: margin, y: playTop, width: wingW, height: playH };
@@ -1227,24 +1242,20 @@ function computePortraitFallbackLayout(
   const cx = Math.round(width / 2);
   const cy = Math.round(playTop + playH / 2);
 
-  const wingBadgeH = 22;
-  const wingPocketH = 22;
-  const leftBadge: Rect = { x: leftWing.x, y: playTop, width: wingW, height: wingBadgeH };
-  const leftPocket: Rect = {
+  const leftSeatCard: Rect = {
     x: leftWing.x,
-    y: playTop + wingBadgeH + 3,
+    y: playTop,
     width: wingW,
-    height: wingPocketH,
+    height: portraitCardH,
   };
-  const rightBadge: Rect = { x: rightWing.x, y: playTop, width: wingW, height: wingBadgeH };
-  const rightPocket: Rect = {
+  const rightSeatCard: Rect = {
     x: rightWing.x,
-    y: playTop + wingBadgeH + 3,
+    y: playTop,
     width: wingW,
-    height: wingPocketH,
+    height: portraitCardH,
   };
 
-  const sideTop = leftPocket.y + leftPocket.height + 6;
+  const sideTop = leftSeatCard.y + leftSeatCard.height + 6;
   const sideAvailH = playBottom - sideTop;
   const oppSideTileW = clamp(
     Math.min(13, Math.floor((sideAvailH - 13 * oppGap) / 14)),
@@ -1376,14 +1387,11 @@ function computePortraitFallbackLayout(
     riverTroughs,
     badges: {
       bottom: bottomBadge,
-      right: rightBadge,
-      top: topBadge,
-      left: leftBadge,
     },
-    personaPockets: {
-      top: topPocket,
-      left: leftPocket,
-      right: rightPocket,
+    seatCards: {
+      top: topSeatCard,
+      left: leftSeatCard,
+      right: rightSeatCard,
     },
     melds: {
       bottom: bottomMeldAnchor,
@@ -1421,12 +1429,14 @@ export function computeTableLayout(
 }
 
 /**
- * Computes inner pill, dealer chip, score, and name-width metrics for a seat badge rectangle.
+ * Computes inner pill, dealer chip, optional baoting chip, score, and name-width metrics
+ * for the compact self seat badge rectangle.
  */
 export function computeSeatBadgeLayout(
   rect: Rect,
   isDealer: boolean,
   scoreWidth = 0,
+  isBaoting = false,
 ): SeatBadgeLayout {
   const compact = rect.width < 120 || rect.height < 24;
   const padX = compact ? 4 : 7;
@@ -1452,9 +1462,21 @@ export function computeSeatBadgeLayout(
         height: pillH,
       }
     : null;
-  const leftCursor = dealerPillRect
+  let leftCursor = dealerPillRect
     ? dealerPillRect.x + dealerPillW
     : rolePillRect.x + rolePillW;
+  const baotingPillW = compact ? 14 : 19;
+  const baotingPillRect: Rect | null = isBaoting
+    ? {
+        x: leftCursor + dealerGap,
+        y: rect.y + padY,
+        width: baotingPillW,
+        height: pillH,
+      }
+    : null;
+  if (baotingPillRect) {
+    leftCursor = baotingPillRect.x + baotingPillW;
+  }
   const scoreFontSize = compact ? 10 : 12;
   const scoreRightX = rect.x + rect.width - padX;
   const scoreGap = compact ? 3 : 5;
@@ -1476,6 +1498,8 @@ export function computeSeatBadgeLayout(
     dealerGap,
     dealerPillW,
     dealerPillRect,
+    baotingPillW,
+    baotingPillRect,
     scoreFontSize,
     scoreRightX,
     scoreGap,
@@ -1581,6 +1605,50 @@ export function computeCenterSealEdgeBars(
   };
 }
 
+const RIVER_BASE_ROTATION: Record<RelativeSlot, number> = {
+  bottom: 0,
+  top: Math.PI,
+  left: Math.PI / 2,
+  right: -Math.PI / 2,
+};
+
+const RIVER_SIDEWAYS_ROTATION: Record<RelativeSlot, number> = {
+  bottom: -Math.PI / 2,
+  top: Math.PI / 2,
+  left: 0,
+  right: Math.PI,
+};
+
+function projectRiverPoint(
+  rect: Rect,
+  side: RelativeSlot,
+  centerAlong: number,
+  rowCenterOffset: number,
+): Point {
+  switch (side) {
+    case "bottom":
+      return {
+        x: rect.x + centerAlong,
+        y: rect.y + rowCenterOffset,
+      };
+    case "top":
+      return {
+        x: rect.x + rect.width - centerAlong,
+        y: rect.y + rect.height - rowCenterOffset,
+      };
+    case "left":
+      return {
+        x: rect.x + rect.width - rowCenterOffset,
+        y: rect.y + centerAlong,
+      };
+    case "right":
+      return {
+        x: rect.x + rowCenterOffset,
+        y: rect.y + rect.height - centerAlong,
+      };
+  }
+}
+
 /**
  * Computes the center point and rotation of the `visibleIndex`-th slot in any seat's river
  * using that side's layout-declared `perLine` (10/row top & bottom, 6/col desktop or 5/col short landscape on left & right).
@@ -1595,34 +1663,76 @@ export function computeRiverSlotPoint(
   const col = safeIndex % perLine;
   const row = Math.floor(safeIndex / perLine);
   const { riverTileW: tw, riverTileH: th, riverGap: gap } = layout;
-  const rect = layout.rivers[side];
+  const pt = projectRiverPoint(
+    layout.rivers[side],
+    side,
+    col * (tw + gap) + tw / 2,
+    row * (th + gap) + th / 2,
+  );
+  return {
+    ...pt,
+    rotation: RIVER_BASE_ROTATION[side],
+  };
+}
 
-  switch (side) {
-    case "bottom":
-      return {
-        x: rect.x + col * (tw + gap) + tw / 2,
-        y: rect.y + row * (th + gap) + th / 2,
-        rotation: 0,
-      };
-    case "top":
-      return {
-        x: rect.x + rect.width - col * (tw + gap) - tw / 2,
-        y: rect.y + rect.height - row * (th + gap) - th / 2,
-        rotation: Math.PI,
-      };
-    case "left":
-      return {
-        x: rect.x + rect.width - row * (th + gap) - th / 2,
-        y: rect.y + col * (tw + gap) + tw / 2,
-        rotation: Math.PI / 2,
-      };
-    case "right":
-      return {
-        x: rect.x + row * (th + gap) + th / 2,
-        y: rect.y + rect.height - col * (tw + gap) - tw / 2,
-        rotation: -Math.PI / 2,
-      };
+export interface RiverTilePlacement extends RiverSlotPlacement {
+  tileW: number;
+  tileH: number;
+  isSideways: boolean;
+}
+
+/**
+ * Computes non-overlapping, river-rect-contained tile placements for a single river row,
+ * rotating the optional `sidewaysColIndex` tile 90° counterclockwise to mark baoting.
+ * Matches `computeRiverSlotPoint` identically when `sidewaysColIndex === null`.
+ */
+export function computeRiverRowPlacements(
+  layout: TableLayout,
+  side: RelativeSlot,
+  rowIndex: number,
+  count: number,
+  sidewaysColIndex: number | null,
+): RiverTilePlacement[] {
+  if (count <= 0) {
+    return [];
   }
+  const perLine = layout.riverGrid[side].perLine;
+  const { riverTileW: tw, riverTileH: th, riverGap: gap } = layout;
+  const rect = layout.rivers[side];
+  const hasSideways =
+    sidewaysColIndex !== null && sidewaysColIndex >= 0 && sidewaysColIndex < count;
+
+  const maxRowLen = perLine * tw + Math.max(0, perLine - 1) * gap;
+  const rawLen =
+    count * tw + (hasSideways ? th - tw : 0) + Math.max(0, count - 1) * gap;
+  const scale = rawLen > maxRowLen && rawLen > 0 ? maxRowLen / rawLen : 1;
+
+  const tileW = tw * scale;
+  const tileH = th * scale;
+  const effGap = gap * scale;
+  const baseRot = RIVER_BASE_ROTATION[side];
+  const sidewaysRot = RIVER_SIDEWAYS_ROTATION[side];
+  const rowCenterOffset = rowIndex * (th + gap) + th / 2;
+
+  const placements: RiverTilePlacement[] = [];
+  let along = 0;
+  for (let col = 0; col < count; col += 1) {
+    const isSideways = hasSideways && col === sidewaysColIndex;
+    const step = isSideways ? tileH : tileW;
+    const centerAlong = along + step / 2;
+    along += step + effGap;
+
+    const pt = projectRiverPoint(rect, side, centerAlong, rowCenterOffset);
+    placements.push({
+      ...pt,
+      rotation: isSideways ? sidewaysRot : baseRot,
+      tileW,
+      tileH,
+      isSideways,
+    });
+  }
+
+  return placements;
 }
 
 /**

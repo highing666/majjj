@@ -89,6 +89,7 @@ async fn virtual_clock_quick_emote_cooldown_and_all_six_emote_ai_replies() {
             seating: SeatingRule::KeepLobbySeats,
             ai_difficulty: AiDifficulty::Strong,
             pace: TablePace::Standard,
+            require_baoting: false,
         },
     )
     .await;
@@ -228,6 +229,7 @@ async fn virtual_clock_slow_think_nudge_fires_once_never_auto_plays_resets_on_ac
             seating: SeatingRule::KeepLobbySeats,
             ai_difficulty: AiDifficulty::Strong,
             pace: TablePace::Standard,
+            require_baoting: false,
         },
     )
     .await;

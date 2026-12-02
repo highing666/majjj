@@ -174,6 +174,7 @@ async fn play_single_high_fan_free_table(
             seating: SeatingRule::KeepLobbySeats,
             ai_difficulty: AiDifficulty::Strong,
             pace: TablePace::Fast,
+            require_baoting: false,
         },
     )
     .await;

@@ -310,6 +310,7 @@ fn slice2_dealer_first_discard_is_tsumogiri_false_and_advances_counter_clockwise
             seat,
             tile,
             is_tsumogiri,
+            ..
         } => {
             assert_eq!(seat, Seat::South);
             assert_eq!(tile, t(0));
@@ -479,6 +480,7 @@ fn slice2_tsumogiri_and_shouqie_including_empty_shouqie_recording() {
             seat,
             tile,
             is_tsumogiri,
+            ..
         } => {
             assert_eq!(seat, Seat::South);
             assert_eq!(tile, t(20));
@@ -518,6 +520,7 @@ fn slice2_tsumogiri_and_shouqie_including_empty_shouqie_recording() {
             seat,
             tile,
             is_tsumogiri,
+            ..
         } => {
             assert_eq!(seat, Seat::West);
             assert_eq!(tile, t(14));
@@ -545,6 +548,7 @@ fn slice2_tsumogiri_and_shouqie_including_empty_shouqie_recording() {
             seat,
             tile,
             is_tsumogiri,
+            ..
         } => {
             assert_eq!(seat, Seat::North);
             assert_eq!(tile, t(15));

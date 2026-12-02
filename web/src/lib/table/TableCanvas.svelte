@@ -11,6 +11,7 @@
     DEFAULT_TABLE_FELT_THEME_ID,
     type TableFeltThemeId,
   } from "./feltTheme";
+  import type { DiscardPreviewCandidate } from "./discardInteraction";
   import { TableSceneRenderer, type TableRenderParams } from "./tableRenderer";
   import type { TableLayout } from "./layout";
   import { loadTileAtlas, type TileAtlas } from "./tileAtlas";
@@ -24,6 +25,7 @@
     snapshot: TableSnapshot;
     pendingAddedKong: PendingAddedKong | null;
     inputLocked: boolean;
+    baotingSelecting?: boolean;
     safeArea?: SafeAreaInsets;
     confirmDiscard?: boolean;
     paperGrainEnabled?: boolean;
@@ -32,6 +34,7 @@
     onDiscard: (tile: Tile, fromDrawn: boolean) => void;
     onTileHover?: (tile: Tile, fromDrawn: boolean) => void;
     onTileSelect?: (tile: Tile, fromDrawn: boolean) => void;
+    onPreviewChange?: (candidate: DiscardPreviewCandidate | null) => void;
     onLayoutChange?: (layout: TableLayout) => void;
     onFrameTick?: () => void;
     onWebGLRecoveryChange?: (state: WebGLRecoveryState) => void;
@@ -42,6 +45,7 @@
     snapshot,
     pendingAddedKong,
     inputLocked,
+    baotingSelecting = false,
     safeArea = ZERO_SAFE_AREA_INSETS,
     confirmDiscard = false,
     paperGrainEnabled = true,
@@ -50,6 +54,7 @@
     onDiscard,
     onTileHover,
     onTileSelect,
+    onPreviewChange,
     onLayoutChange,
     onFrameTick,
     onWebGLRecoveryChange,
@@ -69,6 +74,7 @@
     snapshot,
     pendingAddedKong,
     inputLocked,
+    baotingSelecting,
     confirmDiscard,
     paperGrainEnabled,
     reducedEffects,
@@ -116,6 +122,9 @@
         },
         onTileSelect: (tile, fromDrawn) => {
           onTileSelect?.(tile, fromDrawn);
+        },
+        onPreviewChange: (candidate) => {
+          onPreviewChange?.(candidate);
         },
         onLayoutChange: (layout) => {
           onLayoutChange?.(layout);

@@ -10,7 +10,7 @@ use mahjong_ai::{AiStyle, DecisionBudget, DecisionContext};
 use mahjong_core::{
     AnyRuleset, HandOutcome, HandSettlement, Match, MatchMode, PlayerAction, PlayerEvent,
     PlayerEventKind, PlayerView, PublicPhase, RecordedEvent, Seat, SeededWallProvider,
-    TuidaohuRuleset, WallProvider,
+    WallProvider,
 };
 use rand_chacha::ChaCha8Rng;
 use rand_core::{RngCore, SeedableRng};
@@ -32,7 +32,7 @@ use crate::lan::{discover_lan_urls, read_local_hostname, read_system_interfaces}
 use crate::llm::{LlmClient, LlmError};
 use crate::pacing::{
     apply_discard_to_view, compute_ai_turn_trigger, discard_release_delay, target_ai_delay,
-    AiTurnTrigger, PacingMode, ReleaseTicket,
+    AiTurnTrigger, BaotingAutoDiscardTicket, PacingMode, ReleaseTicket,
 };
 use crate::persona::{is_valid_human_voice_pack_id, PersonaId};
 use crate::persona_memory::{
@@ -428,6 +428,7 @@ pub struct TableSession {
     next_match_id: u64,
     next_release_generation: u64,
     pub(crate) in_flight_ai: HashSet<AiJobKey>,
+    pub(crate) in_flight_auto_discard: Option<BaotingAutoDiscardTicket>,
     options: TableOptions,
     rng: ChaCha8Rng,
     ai_base_seed: u64,
@@ -511,6 +512,7 @@ impl TableSession {
             next_match_id: 1,
             next_release_generation: 1,
             in_flight_ai: HashSet::new(),
+            in_flight_auto_discard: None,
             options,
             rng: ChaCha8Rng::seed_from_u64(base_seed),
             ai_base_seed: base_seed,
@@ -1027,7 +1029,7 @@ impl TableSession {
         let wall_provider = (self.options.wall_factory)();
         let game = match ActiveMatch::new(
             self.config.mode,
-            AnyRuleset::Tuidaohu(TuidaohuRuleset),
+            AnyRuleset::tuidaohu(self.config.require_baoting),
             wall_provider,
         ) {
             Ok(game) => game,
@@ -1124,6 +1126,7 @@ impl TableSession {
         self.set_phase(TablePhase::InMatch);
         self.pending_destructive_op = None;
         self.in_flight_ai.clear();
+        self.in_flight_auto_discard = None;
         self.capture_outgoing_match_banter_tail();
         self.banter.reset_for_match_transition();
         self.tts.bump_all_seat_banter_generations();
@@ -1284,7 +1287,11 @@ impl TableSession {
         self.apply_match_step(seat, action, Some((tx, client_action_id)));
     }
 
-    fn apply_match_step(
+    pub(crate) fn pacing_mode(&self) -> PacingMode {
+        self.options.pacing()
+    }
+
+    pub(crate) fn apply_match_step(
         &mut self,
         seat: Seat,
         action: PlayerAction,
@@ -1297,12 +1304,14 @@ impl TableSession {
         };
         let prev_seq = active.game.seq();
         let capture_pre_views = humanized
-            && (matches!(action, PlayerAction::Discard { .. })
-                || (action == PlayerAction::Pass
-                    && active
-                        .active_discard_window
-                        .as_ref()
-                        .is_some_and(|w| !w.had_human_reactor)));
+            && (matches!(
+                action,
+                PlayerAction::Discard { .. } | PlayerAction::DeclareBaoting { .. }
+            ) || (action == PlayerAction::Pass
+                && active
+                    .active_discard_window
+                    .as_ref()
+                    .is_some_and(|w| !w.had_human_reactor)));
         let mut pre_views =
             capture_pre_views.then(|| Seat::ALL.map(|s| active.game.project_view(s)));
 
@@ -1342,7 +1351,10 @@ impl TableSession {
 
         let release_delay = discard_release_delay(self.options.pacing, pace);
 
-        if let PlayerAction::Discard { tile, from_drawn } = action {
+        if let PlayerAction::Discard { tile, from_drawn }
+        | PlayerAction::DeclareBaoting { tile, from_drawn } = action
+        {
+            let is_baoting = matches!(action, PlayerAction::DeclareBaoting { .. });
             if emitted.len() >= 2 && !release_delay.is_zero() {
                 let discard_event = emitted.remove(0);
                 let discard_seq = discard_event.seq();
@@ -1354,7 +1366,7 @@ impl TableSession {
                 });
                 let mut public_views = pre_views.take().expect("captured for discard");
                 for view in &mut public_views {
-                    apply_discard_to_view(view, seat, tile, from_drawn, discard_seq);
+                    apply_discard_to_view(view, seat, tile, from_drawn, discard_seq, is_baoting);
                 }
                 let release_at = tokio::time::Instant::now() + release_delay;
                 self.stage_pending_release(discard_seq, public_views, emitted, release_at);
@@ -1448,6 +1460,7 @@ impl TableSession {
         });
         self.seq = public_seq;
         self.in_flight_ai.clear();
+        self.in_flight_auto_discard = None;
     }
 
     pub(crate) fn finalize_emitted_events(&mut self, mut emitted: Vec<RecordedEvent>) {
@@ -1499,6 +1512,12 @@ impl TableSession {
         self.seq = new_seq;
         self.in_flight_ai
             .retain(|k| k.match_id == match_id && k.seq == new_seq);
+        if self
+            .in_flight_auto_discard
+            .is_some_and(|t| t.match_id != match_id || t.seq != new_seq)
+        {
+            self.in_flight_auto_discard = None;
+        }
 
         let active_ref = self.active_match.as_ref().expect("active match exists");
         self.broadcast_event_batch(&active_ref.game, &emitted);
@@ -1509,6 +1528,7 @@ impl TableSession {
                 self.set_phase(TablePhase::Finished);
                 self.pending_destructive_op = None;
                 self.in_flight_ai.clear();
+                self.in_flight_auto_discard = None;
                 self.broadcast_all_snapshots();
             }
             PublicPhase::Playing => {
@@ -1734,12 +1754,13 @@ impl TableSession {
         let mut waiting = Vec::new();
         for seat in Seat::ALL {
             let info = &self.seats[seat.index()].info;
-            if info.kind == SeatKind::Human
-                && !info.ai_assisted
-                && info.connected
-                && !active.game.project_view(seat).legal_actions.is_empty()
-            {
-                waiting.push(seat);
+            if info.kind == SeatKind::Human && !info.ai_assisted && info.connected {
+                let view = active.game.project_view(seat);
+                if !view.legal_actions.is_empty()
+                    && Self::baoting_auto_discard_tile(&view, seat).is_none()
+                {
+                    waiting.push(seat);
+                }
             }
         }
         if waiting.is_empty() {
@@ -1753,8 +1774,9 @@ impl TableSession {
         waiting.first().copied()
     }
 
-    fn collect_scheduled_work(&mut self) -> ScheduledWork {
+    pub(crate) fn collect_scheduled_work(&mut self) -> ScheduledWork {
         let pending_release = self.take_unscheduled_pending_release();
+        let auto_discard = self.collect_baoting_auto_discard();
         let ai_jobs = self.collect_pending_ai_jobs();
         if !self.banter.is_in_flight() && self.banter.has_pending_high_priority() {
             if let Some(dispatched) = self.dequeue_pending_high_priority_banter() {
@@ -1766,6 +1788,7 @@ impl TableSession {
         ScheduledWork {
             ai_jobs,
             pending_release,
+            auto_discard,
             async_banter,
             slow_think_nudge,
             memory_notes,
@@ -1913,6 +1936,7 @@ impl TableSession {
         self.set_phase(TablePhase::Lobby);
         self.active_match = None;
         self.in_flight_ai.clear();
+        self.in_flight_auto_discard = None;
         self.banter.reset_for_match_transition();
         self.tts.bump_all_seat_banter_generations();
         self.cancel_all_in_flight_tts();
@@ -2335,6 +2359,7 @@ impl TableRuntime {
                             seating,
                             ai_difficulty,
                             pace,
+                            require_baoting,
                         } => {
                             session.handle_update_lobby_config(
                                 conn_id,
@@ -2343,6 +2368,7 @@ impl TableRuntime {
                                     seating,
                                     ai_difficulty,
                                     pace,
+                                    require_baoting,
                                 },
                             );
                         }

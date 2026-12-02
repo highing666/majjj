@@ -626,6 +626,8 @@ mod tests {
             river: Vec::new(),
             melds: Vec::new(),
             last_draw_or_meld_seq: 0,
+            is_baoting: false,
+            baoting_seq: None,
         });
         for seat in Seat::ALL {
             seats[seat.index()].river = rivers[seat.index()].clone();
@@ -667,6 +669,7 @@ mod tests {
             is_tsumogiri: false,
             claimed_by,
             seq: 1,
+            is_baoting_declare: false,
         }
     }
 

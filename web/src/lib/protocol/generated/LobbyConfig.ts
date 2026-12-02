@@ -23,4 +23,8 @@ ai_difficulty: AiDifficulty,
 /**
  * Table-wide animation and AI pacing tier.
  */
-pace: TablePace, };
+pace: TablePace, 
+/**
+ * Whether mandatory `报听` rule is enabled (default `true`).
+ */
+require_baoting: boolean, };

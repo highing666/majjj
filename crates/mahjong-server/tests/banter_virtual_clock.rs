@@ -78,6 +78,7 @@ async fn setup_east_south_pon_table(
             seating: SeatingRule::KeepLobbySeats,
             ai_difficulty: AiDifficulty::Strong,
             pace: TablePace::Standard,
+            require_baoting: false,
         },
     )
     .await;
@@ -370,6 +371,7 @@ async fn takeover_ai_assist_hand_change_and_disband_drop_banter_and_silent_mood(
             seating: SeatingRule::KeepLobbySeats,
             ai_difficulty: AiDifficulty::Strong,
             pace: TablePace::Standard,
+            require_baoting: false,
         },
     )
     .await;

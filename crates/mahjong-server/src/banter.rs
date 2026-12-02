@@ -186,6 +186,11 @@ pub(crate) enum PendingHighPriorityBanterKind {
     HandSettled {
         settlement: Box<HandSettlement>,
     },
+    BaotingDeclared {
+        actor: Seat,
+        tile: Tile,
+        wall_remaining: u8,
+    },
     HumanMeld {
         actor: Seat,
         /// Privacy-sanitized meld view (`ConcealedKong.tile` is always `None`).
@@ -581,6 +586,11 @@ impl BanterSessionState {
 #[derive(Debug, Clone)]
 pub(crate) enum BanterChainTrigger {
     HandSettled(Box<HandSettlement>),
+    BaotingDeclared {
+        actor: Seat,
+        tile: Tile,
+        wall_remaining: u8,
+    },
     MeldDeclared {
         actor: Seat,
         /// Privacy-sanitized meld view (`ConcealedKong.tile` is always `None`).
@@ -1058,6 +1068,15 @@ fn format_chain_trigger_summary(
             "{} 这一手思考了较久",
             seat_direction_and_name(seats, speaker, *target_seat),
         ),
+        BanterChainTrigger::BaotingDeclared {
+            actor,
+            tile,
+            wall_remaining,
+        } => format!(
+            "{} 刚刚打出 {} 宣布报听（牌墙余{wall_remaining}张）",
+            seat_direction_and_name(seats, speaker, *actor),
+            format_tile_zh(*tile),
+        ),
     }
 }
 
@@ -1226,6 +1245,28 @@ fn build_slow_think_nudge_prompt(
     )
 }
 
+fn build_baoting_declared_prompt(
+    seats: &[SeatInfo; 4],
+    speaker: Seat,
+    actor: Seat,
+    tile: Tile,
+    wall_remaining: u8,
+) -> String {
+    let tile_name = format_tile_zh(tile);
+    if speaker == actor {
+        format!(
+            "【刚刚报听】你刚刚打出 {tile_name} 宣布报听，手牌已锁定（牌墙还剩 {wall_remaining} 张）。\n\
+请结合下方 6 块牌桌上下文自主决定是否趁势放句狠话或调侃一句（speak: true/false）以及当前牌友情绪（mood）。"
+        )
+    } else {
+        let actor_label = seat_direction_and_name(seats, speaker, actor);
+        format!(
+            "【牌友刚刚报听】{actor_label} 刚刚打出 {tile_name} 宣布报听，手牌已锁定（牌墙还剩 {wall_remaining} 张，随时可能胡牌，其暗牌内容未知）。\n\
+请结合下方 6 块牌桌上下文自主决定是否接梗吐槽、施压或感慨一句（speak: true/false）以及当前牌友情绪（mood）。"
+        )
+    }
+}
+
 struct BanterJobSpec {
     kind: BanterJobKind,
     speaker: Seat,
@@ -1372,6 +1413,12 @@ pub(crate) enum BanterEventTrigger {
         event_seq: u64,
         settlement: Box<HandSettlement>,
     },
+    BaotingDeclared {
+        event_seq: u64,
+        actor: Seat,
+        tile: Tile,
+        wall_remaining: u8,
+    },
     HumanMeld {
         event_seq: u64,
         actor: Seat,
@@ -1415,6 +1462,28 @@ pub(crate) fn extract_banter_trigger_from_events(
             return Some(BanterEventTrigger::HandSettled {
                 event_seq: event.seq(),
                 settlement: Box::new(settlement),
+            });
+        }
+    }
+
+    for event in emitted {
+        let projected = game.project_event(event, Seat::East);
+        if let PlayerEventKind::TileDiscarded {
+            seat: actor,
+            tile,
+            is_baoting: true,
+            ..
+        } = projected.kind
+        {
+            let view = game.project_view(Seat::East);
+            if view.phase != PublicPhase::Playing {
+                return None;
+            }
+            return Some(BanterEventTrigger::BaotingDeclared {
+                event_seq: event.seq(),
+                actor,
+                tile,
+                wall_remaining: view.wall_remaining,
             });
         }
     }
@@ -1494,6 +1563,58 @@ pub(crate) fn plan_hand_settled_banter(
                 replies_emitted: 0,
                 max_replies: MAX_BANTER_CHAIN_REPLIES,
                 spoken_seats: vec![seat],
+                history: Vec::new(),
+            },
+        },
+    ))
+}
+
+/// Plans 1 reaction banter job when any seat declares baoting (public event only; zero wait leakage).
+pub(crate) fn plan_baoting_banter(
+    ctx: &BanterPlanContext<'_>,
+    event_seq: u64,
+    actor: Seat,
+    tile: Tile,
+    wall_remaining: u8,
+) -> Option<PendingBanterJob> {
+    let ai_seats = ai_persona_seats(ctx.seats);
+    let other_ais: Vec<(Seat, PersonaId)> = ai_seats
+        .iter()
+        .copied()
+        .filter(|&(seat, _)| seat != actor)
+        .collect();
+    let candidates = if other_ais.is_empty() {
+        &ai_seats
+    } else {
+        &other_ais
+    };
+    let (speaker, persona_id) = pick_deterministic_ai(candidates, event_seq)?;
+    let scene_prompt =
+        build_baoting_declared_prompt(ctx.seats, speaker, actor, tile, wall_remaining);
+    Some(build_banter_job(
+        ctx,
+        BanterJobSpec {
+            kind: BanterJobKind::HighPriority,
+            speaker,
+            persona_id,
+            event_seq,
+            max_seq_drift: Some(STRONG_RECENCY_MAX_SEQ_DRIFT),
+            allow_finished_phase: false,
+            hands_revealed: false,
+            reply_to_seat: None,
+            target_seat_generation: None,
+            require_nudge_enabled: false,
+            scene_prompt,
+            chain: BanterChainContext {
+                trigger: BanterChainTrigger::BaotingDeclared {
+                    actor,
+                    tile,
+                    wall_remaining,
+                },
+                hands_revealed: false,
+                replies_emitted: 0,
+                max_replies: MAX_BANTER_CHAIN_REPLIES,
+                spoken_seats: vec![speaker],
                 history: Vec::new(),
             },
         },
@@ -1843,6 +1964,8 @@ mod tests {
                 river: Vec::new(),
                 melds: Vec::new(),
                 last_draw_or_meld_seq: 0,
+                is_baoting: false,
+                baoting_seq: None,
             }),
             wall_remaining: 60,
             turn: TurnView {

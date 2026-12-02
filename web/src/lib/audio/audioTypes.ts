@@ -10,7 +10,7 @@ import type {
 
 export type { BgmTrackId, VoicePackManifest, VoiceSlotId, VoiceSpriteSlice };
 
-export type SfxSlotId =
+export type SpriteSfxSlotId =
   | "hover"
   | "select"
   | "action_prompt"
@@ -27,7 +27,9 @@ export type SfxSlotId =
   | "draw_game"
   | "confirm";
 
-export const ALL_SFX_SLOTS: readonly SfxSlotId[] = [
+export type SfxSlotId = SpriteSfxSlotId | "baoting";
+
+export const ALL_SFX_SLOTS: readonly SpriteSfxSlotId[] = [
   "hover",
   "select",
   "action_prompt",
@@ -51,7 +53,8 @@ export interface SfxSpriteManifest {
   readonly version: number;
   readonly sampleRate: number;
   readonly duration: number;
-  readonly slots: Record<SfxSlotId, readonly SfxSpriteClip[]>;
+  readonly slots: Record<SpriteSfxSlotId, readonly SfxSpriteClip[]> &
+    Partial<Record<SfxSlotId, readonly SfxSpriteClip[]>>;
 }
 
 export type AudioContextStateLike =

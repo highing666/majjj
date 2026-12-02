@@ -18,6 +18,12 @@ export interface PendingDiscard {
   fromDrawn: boolean;
 }
 
+export interface DiscardPreviewCandidate {
+  readonly slotId: string;
+  readonly tile: Tile;
+  readonly fromDrawn: boolean;
+}
+
 export interface DiscardDragState {
   slotId: string;
   tile: Tile;
@@ -30,6 +36,7 @@ export interface DiscardInteractionState {
   confirmDiscard: boolean;
   hoveredSlotId: string | null;
   selectedSlotId: string | null;
+  previewCandidate: DiscardPreviewCandidate | null;
   ghostTile: Tile | null;
   liftingSlotId: string | null;
   pendingDiscard: PendingDiscard | null;
@@ -43,6 +50,7 @@ export interface DiscardInteractionOptions {
   onCommitDiscard: (tile: Tile, fromDrawn: boolean) => void;
   onTileHover?: (tile: Tile, fromDrawn: boolean) => void;
   onTileSelect?: (tile: Tile, fromDrawn: boolean) => void;
+  onPreviewChange?: (candidate: DiscardPreviewCandidate | null) => void;
   onStateChange?: (state: DiscardInteractionState) => void;
 }
 
@@ -53,6 +61,7 @@ export interface DiscardInteractionController {
   syncContext(context: {
     canDiscard: boolean;
     legalSlotIds?: ReadonlySet<string>;
+    resetSelection?: boolean;
   }): void;
   resetOnRejected(): void;
   pointerEnter(slot: HandTileSlot): void;
@@ -120,6 +129,29 @@ function isSwipeDiscardReady(dy: number, upwardVelocity: number): boolean {
   );
 }
 
+function previewCandidatesEqual(
+  a: DiscardPreviewCandidate | null,
+  b: DiscardPreviewCandidate | null,
+): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (a === null || b === null) {
+    return false;
+  }
+  return (
+    a.slotId === b.slotId && a.tile === b.tile && a.fromDrawn === b.fromDrawn
+  );
+}
+
+function toPreviewCandidate(slot: HandTileSlot): DiscardPreviewCandidate {
+  return {
+    slotId: slot.slotId,
+    tile: slot.tile,
+    fromDrawn: slot.fromDrawn,
+  };
+}
+
 /**
  * Pure TypeScript interaction state machine for desktop single-click (`confirm_discard = false`)
  * and touch two-tap / upward-swipe (`confirm_discard = true`) tile discarding.
@@ -129,8 +161,9 @@ export function createDiscardInteractionController(
 ): DiscardInteractionController {
   let confirmDiscard = options.confirmDiscard;
   let externalLocked = false;
-  let hoveredSlotId: string | null = null;
-  let selectedSlotId: string | null = null;
+  let hoveredSlot: DiscardPreviewCandidate | null = null;
+  let selectedSlot: DiscardPreviewCandidate | null = null;
+  let lastEmittedPreview: DiscardPreviewCandidate | null = null;
   let ghostTile: Tile | null = null;
   let liftingSlotId: string | null = null;
   let pendingDiscard: PendingDiscard | null = null;
@@ -142,11 +175,20 @@ export function createDiscardInteractionController(
     return externalLocked || pendingDiscard !== null;
   }
 
+  function currentPreviewCandidate(): DiscardPreviewCandidate | null {
+    if (drag !== null && activePointer !== null) {
+      return toPreviewCandidate(activePointer.slot);
+    }
+    const active = selectedSlot ?? hoveredSlot;
+    return active ? { ...active } : null;
+  }
+
   function snapshotState(): DiscardInteractionState {
     return {
       confirmDiscard,
-      hoveredSlotId,
-      selectedSlotId,
+      hoveredSlotId: hoveredSlot?.slotId ?? null,
+      selectedSlotId: selectedSlot?.slotId ?? null,
+      previewCandidate: currentPreviewCandidate(),
       ghostTile,
       liftingSlotId,
       pendingDiscard: pendingDiscard ? { ...pendingDiscard } : null,
@@ -157,12 +199,18 @@ export function createDiscardInteractionController(
   }
 
   function emitState(): void {
-    options.onStateChange?.(snapshotState());
+    const state = snapshotState();
+    const nextPreview = state.previewCandidate;
+    if (!previewCandidatesEqual(lastEmittedPreview, nextPreview)) {
+      lastEmittedPreview = nextPreview ? { ...nextPreview } : null;
+      options.onPreviewChange?.(nextPreview ? { ...nextPreview } : null);
+    }
+    options.onStateChange?.(state);
   }
 
   function clearEphemeralPreview(): void {
-    hoveredSlotId = null;
-    selectedSlotId = null;
+    hoveredSlot = null;
+    selectedSlot = null;
     ghostTile = null;
     drag = null;
     activePointer = null;
@@ -182,8 +230,8 @@ export function createDiscardInteractionController(
   }
 
   function selectSlot(slot: HandTileSlot): void {
-    const changed = selectedSlotId !== slot.slotId;
-    selectedSlotId = slot.slotId;
+    const changed = selectedSlot?.slotId !== slot.slotId;
+    selectedSlot = toPreviewCandidate(slot);
     ghostTile = slot.tile;
     snapBackSlotId = null;
     emitState();
@@ -219,9 +267,9 @@ export function createDiscardInteractionController(
       if (locked) {
         activePointer = null;
         drag = null;
-        hoveredSlotId = null;
+        hoveredSlot = null;
         if (pendingDiscard === null) {
-          selectedSlotId = null;
+          selectedSlot = null;
           ghostTile = null;
         }
         emitState();
@@ -236,11 +284,11 @@ export function createDiscardInteractionController(
       }
     },
 
-    syncContext({ canDiscard, legalSlotIds }): void {
+    syncContext({ canDiscard, legalSlotIds, resetSelection = false }): void {
       if (!canDiscard) {
         if (
-          hoveredSlotId !== null ||
-          selectedSlotId !== null ||
+          hoveredSlot !== null ||
+          selectedSlot !== null ||
           ghostTile !== null ||
           drag !== null ||
           activePointer !== null ||
@@ -255,23 +303,48 @@ export function createDiscardInteractionController(
         }
         return;
       }
+      let changed = false;
+      if (resetSelection) {
+        if (
+          selectedSlot !== null ||
+          drag !== null ||
+          activePointer !== null ||
+          snapBackSlotId !== null
+        ) {
+          selectedSlot = null;
+          drag = null;
+          activePointer = null;
+          snapBackSlotId = null;
+          changed = true;
+        }
+      }
       if (legalSlotIds) {
-        let changed = false;
-        if (hoveredSlotId !== null && !legalSlotIds.has(hoveredSlotId)) {
-          hoveredSlotId = null;
-          if (selectedSlotId === null) {
+        if (hoveredSlot !== null && !legalSlotIds.has(hoveredSlot.slotId)) {
+          hoveredSlot = null;
+          if (selectedSlot === null) {
             ghostTile = null;
           }
           changed = true;
         }
-        if (selectedSlotId !== null && !legalSlotIds.has(selectedSlotId)) {
-          selectedSlotId = null;
+        if (selectedSlot !== null && !legalSlotIds.has(selectedSlot.slotId)) {
+          selectedSlot = null;
           ghostTile = null;
           changed = true;
         }
-        if (changed) {
-          emitState();
+      }
+      if (resetSelection) {
+        const nextGhost = hoveredSlot?.tile ?? null;
+        if (ghostTile !== nextGhost) {
+          ghostTile = nextGhost;
+          changed = true;
         }
+        if (hoveredSlot !== null) {
+          lastEmittedPreview = null;
+          changed = true;
+        }
+      }
+      if (changed) {
+        emitState();
       }
     },
 
@@ -284,10 +357,16 @@ export function createDiscardInteractionController(
       if (confirmDiscard || isLocked() || !slot.legal) {
         return;
       }
-      if (hoveredSlotId === slot.slotId && ghostTile === slot.tile) {
+      if (
+        hoveredSlot !== null &&
+        hoveredSlot.slotId === slot.slotId &&
+        hoveredSlot.tile === slot.tile &&
+        hoveredSlot.fromDrawn === slot.fromDrawn &&
+        ghostTile === slot.tile
+      ) {
         return;
       }
-      hoveredSlotId = slot.slotId;
+      hoveredSlot = toPreviewCandidate(slot);
       ghostTile = slot.tile;
       snapBackSlotId = null;
       emitState();
@@ -295,10 +374,10 @@ export function createDiscardInteractionController(
     },
 
     pointerLeave(slotId: string): void {
-      if (confirmDiscard || hoveredSlotId !== slotId) {
+      if (confirmDiscard || hoveredSlot?.slotId !== slotId) {
         return;
       }
-      hoveredSlotId = null;
+      hoveredSlot = null;
       ghostTile = null;
       emitState();
     },
@@ -344,7 +423,10 @@ export function createDiscardInteractionController(
         Math.hypot(dx, dy) > DRAG_ACTIVATE_DISTANCE_PX
       ) {
         activePointer.dragging = true;
-        if (confirmDiscard && selectedSlotId !== activePointer.slot.slotId) {
+        if (
+          confirmDiscard &&
+          selectedSlot?.slotId !== activePointer.slot.slotId
+        ) {
           selectSlot(activePointer.slot);
         }
       }
@@ -391,7 +473,7 @@ export function createDiscardInteractionController(
         if (isSwipeDiscardReady(dy, upwardVelocity)) {
           commitSlot(ptr.slot);
         } else {
-          selectedSlotId = null;
+          selectedSlot = null;
           ghostTile = null;
           snapBackSlotId = ptr.slot.slotId;
           emitState();
@@ -404,7 +486,7 @@ export function createDiscardInteractionController(
         return;
       }
 
-      if (selectedSlotId === ptr.slot.slotId) {
+      if (selectedSlot?.slotId === ptr.slot.slotId) {
         commitSlot(ptr.slot);
       } else {
         selectSlot(ptr.slot);
@@ -420,7 +502,7 @@ export function createDiscardInteractionController(
       activePointer = null;
       drag = null;
       if (wasDragging) {
-        selectedSlotId = null;
+        selectedSlot = null;
         ghostTile = null;
         snapBackSlotId = slotId;
       }
@@ -430,7 +512,7 @@ export function createDiscardInteractionController(
     tapBlankArea(): void {
       if (
         isLocked() ||
-        (selectedSlotId === null && hoveredSlotId === null && ghostTile === null)
+        (selectedSlot === null && hoveredSlot === null && ghostTile === null)
       ) {
         return;
       }

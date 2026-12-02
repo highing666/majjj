@@ -437,17 +437,39 @@ pub fn format_public_table_portrait(
         let _ = write!(out, "\n场上亮牌：{}", meld_lines.join("；"));
     }
 
+    // 1b. Public baoting status across all 4 seats (zero hidden-hand or wait leakage).
+    let baoting_labels: Vec<String> = relative_seats
+        .into_iter()
+        .filter(|seat| view.seats[seat.index()].is_baoting)
+        .map(|seat| seat_direction_and_name(seats, speaker, seat))
+        .collect();
+    if !baoting_labels.is_empty() {
+        let _ = write!(
+            out,
+            "\n场上报听：{} 已报听（手牌已锁定，暗牌内容未知）。",
+            baoting_labels.join("、")
+        );
+    }
+
     // 2. Coarse everyday per-seat table atmosphere & latest 1–2 discards.
     out.push_str("\n各家出牌动向：");
     for seat in relative_seats {
-        let river = &view.seats[seat.index()].river;
+        let seat_view = &view.seats[seat.index()];
+        let river = &seat_view.river;
         let who = seat_direction_and_name(seats, speaker, seat);
         if river.is_empty() {
-            let _ = write!(out, "\n- {who}：还没出过牌");
+            if seat_view.is_baoting {
+                let _ = write!(out, "\n- {who}：已报听，还没留存出牌");
+            } else {
+                let _ = write!(out, "\n- {who}：还没出过牌");
+            }
             continue;
         }
 
         let mut cues = Vec::new();
+        if seat_view.is_baoting {
+            cues.push("已报听".to_string());
+        }
 
         // Noticeable consecutive draw-discard streak (plain everyday wording).
         let trailing_tsumogiri = river.iter().rev().take_while(|d| d.is_tsumogiri).count();
@@ -614,6 +636,9 @@ impl SeatHandTrajectory {
                     "\n自家手牌：{}（严禁臆测他家暗牌）",
                     format_own_hand(v)
                 );
+                if v.seats[v.viewer.index()].is_baoting {
+                    out.push_str("\n自家报听状态：你已经报听，手牌已锁定。");
+                }
             }
             if let Some(f) = facts {
                 let _ = write!(out, "\n当前手感：{}", format_hand_facts_zh(f));
@@ -1234,6 +1259,8 @@ mod tests {
                 river: Vec::new(),
                 melds: Vec::new(),
                 last_draw_or_meld_seq: 0,
+                is_baoting: false,
+                baoting_seq: None,
             }),
             wall_remaining: 42,
             turn: TurnView {
@@ -1340,24 +1367,28 @@ mod tests {
                 is_tsumogiri: false,
                 claimed_by: None,
                 seq: 1,
+                is_baoting_declare: false,
             },
             DiscardEntry {
                 tile: Tile::new(1).unwrap(),
                 is_tsumogiri: true,
                 claimed_by: None,
                 seq: 2,
+                is_baoting_declare: false,
             },
             DiscardEntry {
                 tile: Tile::new(2).unwrap(),
                 is_tsumogiri: true,
                 claimed_by: None,
                 seq: 3,
+                is_baoting_declare: false,
             },
             DiscardEntry {
                 tile: Tile::new(3).unwrap(),
                 is_tsumogiri: true,
                 claimed_by: None,
                 seq: 4,
+                is_baoting_declare: false,
             },
         ];
         // South (speaker) has own ConcealedKong of 红中 — own concealed kong MAY be shown!
@@ -1642,5 +1673,55 @@ mod tests {
         assert!(text.contains("小王上次抢杠胡欠账"));
         assert!(!text.contains("未入座路人"));
         assert!(!text.contains("秘密账本绝不能漏出"));
+    }
+
+    #[test]
+    fn six_block_formatter_injects_public_and_self_baoting_status_in_plain_language() {
+        let seats = sample_seats();
+        let mut view = dummy_view(Seat::South);
+        view.seats[Seat::East.index()].is_baoting = true;
+        view.seats[Seat::East.index()].baoting_seq = Some(9);
+        view.seats[Seat::East.index()].river.push(DiscardEntry {
+            tile: Tile::new(8).unwrap(),
+            is_tsumogiri: false,
+            claimed_by: None,
+            seq: 9,
+            is_baoting_declare: true,
+        });
+        view.seats[Seat::South.index()].is_baoting = true;
+        view.seats[Seat::South.index()].baoting_seq = Some(10);
+
+        let ctx = MatchBanterContext::default();
+        let memory = PersonaMemoryStore::in_memory();
+        let text = ctx.format_six_blocks(&SixBlockInput {
+            speaker: Seat::South,
+            persona_id: PersonaId::QuickHothead,
+            seats: &seats,
+            view: &view,
+            facts: None,
+            hands_revealed: false,
+            persona_memory: &memory,
+            local_time_zh: "周五晚上",
+            previous_match_tail: &[],
+        });
+
+        assert!(
+            text.contains("场上报听："),
+            "missing Block 2 baoting summary:\n{text}"
+        );
+        assert!(
+            text.contains("上家 小王"),
+            "missing East public baoting cue:\n{text}"
+        );
+        assert!(
+            text.contains("自家报听状态：你已经报听，手牌已锁定。"),
+            "missing Block 3 self baoting status:\n{text}"
+        );
+        for forbidden in ["向听", "有效进张", "听口", "绝张空听"] {
+            assert!(
+                !text.contains(forbidden),
+                "jargon `{forbidden}` leaked:\n{text}"
+            );
+        }
     }
 }

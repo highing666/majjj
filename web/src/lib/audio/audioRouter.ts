@@ -159,6 +159,7 @@ const MELD_VO_CATEGORY: Record<MeldKind, VoActionCategory> = {
 };
 
 const BGM_STINGER_DUCK_MS: Partial<Record<SfxSlotId, number>> = {
+  baoting: 620,
   meld_pon: 520,
   meld_kong: 760,
   win_tier_1: 1050,
@@ -196,6 +197,8 @@ function resolveSfxMapping(
       const heavy = !event.isTsumogiri || event.wallRemaining <= 24;
       return { slot: heavy ? "discard_heavy" : "discard_light", pan };
     }
+    case "BaotingDeclared":
+      return { slot: "baoting", pan };
     case "AddedKongAttempted":
       return { slot: "added_kong_suspense", pan };
     case "MeldDeclared": {

@@ -4,7 +4,11 @@ import type { Seat } from "../protocol/generated/Seat";
 import type { SeatInfo } from "../protocol/generated/SeatInfo";
 import type { TableSnapshot } from "../protocol/generated/TableSnapshot";
 import { ALL_SEATS } from "../protocol/seats";
-import { SEATING_RULE_OPTIONS } from "./lobbyConfig";
+import {
+  AI_DIFFICULTY_OPTIONS,
+  patchLobbyConfig,
+  SEATING_RULE_OPTIONS,
+} from "./lobbyConfig";
 import { buildLobbyTableViewModel } from "./lobbyTable";
 
 function makeSeats(
@@ -37,6 +41,7 @@ function makeLobbySnapshot(
       seating: "KeepLobbySeats",
       ai_difficulty: "Strong",
       pace: "Standard",
+      require_baoting: true,
       ...configOverrides,
     },
     pace: "Standard",
@@ -317,5 +322,18 @@ describe("lobbyTable", () => {
     expect(remoteVm.showHostRemotePanel).toBe(false);
     expect(remoteVm.shouldFetchPreferences).toBe(false);
     expect(remoteVm.canTakeOverOfflineHuman).toBe(false);
+  });
+
+  it("labels AI difficulty tiers as 强力 and 标准 while preserving wire enum values and toggles require_baoting", () => {
+    expect(AI_DIFFICULTY_OPTIONS).toEqual([
+      { value: "Strong", label: "强力" },
+      { value: "Intermediate", label: "标准" },
+    ]);
+
+    const initial = makeLobbySnapshot().config;
+    expect(initial.require_baoting).toBe(true);
+    const disabled = patchLobbyConfig(initial, { require_baoting: false });
+    expect(disabled.require_baoting).toBe(false);
+    expect(initial.require_baoting).toBe(true);
   });
 });

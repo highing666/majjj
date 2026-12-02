@@ -60,6 +60,7 @@ impl DiscardReactionWindow {
                 passed_hu_lock: s.passed_hu_lock,
                 passed_pon_locked: s.passed_pon_lock.contains(&tile),
                 is_next_seat: reactor == next_seat,
+                is_baoting: s.is_baoting(),
             })
         });
 
@@ -94,6 +95,7 @@ impl RobKongWindow {
                 melds: &s.melds,
                 wall_remaining,
                 passed_hu_lock: s.passed_hu_lock,
+                is_baoting: s.is_baoting(),
             })
         });
 

@@ -88,6 +88,7 @@ struct FuzzStats {
     added_kongs: usize,
     concealed_kongs: usize,
     pons_declared: usize,
+    baoting_declarations: usize,
     actions_applied: usize,
 }
 
@@ -109,6 +110,19 @@ fn choose_playing_action(legal: &[PlayerAction], rng: &mut ChaCha8Rng) -> Player
             )
         }) {
             return win;
+        }
+    }
+
+    // 70% of the time declare baoting when legal so baoting locks, post-baoting concealed kongs,
+    // and baoting wins are heavily exercised alongside delayed baoting.
+    if roll < 70 {
+        let baotings: Vec<PlayerAction> = legal
+            .iter()
+            .copied()
+            .filter(|a| matches!(a, PlayerAction::DeclareBaoting { .. }))
+            .collect();
+        if !baotings.is_empty() {
+            return baotings[pick_rng_index(rng, baotings.len())];
         }
     }
 
@@ -243,6 +257,36 @@ fn assert_views_invariants(
                 seat_view.last_draw_or_meld_seq,
                 prev_draw_or_meld_seqs[s_idx]
             );
+            assert_eq!(
+                seat_view.is_baoting,
+                seat_view.baoting_seq.is_some(),
+                "is_baoting must match baoting_seq.is_some()"
+            );
+            if let Some(bt_seq) = seat_view.baoting_seq {
+                assert!(
+                    bt_seq <= view.seq,
+                    "baoting_seq ({bt_seq}) > view.seq ({})",
+                    view.seq
+                );
+            }
+        }
+
+        if view.rule_profile.require_baoting && viewer_seat_view.is_baoting {
+            for act in &view.legal_actions {
+                assert!(
+                    !matches!(
+                        act,
+                        PlayerAction::Discard {
+                            from_drawn: false,
+                            ..
+                        } | PlayerAction::DeclareBaoting { .. }
+                            | PlayerAction::Pon { .. }
+                            | PlayerAction::ExposedKong { .. }
+                            | PlayerAction::AddedKong { .. }
+                    ),
+                    "baoting seat {viewer:?} must never be offered forbidden action {act:?}"
+                );
+            }
         }
 
         assert_eq!(
@@ -409,6 +453,11 @@ fn play_fuzz_match<R: Ruleset>(
                     };
                     tracker.record_draw(drawn_tile, is_replacement, wall_remaining);
                     expected_draw_or_meld[drawer.index()] = ev.seq();
+                }
+                PlayerEventKind::TileDiscarded {
+                    is_baoting: true, ..
+                } => {
+                    stats.baoting_declarations += 1;
                 }
                 PlayerEventKind::MeldDeclared { seat, meld, .. } => {
                     expected_draw_or_meld[seat.index()] = ev.seq();
@@ -630,6 +679,47 @@ fn fixed_seed_1000_plus_hands_fuzz_invariants() {
         stats.exposed_kongs,
         stats.added_kongs,
         stats.concealed_kongs
+    );
+}
+
+#[test]
+fn fixed_seed_baoting_fuzz_invariants() {
+    let mut stats = FuzzStats::default();
+    let mut idx = 0u64;
+    while stats.east_only_hands < 250 {
+        play_fuzz_match(
+            MatchMode::EastOnly,
+            AnyRuleset::tuidaohu(true),
+            0xBA07_E457_0000_0000 + idx,
+            0xBA07_AC71_0000_0000 + idx,
+            0,
+            &mut stats,
+        );
+        idx += 1;
+    }
+    let mut free_idx = 0u64;
+    while stats.free_table_hands < 250 {
+        play_fuzz_match(
+            MatchMode::FreeTable,
+            AnyRuleset::tuidaohu(true),
+            0xBA07_F4EE_0000_0000 + free_idx,
+            0xBA07_AFEE_0000_0000 + free_idx,
+            6 + (free_idx as usize % 4),
+            &mut stats,
+        );
+        free_idx += 1;
+    }
+
+    assert!(stats.east_only_hands >= 250);
+    assert!(stats.free_table_hands >= 250);
+    assert!(
+        stats.baoting_declarations > 0,
+        "baoting fuzz must exercise DeclareBaoting"
+    );
+    assert!(stats.wins > 0, "baoting fuzz must exercise wins");
+    assert!(
+        stats.draw_games > 0,
+        "baoting fuzz must exercise draw games"
     );
 }
 

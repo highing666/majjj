@@ -94,7 +94,9 @@
   const CUTIN_PORTRAIT_SIZE = 184;
 
   const activeEmblem = $derived(
-    impact ? getCalligraphyEmblem(impact.emblemKey) : null,
+    impact && impact.emblemKey !== null
+      ? getCalligraphyEmblem(impact.emblemKey)
+      : null,
   );
 
   const aiPortraitProjection = $derived.by(() => {
@@ -292,6 +294,10 @@
           height={activeEmblem.height}
           decoding="async"
         />
+      </div>
+    {:else}
+      <div class="impact-emblem-wrap impact-typo-wrap" aria-label={active.label}>
+        <span class="impact-typo-emblem">{active.label}</span>
       </div>
     {/if}
 
@@ -791,6 +797,37 @@
 
   .is-reduced .impact-emblem-img {
     filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.68));
+  }
+
+  /* Typographic calligraphy-style emblem (used by lightweight 报听！ cut-in) */
+  .impact-typo-wrap {
+    padding: 4px 18px;
+  }
+
+  .impact-typo-emblem {
+    display: inline-block;
+    font-family: "STKaiti", "Kaiti SC", "KaiTi", "Songti SC", "STSong",
+      "Noto Serif CJK SC", "PingFang SC", serif;
+    font-size: clamp(46px, 14vh, 88px);
+    font-weight: 900;
+    line-height: 1.05;
+    letter-spacing: 0.06em;
+    white-space: nowrap;
+    background: linear-gradient(180deg, #fff9e3 0%, #ffd978 46%, #e79928 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    -webkit-text-stroke: 2.5px #24130a;
+    transform: skewX(var(--impact-skew, -7deg));
+    filter: drop-shadow(0 6px 12px rgba(0, 0, 0, 0.82))
+      drop-shadow(0 0 18px color-mix(in srgb, var(--impact-accent, #f5be58) 65%, transparent));
+    user-select: none;
+    pointer-events: none;
+  }
+
+  .is-reduced .impact-typo-emblem {
+    transform: none;
+    filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.72));
   }
 
   /* Sublabel info ribbon */

@@ -41,6 +41,7 @@ function makeSnapshot(overrides: Partial<TableSnapshot> = {}): TableSnapshot {
       seating: "FixedAdjacent",
       ai_difficulty: "Strong",
       pace: "Standard",
+      require_baoting: true,
     },
     pace: "Standard",
     slow_think_nudge_enabled: true,

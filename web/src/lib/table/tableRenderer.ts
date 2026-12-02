@@ -22,6 +22,7 @@ import {
   createDiscardInteractionController,
   type DiscardInteractionController,
   type DiscardInteractionState,
+  type DiscardPreviewCandidate,
   type HandTileSlot,
 } from "./discardInteraction";
 import {
@@ -35,7 +36,7 @@ import {
   computeCenterSealEdgeBars,
   computeCenterSealLayout,
   computeOpponentHandSlots,
-  computeRiverSlotPoint,
+  computeRiverRowPlacements,
   computeSeatBadgeLayout,
   computeTableLayout,
   computeViewerHandSlots,
@@ -55,8 +56,10 @@ import {
   buildSeatBadgeModel,
   buildVisibleRiverRows,
   deriveTurnCueState,
+  findLegalBaotingAction,
   findLegalDiscardAction,
   getRelativeSeats,
+  resolveBaotingRiverSeq,
   type RelativeSlot,
   type TurnCueState,
 } from "./viewModel";
@@ -78,6 +81,7 @@ export interface TableRenderParams {
   snapshot: TableSnapshot;
   pendingAddedKong: PendingAddedKong | null;
   inputLocked: boolean;
+  baotingSelecting?: boolean;
   confirmDiscard?: boolean;
   paperGrainEnabled?: boolean;
   reducedEffects?: boolean;
@@ -89,6 +93,7 @@ export interface TableRendererCallbacks {
   onTileHover?: (tile: Tile, fromDrawn: boolean) => void;
   onTileSelect?: (tile: Tile, fromDrawn: boolean) => void;
   onTileUnhover?: () => void;
+  onPreviewChange?: (candidate: DiscardPreviewCandidate | null) => void;
   onLayoutChange?: (layout: TableLayout) => void;
 }
 
@@ -106,6 +111,9 @@ interface ViewerHandVisual {
   restY: number;
   width: number;
   height: number;
+  baseAlpha: number;
+  baseTint: number;
+  baseShadowAlpha: number;
 }
 
 function addShadowedTilePair(
@@ -218,6 +226,7 @@ export class TableSceneRenderer {
   private readonly lastDragOffsets = new Map<string, { dx: number; dy: number }>();
   private snapBackRaf: number | null = null;
   private suppressInteractionApply = false;
+  private lastBaotingSelecting = false;
   private readonly interaction: DiscardInteractionController;
   private readonly paperGrainFilter: PaperGrainFilter | null;
 
@@ -256,6 +265,9 @@ export class TableSceneRenderer {
       },
       onTileSelect: (tile, fromDrawn) => {
         this.callbacks.onTileSelect?.(tile, fromDrawn);
+      },
+      onPreviewChange: (candidate) => {
+        this.callbacks.onPreviewChange?.(candidate);
       },
       onStateChange: (state) => {
         if (!this.suppressInteractionApply) {
@@ -452,6 +464,9 @@ export class TableSceneRenderer {
       view.turn.active_seat,
     );
     const legalSlotIds = this.drawViewerHand(layout, params, turnCue);
+    const baotingSelecting = Boolean(params.baotingSelecting);
+    const baotingModeChanged = baotingSelecting !== this.lastBaotingSelecting;
+    this.lastBaotingSelecting = baotingSelecting;
 
     this.suppressInteractionApply = true;
     try {
@@ -460,6 +475,7 @@ export class TableSceneRenderer {
       this.interaction.syncContext({
         canDiscard: legalSlotIds.size > 0 && !params.inputLocked,
         legalSlotIds,
+        resetSelection: baotingModeChanged,
       });
     } finally {
       this.suppressInteractionApply = false;
@@ -485,6 +501,13 @@ export class TableSceneRenderer {
   private clearAll(includeAuxiliaryLayers: boolean): void {
     this.cancelSnapBackAnimation();
     this.viewerHandVisuals = [];
+    this.lastBaotingSelecting = false;
+    this.suppressInteractionApply = true;
+    try {
+      this.interaction.syncContext({ canDiscard: false });
+    } finally {
+      this.suppressInteractionApply = false;
+    }
     disposeContainerChildren(this.feltLayer);
     disposeContainerChildren(this.centerSealLayer);
     disposeContainerChildren(this.riverLayer);
@@ -618,15 +641,17 @@ export class TableSceneRenderer {
     activeSlot: RelativeSlot | null,
   ): void {
     disposeContainerChildren(this.riverLayer);
-    const { riverTileW: tw, riverTileH: th } = layout;
 
     const placeRiverTile = (
       tile: Tile,
       x: number,
       y: number,
+      tileW: number,
+      tileH: number,
       rotation: number,
       isTsumogiri: boolean,
       isLatest: boolean,
+      isBaotingSideways: boolean,
     ) => {
       const sprite = addShadowedTileSprite(
         this.riverLayer,
@@ -634,15 +659,15 @@ export class TableSceneRenderer {
         tile,
         x,
         y,
-        tw,
-        th,
+        tileW,
+        tileH,
         rotation,
         1.5,
         "laid",
       );
-      const isHorizontal = rotation === 0 || Math.abs(rotation - Math.PI) < 0.01;
-      const rw = isHorizontal ? tw : th;
-      const rh = isHorizontal ? th : tw;
+      const isVerticalSprite = Math.abs(Math.cos(rotation)) > 0.5;
+      const rw = isVerticalSprite ? tileW : tileH;
+      const rh = isVerticalSprite ? tileH : tileW;
 
       if (isTsumogiri) {
         sprite.alpha = 0.84;
@@ -650,9 +675,17 @@ export class TableSceneRenderer {
 
         const dot = new Graphics();
         dot
-          .circle(x + rw * 0.28, y - rh * 0.28, Math.max(1.5, tw * 0.08))
+          .circle(x + rw * 0.28, y - rh * 0.28, Math.max(1.5, tileW * 0.08))
           .fill({ color: INK_DARK, alpha: 0.42 });
         this.riverLayer.addChild(dot);
+      }
+
+      if (isBaotingSideways && !isLatest) {
+        const baotingFrame = new Graphics();
+        baotingFrame
+          .roundRect(x - rw / 2 - 1, y - rh / 2 - 1, rw + 2, rh + 2, 4)
+          .stroke({ width: 1.5, color: ACTIVE_GLOW, alpha: 0.75 });
+        this.riverLayer.addChild(baotingFrame);
       }
 
       if (isLatest) {
@@ -698,25 +731,34 @@ export class TableSceneRenderer {
         .stroke({ width: 1, color: 0x020608, alpha: 0.55 });
       this.riverLayer.addChild(troughBg);
 
+      const seatView = seatByName.get(relative[side]);
+      const baotingRiverSeq = resolveBaotingRiverSeq(seatView);
       const perLine = layout.riverGrid[side].perLine;
-      const rows = buildVisibleRiverRows(
-        seatByName.get(relative[side])?.river ?? [],
-        perLine,
-      );
+      const rows = buildVisibleRiverRows(seatView?.river ?? [], perLine);
       rows.forEach((row, rIdx) => {
+        const sidewaysIdx =
+          baotingRiverSeq !== null
+            ? row.findIndex((entry) => entry.seq === baotingRiverSeq)
+            : -1;
+        const placements = computeRiverRowPlacements(
+          layout,
+          side,
+          rIdx,
+          row.length,
+          sidewaysIdx >= 0 ? sidewaysIdx : null,
+        );
         row.forEach((entry, cIdx) => {
-          const slot = computeRiverSlotPoint(
-            layout,
-            side,
-            rIdx * perLine + cIdx,
-          );
+          const slot = placements[cIdx];
           placeRiverTile(
             entry.tile,
             slot.x,
             slot.y,
+            slot.tileW,
+            slot.tileH,
             slot.rotation,
             entry.is_tsumogiri,
             entry.seq === latestSeq,
+            slot.isSideways,
           );
         });
       });
@@ -918,7 +960,12 @@ export class TableSceneRenderer {
         dealer,
         activeSeat,
       );
-      const badgeLayout = computeSeatBadgeLayout(rect, model.isDealer);
+      const badgeLayout = computeSeatBadgeLayout(
+        rect,
+        model.isDealer,
+        0,
+        model.isBaoting,
+      );
       const box = new Graphics();
       box
         .roundRect(rect.x, rect.y, rect.width, rect.height, badgeLayout.cornerRadius)
@@ -986,6 +1033,29 @@ export class TableSceneRenderer {
         this.badgeLayer.addChild(dealerLabel);
       }
 
+      if (badgeLayout.baotingPillRect) {
+        const bp = badgeLayout.baotingPillRect;
+        const baotingPill = new Graphics();
+        baotingPill
+          .roundRect(bp.x, bp.y, bp.width, bp.height, 5)
+          .fill({ color: ACTIVE_GLOW });
+        this.badgeLayer.addChild(baotingPill);
+
+        const baotingLabel = new Text({
+          text: "听",
+          style: {
+            fontFamily: UI_FONT,
+            fontSize: pillFontSize,
+            fontWeight: "900",
+            fill: 0x181a20,
+          },
+        });
+        baotingLabel.anchor.set(0.5);
+        baotingLabel.position.set(bp.x + bp.width / 2, centerY);
+        fitTextToWidth(baotingLabel, bp.width - 2);
+        this.badgeLayer.addChild(baotingLabel);
+      }
+
       const scoreText = new Text({
         text: model.scoreText,
         style: {
@@ -1003,17 +1073,13 @@ export class TableSceneRenderer {
         rect,
         model.isDealer,
         scoreText.width,
+        model.isBaoting,
       );
-      const statusSuffix =
-        model.isOffline && model.isAiAssisted
-          ? "·离线托管"
-          : model.isOffline
-            ? "·离线"
-            : model.isAiAssisted
-              ? "·托管"
-              : "";
+      const displayName = model.statusSuffix
+        ? `${model.name}·${model.statusSuffix}`
+        : model.name;
       const nameLabel = new Text({
-        text: `${model.name}${statusSuffix}`,
+        text: displayName,
         style: {
           fontFamily: UI_FONT,
           fontSize: badgeLayout.nameFontSize,
@@ -1027,9 +1093,8 @@ export class TableSceneRenderer {
       this.badgeLayer.addChild(nameLabel);
     };
 
-    drawBadge(relative.top, layout.badges.top);
-    drawBadge(relative.right, layout.badges.right);
-    drawBadge(relative.left, layout.badges.left);
+    // Only draw compact self (`bottom`) nameplate on Canvas;
+    // opponents (`top`, `left`, `right`) render via unified DOM `TableSeatCards` (ADR-0020).
     drawBadge(relative.bottom, layout.badges.bottom);
   }
 
@@ -1059,6 +1124,11 @@ export class TableSceneRenderer {
       hasDrawn,
     );
 
+    const baotingSelecting = Boolean(params.baotingSelecting);
+    const isViewerBaotingLocked = Boolean(
+      view.seats.find((s) => s.seat === view.viewer)?.is_baoting,
+    );
+
     const addInteractiveHandTile = (
       slotId: string,
       tile: Tile,
@@ -1068,16 +1138,42 @@ export class TableSceneRenderer {
     ) => {
       const legal =
         !params.inputLocked &&
-        findLegalDiscardAction(view.legal_actions, tile, fromDrawn) !== null;
+        (baotingSelecting
+          ? findLegalBaotingAction(view.legal_actions, tile, fromDrawn) !== null
+          : findLegalDiscardAction(view.legal_actions, tile, fromDrawn) !== null);
       const slot: HandTileSlot = { slotId, tile, fromDrawn, legal };
       if (legal) {
         legalSlotIds.add(slotId);
       }
 
+      const isDimmedForBaotingSelect = baotingSelecting && !legal;
+      const isHighlightedForBaotingSelect = baotingSelecting && legal;
+      const isLockedClosedTile =
+        !baotingSelecting && isViewerBaotingLocked && !fromDrawn;
+
+      const baseAlpha = isDimmedForBaotingSelect
+        ? 0.42
+        : isLockedClosedTile
+          ? 0.72
+          : 1;
+      const baseTint = isDimmedForBaotingSelect
+        ? 0x9aa6b2
+        : isHighlightedForBaotingSelect
+          ? 0xfff5d4
+          : isLockedClosedTile
+            ? 0xd6deea
+            : 0xffffff;
+      const baseShadowAlpha = isDimmedForBaotingSelect
+        ? 0.25
+        : isLockedClosedTile
+          ? 0.45
+          : 0.65;
+
       const { x, y, width: tw, height: th } = geom;
-      const visualY = y - liftY;
+      const totalLiftY = liftY + (isHighlightedForBaotingSelect ? 4 : 0);
+      const visualY = y - totalLiftY;
       const restX = geom.restX;
-      const restY = geom.restY - liftY;
+      const restY = geom.restY - totalLiftY;
 
       const { sprite, shadow } = addShadowedTilePair(
         this.viewerHandLayer,
@@ -1108,6 +1204,9 @@ export class TableSceneRenderer {
         restY,
         width: tw,
         height: th,
+        baseAlpha,
+        baseTint,
+        baseShadowAlpha,
       });
 
       if (legal) {
@@ -1245,10 +1344,10 @@ export class TableSceneRenderer {
       v.sprite.width = v.width;
       v.sprite.height = v.height;
       v.sprite.rotation = 0;
-      v.sprite.tint = 0xffffff;
-      v.sprite.alpha = 1;
+      v.sprite.tint = v.baseTint;
+      v.sprite.alpha = v.baseAlpha;
       v.shadow.position.set(v.restX, v.restY + 3);
-      v.shadow.alpha = 0.65;
+      v.shadow.alpha = v.baseShadowAlpha;
       v.selectRing.visible = false;
 
       if (isDragging && state.drag) {
