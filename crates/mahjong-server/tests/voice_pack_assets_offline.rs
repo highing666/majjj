@@ -1,7 +1,8 @@
 //! Offline single-binary embedding gate for the 7 built-in `VoicePack` (`角色语音包`) assets.
 //!
 //! Verifies that `rust-embed` (`EmbeddedStaticAssets`) compiles and serves every canonical
-//! VoicePack's `manifest.json` (valid JSON, 46 shared slots + optional human `baoting` slot,
+//! VoicePack's `manifest.json` (valid JSON, asymmetric ADR-0022 contract: 47 slots incl. required
+//! `baoting` for the 2 human packs and 46 base slots with optional `baoting` for the 5 AI packs,
 //! non-overlapping bounds) and `sprite.m4a` (`audio/mp4`, valid MP4 header, total <= 2.0 MiB budget),
 //! and returns `None` (HTTP 404, never SPA `index.html`) for unknown VoicePack paths.
 
@@ -11,7 +12,7 @@ use mahjong_server::persona::{PersonaId, HUMAN_VOICE_PACK_IDS};
 use mahjong_server::static_assets::{EmbeddedStaticAssets, StaticAssetError, StaticAssetSource};
 
 const MAX_TOTAL_M4A_BYTES: usize = 2 * 1024 * 1024; // 2.0 MiB budget ceiling
-const OPTIONAL_SLOTS: &[&str] = &["baoting"];
+const HUMAN_ONLY_SLOTS: &[&str] = &["baoting"];
 
 const VOICE_PACK_SCHEMA_TS: &str = include_str!("../../../web/src/lib/audio/voicePackSchema.ts");
 
@@ -99,7 +100,8 @@ fn embedded_assets_serve_all_seven_voice_packs_within_budget_and_404_unknown() {
             .as_object()
             .expect("manifest sprites must be a JSON object");
         let canonical_set: HashSet<&str> = canonical_slots.iter().copied().collect();
-        let optional_set: HashSet<&str> = OPTIONAL_SLOTS.iter().copied().collect();
+        let human_only_set: HashSet<&str> = HUMAN_ONLY_SLOTS.iter().copied().collect();
+        let is_human_pack = HUMAN_VOICE_PACK_IDS.contains(&pack_id);
 
         for key in sprites.keys() {
             assert!(
@@ -112,7 +114,7 @@ fn embedded_assets_serve_all_seven_voice_packs_within_budget_and_404_unknown() {
         for &slot in &canonical_slots {
             let Some(raw_pair) = sprites.get(slot) else {
                 assert!(
-                    optional_set.contains(slot),
+                    !is_human_pack && human_only_set.contains(slot),
                     "{pack_id} missing required canonical slot '{slot}'"
                 );
                 continue;

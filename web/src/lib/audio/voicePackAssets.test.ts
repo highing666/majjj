@@ -8,6 +8,7 @@ import {
   ALL_VOICE_SLOTS,
   BASE_VOICE_SLOTS,
   HUMAN_ONLY_VOICE_SLOTS,
+  HUMAN_VOICE_PACK_IDS,
   VOICE_ACTION_SLOTS,
   VOICE_EMOTE_SLOTS,
   VOICE_SLOT_SPEECH_TEXT,
@@ -131,7 +132,7 @@ describe("VoicePack manifest parser and committed 7-pack assets", () => {
     ).toBeNull();
   });
 
-  it("ships all 7 playable VoicePacks covering 46 shared slots plus optional baoting within the 2.0 MB total budget", () => {
+  it("ships all 7 playable VoicePacks (47 slots incl. baoting for human packs, 46 base slots for AI packs) within the 2.0 MB total budget", () => {
     expect(ALL_VOICE_PACK_IDS).toHaveLength(7);
     expect(VOICE_TILE_SLOTS).toHaveLength(34);
     expect(VOICE_ACTION_SLOTS).toHaveLength(7);
@@ -141,6 +142,7 @@ describe("VoicePack manifest parser and committed 7-pack assets", () => {
     expect(ALL_VOICE_SLOTS).toHaveLength(47);
 
     const canonicalSlotSet = new Set<string>(ALL_VOICE_SLOTS);
+    const humanPackSet = new Set<string>(HUMAN_VOICE_PACK_IDS);
     let totalM4aBytes = 0;
 
     for (const packId of ALL_VOICE_PACK_IDS) {
@@ -162,7 +164,8 @@ describe("VoicePack manifest parser and committed 7-pack assets", () => {
 
       const spriteKeys = Object.keys(manifest!.sprites);
       const spriteKeySet = new Set(spriteKeys);
-      for (const requiredSlot of BASE_VOICE_SLOTS) {
+      const requiredSlots = humanPackSet.has(packId) ? ALL_VOICE_SLOTS : BASE_VOICE_SLOTS;
+      for (const requiredSlot of requiredSlots) {
         expect(spriteKeySet.has(requiredSlot), `${packId} missing required slot ${requiredSlot}`).toBe(true);
       }
       for (const key of spriteKeys) {

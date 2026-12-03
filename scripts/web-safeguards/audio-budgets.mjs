@@ -27,10 +27,9 @@ function loadVoicePackSchemaConstants(cwd, srcRoot) {
   if (!speechMatch) {
     throw new Error(`Could not locate VOICE_SLOT_SPEECH_TEXT in ${path.relative(cwd, schemaPath)}`);
   }
-  const packIds = [
-    ...parseConstStringArray("AI_VOICE_PACK_IDS"),
-    ...parseConstStringArray("HUMAN_VOICE_PACK_IDS"),
-  ];
+  const aiPackIds = parseConstStringArray("AI_VOICE_PACK_IDS");
+  const humanPackIds = parseConstStringArray("HUMAN_VOICE_PACK_IDS");
+  const packIds = [...aiPackIds, ...humanPackIds];
   const tileSlots = new Set(parseConstStringArray("VOICE_TILE_SLOTS"));
   const actionSlots = new Set(parseConstStringArray("VOICE_ACTION_SLOTS"));
   const humanOnlySlots = new Set(parseConstStringArray("HUMAN_ONLY_VOICE_SLOTS"));
@@ -42,7 +41,14 @@ function loadVoicePackSchemaConstants(cwd, srcRoot) {
     throw new Error(`Expected 47 canonical VoicePack slots in schema, parsed ${slots.length}`);
   }
   const requiredBaseSlots = slots.filter((slot) => !humanOnlySlots.has(slot));
-  return { packIds, slots, requiredBaseSlots, tileSlots, actionSlots };
+  return {
+    packIds,
+    humanPackIdSet: new Set(humanPackIds),
+    slots,
+    requiredBaseSlots,
+    tileSlots,
+    actionSlots,
+  };
 }
 
 function loadBgmTrackIds(cwd, srcRoot) {
@@ -204,6 +210,7 @@ export function checkAudioBudgets(ctx, failures) {
   // 5. Offline 7-pack VoicePack AudioSprite gate (web/public/assets/vo & web/dist/assets/vo)
   const {
     packIds: VOICE_PACK_IDS,
+    humanPackIdSet: HUMAN_VOICE_PACK_ID_SET,
     slots: CANONICAL_VOICE_SLOTS,
     requiredBaseSlots: REQUIRED_BASE_VOICE_SLOTS,
     tileSlots: VOICE_TILE_SLOT_SET,
@@ -254,7 +261,10 @@ export function checkAudioBudgets(ctx, failures) {
 
         const keys = Object.keys(sprites);
         const keySet = new Set(keys);
-        const missingSlots = REQUIRED_BASE_VOICE_SLOTS.filter((s) => !keySet.has(s));
+        const requiredSlots = HUMAN_VOICE_PACK_ID_SET.has(packId)
+          ? CANONICAL_VOICE_SLOTS
+          : REQUIRED_BASE_VOICE_SLOTS;
+        const missingSlots = requiredSlots.filter((s) => !keySet.has(s));
         const extraSlots = keys.filter((k) => !CANONICAL_VOICE_SLOTS.includes(k));
         if (missingSlots.length > 0) {
           failures.push(
