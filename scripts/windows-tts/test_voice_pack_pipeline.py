@@ -513,6 +513,105 @@ class BatchPipelineEndToEndTests(unittest.TestCase):
                 patched_manifest["duration"] + 0.01,
             )
 
+    def test_interior_slot_patch_restitches_in_canonical_order_and_preserves_untouched_clips(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            out_dir = root / "vo"
+            voices_dir = root / "voices"
+
+            gvp.generate_voice_packs(
+                pack_ids=["human_male"],
+                output_dir=out_dir,
+                voices_dir=voices_dir,
+                synthesizer=gvp.DryRunSynthesizer(),
+                encoder=_fake_m4a_encoder,
+                bitrate_bps=24000,
+            )
+
+            manifest_before = json.loads(
+                (out_dir / "human_male" / "manifest.json").read_text(encoding="utf-8")
+            )
+            pcm_before = _fake_m4a_decoder(out_dir / "human_male" / "sprite.m4a", 24000)
+
+            def _slice_pcm(pcm: bytes, sprite_entry: List[float]) -> bytes:
+                start_sec, dur_sec = sprite_entry
+                total_samples = len(pcm) // 2
+                lo = max(0, min(total_samples, int(round(start_sec * 24000))))
+                hi = max(lo + 1, min(total_samples, int(round((start_sec + dur_sec) * 24000))))
+                return pcm[lo * 2 : hi * 2]
+
+            m1_pcm_before = _slice_pcm(pcm_before, manifest_before["sprites"]["m1"])
+            kong_pcm_before = _slice_pcm(pcm_before, manifest_before["sprites"]["kong"])
+            pong_start_before, pong_dur_before = manifest_before["sprites"]["pong"]
+            kong_start_before, kong_dur_before = manifest_before["sprites"]["kong"]
+
+            synthesized_calls: List[Tuple[str, str]] = []
+
+            class LongerPongSynthesizer(gvp.DryRunSynthesizer):
+                def synthesize_slot(
+                    self, pack: gvp.VoicePackSpec, slot: gvp.VoiceSlotSpec
+                ) -> Tuple[bytes, int]:
+                    synthesized_calls.append((pack.pack_id, slot.slot_id))
+                    if slot.slot_id == "pong":
+                        return self._tone_pcm16(0.70, 880.0, amplitude=0.40), self.sample_rate
+                    return super().synthesize_slot(pack, slot)
+
+            patch_results = gvp.generate_voice_packs(
+                pack_ids=["human_male"],
+                patch_slots=["pong"],
+                output_dir=out_dir,
+                voices_dir=voices_dir,
+                synthesizer=LongerPongSynthesizer(),
+                encoder=_fake_m4a_encoder,
+                decoder=_fake_m4a_decoder,
+                bitrate_bps=24000,
+            )
+
+            self.assertEqual([r.pack_id for r in patch_results], ["human_male"])
+            self.assertEqual(synthesized_calls, [("human_male", "pong")])
+
+            manifest_after = json.loads(
+                (out_dir / "human_male" / "manifest.json").read_text(encoding="utf-8")
+            )
+            pcm_after = _fake_m4a_decoder(out_dir / "human_male" / "sprite.m4a", 24000)
+
+            expected_slot_ids = [
+                s.slot_id for s in gvp.slots_for_pack(gvp.PACK_SPECS_BY_ID["human_male"])
+            ]
+            self.assertEqual(list(manifest_after["sprites"].keys()), expected_slot_ids)
+
+            # Verify non-overlapping bounds with uniform gap across all 47 re-stitched slots
+            ordered_slices = list(manifest_after["sprites"].values())
+            for idx, (start, dur) in enumerate(ordered_slices):
+                self.assertGreaterEqual(start, 0.0)
+                self.assertGreater(dur, 0.0)
+                self.assertLessEqual(start + dur, manifest_after["duration"] + 1e-3)
+                if idx > 0:
+                    prev_start, prev_dur = ordered_slices[idx - 1]
+                    self.assertGreaterEqual(start, prev_start + prev_dur + 0.07)
+
+            # Patched interior slot `pong` grew and shifted subsequent slots right
+            pong_start_after, pong_dur_after = manifest_after["sprites"]["pong"]
+            kong_start_after, kong_dur_after = manifest_after["sprites"]["kong"]
+            self.assertAlmostEqual(pong_start_after, pong_start_before, delta=1e-3)
+            self.assertGreater(pong_dur_after, pong_dur_before + 0.30)
+            self.assertGreater(kong_start_after, kong_start_before + 0.30)
+            self.assertAlmostEqual(kong_dur_after, kong_dur_before, delta=1e-3)
+
+            # Untouched slots before and after `pong` retain their original audio content
+            self.assertEqual(_slice_pcm(pcm_after, manifest_after["sprites"]["m1"]), m1_pcm_before)
+            self.assertAlmostEqual(
+                _pcm16_rms_dbfs(_slice_pcm(pcm_after, manifest_after["sprites"]["kong"])),
+                _pcm16_rms_dbfs(kong_pcm_before),
+                delta=0.1,
+            )
+            self.assertEqual(
+                len(_slice_pcm(pcm_after, manifest_after["sprites"]["kong"])),
+                len(kong_pcm_before),
+            )
+
     def test_runaway_slot_duration_triggers_retry_and_keeps_shortest_clip(self) -> None:
         attempts: Dict[str, int] = {}
 

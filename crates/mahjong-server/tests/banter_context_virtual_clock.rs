@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::{
-    no_reaction_wall, pump_ai_turn, start_solo_east_table, tile, tiles, yield_tasks, PlannedReply,
-    ScriptedLlmClient, TempDirGuard, VirtualClient,
+    assert_plain_language_banter_prompt, no_reaction_wall, pump_ai_turn, start_solo_east_table,
+    tile, tiles, yield_tasks, PlannedReply, ScriptedLlmClient, TempDirGuard, VirtualClient,
 };
 use mahjong_core::{build_preset_wall, MatchMode, PlayerAction, PresetWallProvider, Seat};
 use mahjong_server::banter::{build_system_prompt, BANTER_CHAIN_REPLY_DELAY, TABLE_CHAT_COOLDOWN};
@@ -78,51 +78,6 @@ fn assert_system_prompt_contract(prompt: &str, persona_name: &str) {
     assert!(!prompt.contains("预计算手牌事实"));
     assert!(!prompt.contains("向听"));
     assert!(!prompt.contains("听口"));
-}
-
-fn assert_plain_language_banter_prompt(user_prompt: &str) {
-    for forbidden in [
-        "(摸)",
-        "(手)",
-        "向听",
-        "有效进张",
-        "听口",
-        "绝张空听",
-        "预计算手牌事实",
-        "近舍",
-        "共舍",
-        "舍出",
-        "集中舍",
-        "连摸打",
-        "连手打",
-        "第1巡",
-        "第2巡",
-        "第3巡",
-        "1 巡",
-        "巡前",
-    ] {
-        assert!(
-            !user_prompt.contains(forbidden),
-            "banter prompt must not contain jargon token `{forbidden}`:\n{user_prompt}"
-        );
-    }
-    for suit in ["万", "条", "筒"] {
-        for count in 0..=9 {
-            let exact_suit_count = format!("{suit}{count}/");
-            assert!(
-                !user_prompt.contains(&exact_suit_count),
-                "banter prompt must not contain exact suit count `{exact_suit_count}`:\n{user_prompt}"
-            );
-        }
-    }
-    assert!(
-        !user_prompt.contains("（自己）"),
-        "banned self label found:\n{user_prompt}"
-    );
-    assert!(
-        !user_prompt.contains("发牌员"),
-        "dealer-rigged bias found:\n{user_prompt}"
-    );
 }
 
 #[tokio::test(start_paused = true)]

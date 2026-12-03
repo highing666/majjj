@@ -549,25 +549,36 @@ def _round_sec(value: float) -> float:
     return round(value, 4)
 
 
-def stitch_audio_sprite(
+def _append_sprite_clips(
     slot_clips: Sequence[Tuple[str, bytes]],
     *,
     sample_rate: int = DEFAULT_SAMPLE_RATE,
     gap_sec: float = DEFAULT_CLIP_GAP_SEC,
     tail_pad_sec: float = DEFAULT_TAIL_PAD_SEC,
+    prefix_pcm: bytes = b"",
+    initial_sprites: Optional[Dict[str, List[float]]] = None,
+    leading_gap: bool = False,
 ) -> Tuple[bytes, Dict[str, List[float]], float]:
-    """Concatenate ordered `(slot_id, pcm16_bytes)` clips into one AudioSprite PCM buffer."""
+    """Append ordered `(slot_id, pcm16_bytes)` clips onto an optional PCM prefix with uniform gaps."""
+    if len(prefix_pcm) % 2 != 0:
+        raise ValueError("Existing sprite PCM16 prefix length must be even")
     gap_samples = max(1, int(round(gap_sec * sample_rate)))
     gap_bytes = b"\x00\x00" * gap_samples
     tail_bytes = b"\x00\x00" * max(0, int(round(tail_pad_sec * sample_rate)))
 
-    chunks: List[bytes] = []
-    sprites: Dict[str, List[float]] = {}
-    cursor_samples = 0
+    chunks: List[bytes] = [prefix_pcm] if prefix_pcm else []
+    sprites: Dict[str, List[float]] = (
+        {k: list(v) for k, v in initial_sprites.items()} if initial_sprites else {}
+    )
+    cursor_samples = len(prefix_pcm) // 2
 
     for idx, (slot_id, clip_pcm) in enumerate(slot_clips):
         if len(clip_pcm) == 0 or len(clip_pcm) % 2 != 0:
             raise ValueError(f"Slot '{slot_id}' produced empty or unaligned PCM16 audio")
+        if leading_gap or idx > 0:
+            chunks.append(gap_bytes)
+            cursor_samples += gap_samples
+
         clip_samples = len(clip_pcm) // 2
         start_sec = _round_sec(cursor_samples / float(sample_rate))
         dur_sec = _round_sec(clip_samples / float(sample_rate))
@@ -576,16 +587,29 @@ def stitch_audio_sprite(
         chunks.append(clip_pcm)
         cursor_samples += clip_samples
 
-        if idx < len(slot_clips) - 1:
-            chunks.append(gap_bytes)
-            cursor_samples += gap_samples
-
     if tail_bytes:
         chunks.append(tail_bytes)
         cursor_samples += len(tail_bytes) // 2
 
     total_duration_sec = _round_sec(cursor_samples / float(sample_rate))
     return b"".join(chunks), sprites, total_duration_sec
+
+
+def stitch_audio_sprite(
+    slot_clips: Sequence[Tuple[str, bytes]],
+    *,
+    sample_rate: int = DEFAULT_SAMPLE_RATE,
+    gap_sec: float = DEFAULT_CLIP_GAP_SEC,
+    tail_pad_sec: float = DEFAULT_TAIL_PAD_SEC,
+) -> Tuple[bytes, Dict[str, List[float]], float]:
+    """Concatenate ordered `(slot_id, pcm16_bytes)` clips into one AudioSprite PCM buffer."""
+    return _append_sprite_clips(
+        slot_clips,
+        sample_rate=sample_rate,
+        gap_sec=gap_sec,
+        tail_pad_sec=tail_pad_sec,
+        leading_gap=False,
+    )
 
 
 def encode_m4a_auto(
@@ -775,39 +799,20 @@ def _patch_existing_pack_audio(
             if existing_samples < min_prefix_samples:
                 prefix_pcm += b"\x00\x00" * (min_prefix_samples - existing_samples)
 
-        gap_samples = max(1, int(round(gap_sec * sample_rate)))
-        gap_bytes = b"\x00\x00" * gap_samples
-        tail_bytes = b"\x00\x00" * max(0, int(round(tail_pad_sec * sample_rate)))
-
-        chunks: List[bytes] = [prefix_pcm]
-        cursor_samples = len(prefix_pcm) // 2
-        merged_sprites: Dict[str, List[float]] = dict(kept_sprites)
-
-        for slot in pack_slots:
-            if slot.slot_id not in patched_clips:
-                continue
-            clip_pcm = patched_clips[slot.slot_id]
-            if len(clip_pcm) == 0 or len(clip_pcm) % 2 != 0:
-                raise ValueError(
-                    f"Slot '{slot.slot_id}' produced empty or unaligned PCM16 audio"
-                )
-            chunks.append(gap_bytes)
-            cursor_samples += gap_samples
-
-            clip_samples = len(clip_pcm) // 2
-            start_sec = _round_sec(cursor_samples / float(sample_rate))
-            dur_sec = _round_sec(clip_samples / float(sample_rate))
-            merged_sprites[slot.slot_id] = [start_sec, dur_sec]
-
-            chunks.append(clip_pcm)
-            cursor_samples += clip_samples
-
-        if tail_bytes:
-            chunks.append(tail_bytes)
-            cursor_samples += len(tail_bytes) // 2
-
-        total_duration = _round_sec(cursor_samples / float(sample_rate))
-        return b"".join(chunks), merged_sprites, total_duration
+        appended_clips = [
+            (slot.slot_id, patched_clips[slot.slot_id])
+            for slot in pack_slots
+            if slot.slot_id in patched_clips
+        ]
+        return _append_sprite_clips(
+            appended_clips,
+            sample_rate=sample_rate,
+            gap_sec=gap_sec,
+            tail_pad_sec=tail_pad_sec,
+            prefix_pcm=prefix_pcm,
+            initial_sprites=kept_sprites,
+            leading_gap=True,
+        )
 
     # Fallback when replacing an interior slot: extract kept clips and re-stitch in canonical order
     total_existing_samples = len(existing_pcm) // 2

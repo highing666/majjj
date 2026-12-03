@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::{
-    pump_ai_turn, tile, tiles, yield_tasks, PlannedReply, RecordingTtsClient, ScriptedLlmClient,
-    VirtualClient,
+    assert_plain_language_banter_prompt, pump_ai_turn, tile, tiles, yield_tasks, PlannedReply,
+    RecordingTtsClient, ScriptedLlmClient, VirtualClient,
 };
 use mahjong_ai::AiDifficulty;
 use mahjong_core::{build_preset_wall, MatchMode, PlayerAction, PresetWallProvider, Seat};
@@ -23,40 +23,6 @@ const AI_TABLE_PERSONAS: [(Seat, PersonaId); 3] = [
     (Seat::West, PersonaId::TeaSarcasm),
     (Seat::North, PersonaId::TiltedMaster),
 ];
-
-fn assert_plain_language_baoting_prompt(user_prompt: &str) {
-    for forbidden in [
-        "(摸)",
-        "(手)",
-        "向听",
-        "有效进张",
-        "听口",
-        "绝张空听",
-        "预计算手牌事实",
-        "近舍",
-        "共舍",
-        "舍出",
-        "集中舍",
-        "连摸打",
-        "连手打",
-        "第1巡",
-        "第2巡",
-        "第3巡",
-        "1 巡",
-        "巡前",
-        "（自己）",
-        "发牌员",
-    ] {
-        assert!(
-            !user_prompt.contains(forbidden),
-            "baoting prompt must not contain jargon token `{forbidden}`:\n{user_prompt}"
-        );
-    }
-    assert!(
-        !user_prompt.contains('切'),
-        "baoting prompt must not contain unintended '切':\n{user_prompt}"
-    );
-}
 
 fn east_ai_instant_baoting_wall() -> Vec<mahjong_core::Tile> {
     // East (AI dealer) holds 111m 222m 333m 44m C C 9p -> discards 9p to DeclareBaoting
@@ -184,7 +150,7 @@ async fn ai_baoting_routes_first_to_actor_with_highlight_prompt_triggers_tts_and
         Some(PersonaId::QuickHothead),
         "AI baoting first-turn banter must use the baoting AI's persona"
     );
-    assert_plain_language_baoting_prompt(&opener_req.user_prompt);
+    assert_plain_language_banter_prompt(&opener_req.user_prompt);
     assert!(
         opener_req.user_prompt.contains("刚刚报听")
             && opener_req.user_prompt.contains("九筒")
@@ -236,7 +202,7 @@ async fn ai_baoting_routes_first_to_actor_with_highlight_prompt_triggers_tts_and
         Some(Seat::East),
         "follow-up speaker must be another seated AI, not the baoting AI itself"
     );
-    assert_plain_language_baoting_prompt(&followup_req.user_prompt);
+    assert_plain_language_banter_prompt(&followup_req.user_prompt);
     assert!(
         followup_req.user_prompt.contains("听！"),
         "follow-up prompt should carry the baoting AI's opening utterance:\n{}",
@@ -706,7 +672,7 @@ async fn human_and_ai_assisted_human_baoting_wake_seated_ai_and_never_dispatch_t
             "human baoting must use the reacting-AI prompt framing:\n{}",
             reqs[0].user_prompt
         );
-        assert_plain_language_baoting_prompt(&reqs[0].user_prompt);
+        assert_plain_language_banter_prompt(&reqs[0].user_prompt);
 
         let msgs = east.drain_all();
         assert!(

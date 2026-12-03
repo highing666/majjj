@@ -9,6 +9,7 @@ import type { PlayerEvent } from "../protocol/generated/PlayerEvent";
 import type { RevealedHand } from "../protocol/generated/RevealedHand";
 import type { SeatInfo } from "../protocol/generated/SeatInfo";
 import { ALL_SEATS } from "../protocol/seats";
+import { makeSeatInfo } from "../table/testFixtures";
 import { createAudioEventRouter } from "./audioRouter";
 import { BGM_FADE_IN_SEC, BGM_FADE_OUT_SEC } from "./bgmPlayer";
 import type {
@@ -2642,54 +2643,26 @@ describe("AudioEventRouter", () => {
     const sfxGainNode = env.gainNodes[1]!.node;
     const baotingIdx = ALL_VOICE_SLOTS.indexOf("baoting");
     const seatsWithAiAssistedHuman: [SeatInfo, SeatInfo, SeatInfo, SeatInfo] = [
-      {
-        seat: "East",
+      makeSeatInfo("East", "自家", { voice_pack_id: "human_male" }),
+      makeSeatInfo("South", "托管玩家", {
         kind: "Human",
-        nickname: "自家",
-        connected: true,
-        ai_assisted: false,
-        ai_difficulty: null,
-        ai_style: null,
-        persona_id: null,
-        mood: null,
-        voice_pack_id: "human_male",
-      },
-      {
-        seat: "South",
-        kind: "Human",
-        nickname: "托管玩家",
-        connected: true,
         ai_assisted: true,
-        ai_difficulty: null,
-        ai_style: null,
-        persona_id: null,
-        mood: null,
         voice_pack_id: "human_female",
-      },
-      {
-        seat: "West",
-        kind: "Ai",
-        nickname: "大川",
-        connected: true,
-        ai_assisted: false,
+      }),
+      makeSeatInfo("West", "大川", {
         ai_difficulty: "Strong",
         ai_style: "AggressiveFast",
         persona_id: "QuickHothead",
         mood: "Deadpan",
         voice_pack_id: "quick_hothead",
-      },
-      {
-        seat: "North",
-        kind: "Ai",
-        nickname: "小晚",
-        connected: true,
-        ai_assisted: false,
+      }),
+      makeSeatInfo("North", "小晚", {
         ai_difficulty: "Strong",
         ai_style: "Balanced",
         persona_id: "TeaSarcasm",
         mood: "Deadpan",
         voice_pack_id: "tea_sarcasm",
-      },
+      }),
     ];
     const tableCtx: SemanticMappingContext = {
       viewer: "East",
@@ -2755,9 +2728,15 @@ describe("AudioEventRouter", () => {
       5.0 + 0.03,
     );
 
-    // 3. voice_volume === 0 stays silent for VO and skips VO SFX ducking (while SFX still plays)
-    router.applyPreferences({ ...basePrefs, voice_volume: 0 });
+    // 3. voice_volume === 0 stays silent for both offline human baoting VO and online AI BanterVoice
+    // and skips VO/banter SFX ducking (while SFX still plays)
+    router.applyPreferences({
+      ...basePrefs,
+      voice_volume: 0,
+      banter_voice_enabled: true,
+    });
     (sfxGainNode.gain.linearRampToValueAtTime as ReturnType<typeof vi.fn>).mockClear();
+    (fetchFn as ReturnType<typeof vi.fn>).mockClear();
     const sourcesBeforeZeroVol = env.bufferSources.length;
     const sfxBeforeZeroVol = playedSfx.length;
     router.handleSemanticEvent(
@@ -2776,10 +2755,21 @@ describe("AudioEventRouter", () => {
         tableCtx,
       ),
     );
+    router.enqueueBanterVoice({
+      banterId: "b-zero-vol-ai-baoting",
+      seat: "West",
+      audioUrl: "/api/banter-audio/b-zero-vol-ai-baoting",
+      sampleRate: 24000,
+      priority: "highlight",
+      relativeRole: "对门",
+    });
     await Promise.resolve();
     expect(playedSfx).toHaveLength(sfxBeforeZeroVol + 1);
     expect(playedSfx.at(-1)).toEqual({ slot: "baoting", pan: 0 });
     expect(env.bufferSources).toHaveLength(sourcesBeforeZeroVol);
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(router.getActiveBanterVoice()).toBeNull();
+    expect(router.getPendingBanterVoiceIds().size).toBe(0);
     expect(sfxGainNode.gain.linearRampToValueAtTime).not.toHaveBeenCalled();
 
     // 4. muted === true stays completely silent (zero SFX, zero VO)
@@ -2889,54 +2879,28 @@ describe("AudioEventRouter", () => {
     );
 
     const seats: [SeatInfo, SeatInfo, SeatInfo, SeatInfo] = [
-      {
-        seat: "East",
-        kind: "Human",
-        nickname: "自家",
-        connected: true,
-        ai_assisted: false,
-        ai_difficulty: null,
-        ai_style: null,
-        persona_id: null,
-        mood: null,
-        voice_pack_id: "human_male",
-      },
-      {
-        seat: "South",
-        kind: "Ai",
-        nickname: "大川",
-        connected: true,
-        ai_assisted: false,
+      makeSeatInfo("East", "自家", { voice_pack_id: "human_male" }),
+      makeSeatInfo("South", "大川", {
         ai_difficulty: "Strong",
         ai_style: "AggressiveFast",
         persona_id: "QuickHothead",
         mood: "Deadpan",
         voice_pack_id: "quick_hothead",
-      },
-      {
-        seat: "West",
-        kind: "Ai",
-        nickname: "小晚",
-        connected: true,
-        ai_assisted: false,
+      }),
+      makeSeatInfo("West", "小晚", {
         ai_difficulty: "Strong",
         ai_style: "Balanced",
         persona_id: "TeaSarcasm",
         mood: "Deadpan",
         voice_pack_id: "tea_sarcasm",
-      },
-      {
-        seat: "North",
-        kind: "Ai",
-        nickname: "大鹏",
-        connected: true,
-        ai_assisted: false,
+      }),
+      makeSeatInfo("North", "大鹏", {
         ai_difficulty: "Strong",
         ai_style: "Balanced",
         persona_id: "StubbornBlamer",
         mood: "Deadpan",
         voice_pack_id: "stubborn_blamer",
-      },
+      }),
     ];
 
     // 1. AI BaotingDeclared plays baoting SFX and silently no-ops offline VO (pack lacks baoting slot)

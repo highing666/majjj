@@ -748,6 +748,56 @@ pub fn assert_minimal_403(status: AxumStatusCode, headers: &HeaderMap, body: &[u
 }
 
 #[allow(dead_code)]
+pub fn assert_plain_language_banter_prompt(user_prompt: &str) {
+    for forbidden in [
+        "(摸)",
+        "(手)",
+        "向听",
+        "有效进张",
+        "听口",
+        "绝张空听",
+        "预计算手牌事实",
+        "近舍",
+        "共舍",
+        "舍出",
+        "集中舍",
+        "连摸打",
+        "连手打",
+        "第1巡",
+        "第2巡",
+        "第3巡",
+        "1 巡",
+        "巡前",
+    ] {
+        assert!(
+            !user_prompt.contains(forbidden),
+            "banter prompt must not contain jargon token `{forbidden}`:\n{user_prompt}"
+        );
+    }
+    for suit in ["万", "条", "筒"] {
+        for count in 0..=9 {
+            let exact_suit_count = format!("{suit}{count}/");
+            assert!(
+                !user_prompt.contains(&exact_suit_count),
+                "banter prompt must not contain exact suit count `{exact_suit_count}`:\n{user_prompt}"
+            );
+        }
+    }
+    assert!(
+        !user_prompt.contains("（自己）"),
+        "banned self label found:\n{user_prompt}"
+    );
+    assert!(
+        !user_prompt.contains("发牌员"),
+        "dealer-rigged bias found:\n{user_prompt}"
+    );
+    assert!(
+        !user_prompt.contains('切'),
+        "banter prompt must not contain unintended '切':\n{user_prompt}"
+    );
+}
+
+#[allow(dead_code)]
 pub fn assert_remote_gate_html_safe_area(html: &str) {
     assert!(
         html.contains("viewport-fit=cover")
