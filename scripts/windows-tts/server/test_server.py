@@ -1433,6 +1433,80 @@ class PronunciationPreprocessingContractTests(unittest.IsolatedAsyncioTestCase):
                 msg=f"Stream mismatch for: {raw_text}",
             )
 
+    async def test_service_rewrites_standalone_and_clause_final_baoting_ting(self) -> None:
+        clock = _DeterministicFakeClock(2500.0)
+        backend = _DirectStreamRecordingBackend(
+            self.registry,
+            clock=clock,
+            backend_name=BACKEND_QWEN3_CUSTOM_VOICE,
+        )
+        service = TtsService(backend=backend, registry=self.registry, clock_ms=clock)
+        service.startup()
+
+        baoting_cases = [
+            ("听", "t\u00ecng"),
+            ("听！", "t\u00ecng！"),
+            ("听!", "t\u00ecng!"),
+            ("听~", "t\u00ecng~"),
+            ("听～", "t\u00ecng～"),
+            ("听…", "t\u00ecng…"),
+            ("听。", "t\u00ecng。"),
+            ("「听！」", "「t\u00ecng！」"),
+            ("嘿嘿，听！", "嘿嘿，t\u00ecng！"),
+            ("切，听啦！", "切，t\u00ecng啦！"),
+            ("哎呀我先听咯~", "哎呀我先t\u00ecng咯~"),
+            ("哎呀我先听咯～", "哎呀我先t\u00ecng咯～"),
+            ("我听！", "我t\u00ecng！"),
+            ("哈哈听咯", "哈哈t\u00ecng咯"),
+            ("老子听啦", "老子t\u00ecng啦"),
+            ("听啦！", "t\u00ecng啦！"),
+            ("听咯~", "t\u00ecng咯~"),
+            ("听喽！", "t\u00ecng喽！"),
+            ("听呀！", "t\u00ecng呀！"),
+            ("听啊！", "t\u00ecng啊！"),
+            ("听哦~", "t\u00ecng哦~"),
+            ("听呗", "t\u00ecng呗"),
+            ("听嘛", "t\u00ecng嘛"),
+            ("稳了，听！", "稳了，t\u00ecng！"),
+            ("我先听，后面慢慢来。", "我先t\u00ecng，后面慢慢来。"),
+            ("切，听啦，你们小心点！", "切，t\u00ecng啦，你们小心点！"),
+            ("我也听啦！", "我也t\u00ecng啦！"),
+        ]
+
+        for idx, (raw_text, expected_synth_text) in enumerate(baoting_cases):
+            wav_req = SynthesizeRequest(
+                request_id=f"baoting-wav-{idx}",
+                persona_id="QuickHothead",
+                mood="Smug",
+                text=raw_text,
+                format="wav",
+                stream=False,
+                deadline_ms=2500,
+            )
+            wav_res = await service.synthesize(wav_req)
+            self.assertEqual(wav_req.text, raw_text)
+            self.assertEqual(backend.calls[-1][2], expected_synth_text, msg=f"WAV mismatch: {raw_text}")
+            self.assertTrue(unicodedata.is_normalized("NFC", backend.calls[-1][2]))
+            for header_val in wav_res.headers.values():
+                self.assertNotIn("t\u00ecng", header_val)
+
+            stream_req = SynthesizeRequest(
+                request_id=f"baoting-stream-{idx}",
+                persona_id="TeaSarcasm",
+                mood="Smug",
+                text=raw_text,
+                format="pcm",
+                stream=True,
+                deadline_ms=2500,
+            )
+            stream_res = await service.synthesize_stream(stream_req)
+            _ = [chunk async for chunk in stream_res.chunks]
+            self.assertEqual(stream_req.text, raw_text)
+            self.assertEqual(backend.stream_calls[-1][2], expected_synth_text, msg=f"Stream mismatch: {raw_text}")
+            self.assertTrue(unicodedata.is_normalized("NFC", backend.stream_calls[-1][2]))
+            for header_val in stream_res.headers.values():
+                self.assertNotIn("t\u00ecng", header_val)
+
     async def test_service_preserves_everyday_ting_and_handles_mixed_sentences(self) -> None:
         clock = _DeterministicFakeClock(3000.0)
         backend = _DirectStreamRecordingBackend(
@@ -1475,6 +1549,23 @@ class PronunciationPreprocessingContractTests(unittest.IsolatedAsyncioTestCase):
             "偷听了半天。",
             "我听3遍了。",
             "听之任之，听天由命。",
+            "好听",
+            "难听",
+            "真难听呀！",
+            "别听",
+            "别听！",
+            "别听啦！",
+            "不听",
+            "我不听咯！",
+            "没听清",
+            "听哥一句",
+            "听你的",
+            "听了半天",
+            "听说",
+            "你听听！",
+            "听听吧",
+            "谁爱听啊！",
+            "这话我可不爱听！",
         ]
 
         for idx, text in enumerate(everyday_cases):
@@ -1523,6 +1614,30 @@ class PronunciationPreprocessingContractTests(unittest.IsolatedAsyncioTestCase):
             (
                 "听你的，我先不报听。",
                 "听你的，我先不报t\u00ecng。",
+            ),
+            (
+                "别听他瞎说，嘿嘿，听！",
+                "别听他瞎说，嘿嘿，t\u00ecng！",
+            ),
+            (
+                "听哥一句，哎呀我先听咯~",
+                "听哥一句，哎呀我先t\u00ecng咯~",
+            ),
+            (
+                "这话真难听，切，听啦！",
+                "这话真难听，切，t\u00ecng啦！",
+            ),
+            (
+                "没听清？老子听啦！",
+                "没听清？老子t\u00ecng啦！",
+            ),
+            (
+                "你听听，我听！",
+                "你听听，我t\u00ecng！",
+            ),
+            (
+                "谁爱听啊，哈哈听咯！",
+                "谁爱听啊，哈哈t\u00ecng咯！",
             ),
         ]
 
@@ -1573,17 +1688,25 @@ class PronunciationPreprocessingContractTests(unittest.IsolatedAsyncioTestCase):
             clock_ms=clock,
         )
         qwen_clone_service.startup()
-        await qwen_clone_service.synthesize(
-            SynthesizeRequest(
-                request_id="clone-1",
+        for idx, (raw_text, expected_text) in enumerate(
+            (
+                ("我听牌了", "我t\u00ecng牌了"),
+                ("听！", "t\u00ecng！"),
+                ("嘿嘿，听！", "嘿嘿，t\u00ecng！"),
+                ("哎呀我先听咯~", "哎呀我先t\u00ecng咯~"),
+            )
+        ):
+            clone_req = SynthesizeRequest(
+                request_id=f"clone-{idx}",
                 persona_id="QuickHothead",
                 mood="Smug",
-                text="我听牌了",
+                text=raw_text,
                 deadline_ms=2500,
             )
-        )
-        self.assertEqual(qwen_clone_backend.calls[-1][2], "我t\u00ecng牌了")
-        self.assertTrue(unicodedata.is_normalized("NFC", qwen_clone_backend.calls[-1][2]))
+            await qwen_clone_service.synthesize(clone_req)
+            self.assertEqual(clone_req.text, raw_text)
+            self.assertEqual(qwen_clone_backend.calls[-1][2], expected_text)
+            self.assertTrue(unicodedata.is_normalized("NFC", qwen_clone_backend.calls[-1][2]))
 
         # 2. cosyvoice3 and unknown backends pass through untouched by default
         for passthrough_backend_name in (BACKEND_COSYVOICE3, "fake-tts"):
@@ -1598,16 +1721,17 @@ class PronunciationPreprocessingContractTests(unittest.IsolatedAsyncioTestCase):
                 clock_ms=clock,
             )
             passthrough_service.startup()
-            await passthrough_service.synthesize(
-                SynthesizeRequest(
-                    request_id=f"pass-{passthrough_backend_name}",
+            for idx, passthrough_text in enumerate(("单听3万", "听！", "嘿嘿，听！", "切，听啦！")):
+                req = SynthesizeRequest(
+                    request_id=f"pass-{passthrough_backend_name}-{idx}",
                     persona_id="QuickHothead",
                     mood="Smug",
-                    text="单听3万",
+                    text=passthrough_text,
                     deadline_ms=2500,
                 )
-            )
-            self.assertEqual(passthrough_backend.calls[-1][2], "单听3万")
+                await passthrough_service.synthesize(req)
+                self.assertEqual(req.text, passthrough_text)
+                self.assertEqual(passthrough_backend.calls[-1][2], passthrough_text)
 
         # 3. Declarative extensibility: add per-backend rule + new polyphone + NFD->NFC normalization
         custom_rules = (
@@ -1683,6 +1807,13 @@ class PronunciationPreprocessingContractTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(qwen_custom_backend.calls[-1][2], f"你报{QWEN3_TING_4TH_TONE}了？")
 
+        await qwen_custom_service.synthesize_openai_speech(
+            voice="Serena",
+            input_text="切，听啦！",
+            response_format="wav",
+        )
+        self.assertEqual(qwen_custom_backend.calls[-1][2], f"切，{QWEN3_TING_4TH_TONE}啦！")
+
         await qwen_custom_service.synthesize(
             SynthesizeRequest(
                 request_id="idempotent",
@@ -1693,6 +1824,17 @@ class PronunciationPreprocessingContractTests(unittest.IsolatedAsyncioTestCase):
             )
         )
         self.assertEqual(qwen_custom_backend.calls[-1][2], f"我{QWEN3_TING_4TH_TONE}牌了")
+
+        await qwen_custom_service.synthesize(
+            SynthesizeRequest(
+                request_id="idempotent-standalone",
+                persona_id="QuickHothead",
+                mood="Smug",
+                text=f"{QWEN3_TING_4TH_TONE}！",
+                deadline_ms=2500,
+            )
+        )
+        self.assertEqual(qwen_custom_backend.calls[-1][2], f"{QWEN3_TING_4TH_TONE}！")
 
         # 5. Invalid rule definitions fail fast
         with self.assertRaises(ValueError):
