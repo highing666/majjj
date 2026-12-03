@@ -3,7 +3,7 @@
   "version": 1,
   "audio": "sprite.m4a",
   "sample_rate": 24000,
-  "duration": 35.655,
+  "duration": 36.075,
   "sprites": {
     "m1": [
       0.0,
@@ -188,6 +188,10 @@
     "emote_going_big": [
       34.385,
       1.21
+    ],
+    "baoting": [
+      35.735,
+      0.28
     ]
   }
 }

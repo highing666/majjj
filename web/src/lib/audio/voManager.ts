@@ -25,9 +25,10 @@ export const VO_DUCK_FACTOR = 0.45;
 export const VO_DUCK_TIME_SEC = 0.03;
 
 const VO_PRIORITY: Record<VoActionCategory, number> = {
-  Hu: 6,
-  RobKong: 5,
-  Kong: 4,
+  Hu: 7,
+  RobKong: 6,
+  Kong: 5,
+  Baoting: 4,
   Pon: 3,
   Chi: 2,
   Discard: 1,
@@ -43,7 +44,7 @@ export interface VoManagerOptions {
   readonly isExternalVoiceActive?: () => boolean;
   /**
    * Optional listener notified when non-discard high-priority `VoicePack` calls
-   * (Hu / RobKong / Kong / Pon / Chi) transition between active and idle.
+   * (Hu / RobKong / Kong / Baoting / Pon / Chi) transition between active and idle.
    */
   readonly onHighPriorityChange?: (active: boolean) => void;
 }

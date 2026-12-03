@@ -114,7 +114,10 @@ DEFAULT_PRONUNCIATION_RULES: Tuple[PronunciationRule, ...] = (
             # Specific honor tile or wait shape: 听红中 / 听白板 / 听对倒 / 听绝张
             r"(?P<target>听)(?:红中|发财|白板|东风|南风|西风|北风|绝张|生张|熟张|边张|嵌张|坎张|对倒|单钓|单调|双碰|两面|独张|幺鸡)",
             # Clause-final / modal-particle completion: 我都听了 / 你听了吗？ / 你听了没？
-            r"(?P<target>听)了(?=$|[，。！？、；：,.!?~…\s吗没呢吧啊呀哦嘛呗哈])",
+            r"(?P<target>听)了(?=$|[，。！？、；：,.!?~～…—\s吗没呢吧啊呀哦嘛呗哈])",
+            # Standalone or clause-final / modal-particle baoting call:
+            # 听 / 听！ / 嘿嘿，听！ / 切，听啦！ / 哎呀我先听咯~ / 我听！ / 哈哈听咯 / 老子听啦
+            r"(?P<target>听)(?:[啦咯喽啰呀啊哦喔呢吧嘛呗哈嘞咧呐]+)?(?=$|[，。！？、；：,.!?~～…—\s”」』）》\"'])",
             # Mahjong prefixes (character class keeps colloquial form without literal glossary token)
             r"[报上叫单卡独暗明默](?P<target>听)",
             r"(?:绝张|边张|嵌张|坎张)(?P<target>听)",
@@ -126,8 +129,10 @@ DEFAULT_PRONUNCIATION_RULES: Tuple[PronunciationRule, ...] = (
             r"能(?P<target>听)能胡",
         ),
         exempt_patterns=(
-            # Everyday 1st-tone prefixes: 好听 / 难听 / 动听 / 中听 / 耐听 / 打听 / 偷听 / 旁听 / 倾听 / 聆听 / 收听 / 试听 / 视听 / 耸听
-            r"[好难动中耐打偷旁倾聆收试视耸]听",
+            # Everyday 1st-tone prefixes: 好听 / 难听 / 动听 / 中听 / 耐听 / 打听 / 偷听 / 旁听 / 倾听 / 聆听 / 收听 / 试听 / 视听 / 耸听 / 爱听
+            r"[好难动中耐打偷旁倾聆收试视耸爱]听",
+            # Reduplicated everyday listening: 听听 / 你听听 / 听听吧
+            r"听听",
             # Prohibitive / negative everyday listening: 别听 / 不听 (unless followed by mahjong 牌/口/胡/张)
             r"[别不]听(?![牌口胡张])",
             # Negated listening: 没听清 / 没听见 / 没听懂 / 没听说 / 没听出 / 没听过 / 没听到 / 没听完

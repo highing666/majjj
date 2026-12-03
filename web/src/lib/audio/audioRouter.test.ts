@@ -9,6 +9,7 @@ import type { PlayerEvent } from "../protocol/generated/PlayerEvent";
 import type { RevealedHand } from "../protocol/generated/RevealedHand";
 import type { SeatInfo } from "../protocol/generated/SeatInfo";
 import { ALL_SEATS } from "../protocol/seats";
+import { makeSeatInfo } from "../table/testFixtures";
 import { createAudioEventRouter } from "./audioRouter";
 import { BGM_FADE_IN_SEC, BGM_FADE_OUT_SEC } from "./bgmPlayer";
 import type {
@@ -2055,7 +2056,8 @@ describe("AudioEventRouter", () => {
       vi.advanceTimersByTime(700);
       expect(bgmGainNode.gain.value).toBeCloseTo(0.4, 5);
 
-      // 6. BaotingDeclared triggers baoting action SFX (with seat pan), ducks BGM, and skips VoicePack VO
+      // 6. BaotingDeclared triggers baoting action SFX (with seat pan) and ducks BGM:
+      // 6a. Seat without a voice pack skips offline VO while SFX stinger ducks BGM
       fakeSfxBackend.play.mockClear();
       const bufferSourcesBeforeBaoting = env.bufferSources.length;
       router.handleSemanticEvent(
@@ -2085,6 +2087,39 @@ describe("AudioEventRouter", () => {
       expect(bgmGainNode.gain.value).toBeCloseTo(0.4 * 0.35, 5);
 
       vi.advanceTimersByTime(700);
+      expect(bgmGainNode.gain.value).toBeCloseTo(0.4, 5);
+
+      // 6b. Human seat with human_male pack plays baoting VO, holds BGM ducked until both stinger and VO end
+      fakeSfxBackend.play.mockClear();
+      router.handleSemanticEvent(
+        mapPlayerEventToSemanticEvent(
+          {
+            seq: 13,
+            kind: {
+              TileDiscarded: {
+                seat: "East",
+                tile: 4,
+                is_tsumogiri: false,
+                is_baoting: true,
+              },
+            },
+          },
+          makeContext(20, "human_male"),
+        ),
+      );
+      await Promise.resolve();
+      expect(fakeSfxBackend.play).toHaveBeenCalledTimes(1);
+      expect(env.bufferSources).toHaveLength(bufferSourcesBeforeBaoting + 1);
+      const baotingVoSource = env.bufferSources.at(-1)!;
+      const baotingIdx = ALL_VOICE_SLOTS.indexOf("baoting");
+      expect(baotingVoSource.startArgs[0]).toEqual([5.0, baotingIdx * 0.75, 0.45]);
+      expect(bgmGainNode.gain.value).toBeCloseTo(0.4 * 0.35, 5);
+
+      // Even after the 620ms stinger window expires, BGM stays ducked while baoting VO is still active
+      vi.advanceTimersByTime(700);
+      expect(bgmGainNode.gain.value).toBeCloseTo(0.4 * 0.35, 5);
+
+      baotingVoSource.node.onended?.();
       expect(bgmGainNode.gain.value).toBeCloseTo(0.4, 5);
 
       router.dispose();
@@ -2530,6 +2565,411 @@ describe("AudioEventRouter", () => {
       { pan: 0.35 },
     );
     expect(fetchFn).not.toHaveBeenCalled();
+
+    router.dispose();
+  });
+
+  it("routes human (incl. AI-assisted) BaotingDeclared to offline baoting VO without discard tile call, bypasses tile_call_voice_enabled, and respects mute and voice_volume === 0", async () => {
+    const env = createFakeAudioEnv("running");
+    const fullSprites: Partial<Record<VoiceSlotId, VoiceSpriteSlice>> = {};
+    ALL_VOICE_SLOTS.forEach((slot, idx) => {
+      fullSprites[slot] = [idx * 0.75, 0.4];
+    });
+    const fetchFn: FetchLike = vi.fn(async (url: string) => {
+      const match = url.match(/^\/assets\/vo\/([^/]+)\/manifest\.json$/);
+      if (match) {
+        const packId = match[1]!;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            pack_id: packId,
+            version: 1,
+            audio: "sprite.m4a",
+            sample_rate: 24000,
+            duration: ALL_VOICE_SLOTS.length * 0.75,
+            sprites: fullSprites,
+          }),
+          arrayBuffer: async () => new ArrayBuffer(0),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({}),
+        arrayBuffer: async () => new ArrayBuffer(64),
+      };
+    });
+    const playedSfx: Array<{ slot: SfxSlotId; pan: number }> = [];
+    const fakeSfxBackend = {
+      getMode: () => "sprite" as const,
+      ensureLoaded: vi.fn(async () => "sprite" as const),
+      play: vi.fn((_ctx, _dest, slot: SfxSlotId, opts?: { pan?: number }) => {
+        const pan = opts?.pan ?? 0;
+        playedSfx.push({ slot, pan });
+        return {
+          backend: "sprite" as const,
+          slot,
+          variantIndex: 0,
+          playbackRate: 1,
+          pan,
+        };
+      }),
+      dispose: vi.fn(),
+    };
+
+    const basePrefs = {
+      ...defaultDevicePreferences(false),
+      sfx_volume: 0.8,
+      voice_volume: 0.9,
+      tile_call_voice_enabled: false,
+      bgm_enabled: false,
+    };
+    const router = createAudioEventRouter({
+      initialPreferences: basePrefs,
+      createAudioContext: () => env.ctx,
+      getAudioSession: () => env.audioSession,
+      sfxBackend: fakeSfxBackend,
+      fetchFn,
+      documentTarget: env.docTarget,
+      getVisibilityState: env.getVisibilityState,
+    });
+    router.preloadVoicePacks(["human_male", "human_female"]);
+    router.unlockFromGesture();
+    await vi.waitFor(() =>
+      expect(env.ctx.decodeAudioData).toHaveBeenCalledTimes(2),
+    );
+
+    const sfxGainNode = env.gainNodes[1]!.node;
+    const baotingIdx = ALL_VOICE_SLOTS.indexOf("baoting");
+    const seatsWithAiAssistedHuman: [SeatInfo, SeatInfo, SeatInfo, SeatInfo] = [
+      makeSeatInfo("East", "自家", { voice_pack_id: "human_male" }),
+      makeSeatInfo("South", "托管玩家", {
+        kind: "Human",
+        ai_assisted: true,
+        voice_pack_id: "human_female",
+      }),
+      makeSeatInfo("West", "大川", {
+        ai_difficulty: "Strong",
+        ai_style: "AggressiveFast",
+        persona_id: "QuickHothead",
+        mood: "Deadpan",
+        voice_pack_id: "quick_hothead",
+      }),
+      makeSeatInfo("North", "小晚", {
+        ai_difficulty: "Strong",
+        ai_style: "Balanced",
+        persona_id: "TeaSarcasm",
+        mood: "Deadpan",
+        voice_pack_id: "tea_sarcasm",
+      }),
+    ];
+    const tableCtx: SemanticMappingContext = {
+      viewer: "East",
+      seats: seatsWithAiAssistedHuman,
+      wallRemaining: 30,
+    };
+
+    // 1. With tile_call_voice_enabled=false, normal discard (is_baoting=false) skips VO
+    router.handleSemanticEvent(
+      mapPlayerEventToSemanticEvent(
+        {
+          seq: 1,
+          kind: {
+            TileDiscarded: {
+              seat: "South",
+              tile: 4,
+              is_tsumogiri: false,
+              is_baoting: false,
+            },
+          },
+        },
+        tableCtx,
+      ),
+    );
+    await Promise.resolve();
+    expect(env.bufferSources).toHaveLength(0);
+    expect(playedSfx.at(-1)).toEqual({ slot: "discard_heavy", pan: 0.35 });
+
+    // 2. AI-assisted human BaotingDeclared still plays offline baoting slice (with +0.35 pan),
+    // skips discard tile VO, plays baoting SFX, and ducks sfxGain over 30ms
+    router.handleSemanticEvent(
+      mapPlayerEventToSemanticEvent(
+        {
+          seq: 2,
+          kind: {
+            TileDiscarded: {
+              seat: "South",
+              tile: 4,
+              is_tsumogiri: false,
+              is_baoting: true,
+            },
+          },
+        },
+        tableCtx,
+      ),
+    );
+    await Promise.resolve();
+    expect(playedSfx.at(-1)).toEqual({ slot: "baoting", pan: 0.35 });
+    expect(env.bufferSources).toHaveLength(1);
+    expect(env.bufferSources[0]!.startArgs[0]).toEqual([
+      5.0,
+      baotingIdx * 0.75,
+      0.4,
+    ]);
+    expect(env.panners.at(-1)!.pan.value).toBeCloseTo(0.35, 5);
+    expect(sfxGainNode.gain.linearRampToValueAtTime).toHaveBeenLastCalledWith(
+      0.8 * 0.45,
+      5.0 + 0.03,
+    );
+    env.bufferSources[0]!.node.onended?.();
+    expect(sfxGainNode.gain.linearRampToValueAtTime).toHaveBeenLastCalledWith(
+      0.8,
+      5.0 + 0.03,
+    );
+
+    // 3. voice_volume === 0 stays silent for both offline human baoting VO and online AI BanterVoice
+    // and skips VO/banter SFX ducking (while SFX still plays)
+    router.applyPreferences({
+      ...basePrefs,
+      voice_volume: 0,
+      banter_voice_enabled: true,
+    });
+    (sfxGainNode.gain.linearRampToValueAtTime as ReturnType<typeof vi.fn>).mockClear();
+    (fetchFn as ReturnType<typeof vi.fn>).mockClear();
+    const sourcesBeforeZeroVol = env.bufferSources.length;
+    const sfxBeforeZeroVol = playedSfx.length;
+    router.handleSemanticEvent(
+      mapPlayerEventToSemanticEvent(
+        {
+          seq: 3,
+          kind: {
+            TileDiscarded: {
+              seat: "East",
+              tile: 10,
+              is_tsumogiri: false,
+              is_baoting: true,
+            },
+          },
+        },
+        tableCtx,
+      ),
+    );
+    router.enqueueBanterVoice({
+      banterId: "b-zero-vol-ai-baoting",
+      seat: "West",
+      audioUrl: "/api/banter-audio/b-zero-vol-ai-baoting",
+      sampleRate: 24000,
+      priority: "highlight",
+      relativeRole: "对门",
+    });
+    await Promise.resolve();
+    expect(playedSfx).toHaveLength(sfxBeforeZeroVol + 1);
+    expect(playedSfx.at(-1)).toEqual({ slot: "baoting", pan: 0 });
+    expect(env.bufferSources).toHaveLength(sourcesBeforeZeroVol);
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(router.getActiveBanterVoice()).toBeNull();
+    expect(router.getPendingBanterVoiceIds().size).toBe(0);
+    expect(sfxGainNode.gain.linearRampToValueAtTime).not.toHaveBeenCalled();
+
+    // 4. muted === true stays completely silent (zero SFX, zero VO)
+    router.applyPreferences({ ...basePrefs, voice_volume: 0.9, muted: true });
+    const sfxBeforeMute = playedSfx.length;
+    router.handleSemanticEvent(
+      mapPlayerEventToSemanticEvent(
+        {
+          seq: 4,
+          kind: {
+            TileDiscarded: {
+              seat: "East",
+              tile: 11,
+              is_tsumogiri: false,
+              is_baoting: true,
+            },
+          },
+        },
+        tableCtx,
+      ),
+    );
+    await Promise.resolve();
+    expect(playedSfx).toHaveLength(sfxBeforeMute);
+    expect(env.bufferSources).toHaveLength(sourcesBeforeZeroVol);
+
+    router.dispose();
+  });
+
+  it("silently no-ops offline VO for AI BaotingDeclared without baoting slot and queues AI baoting BanterVoice behind ongoing normal banter", async () => {
+    const env = createFakeAudioEnv("running");
+    const aiSprites: Partial<Record<VoiceSlotId, VoiceSpriteSlice>> = {};
+    ALL_VOICE_SLOTS.filter((slot) => slot !== "baoting").forEach((slot, idx) => {
+      aiSprites[slot] = [idx * 0.75, 0.4];
+    });
+    const fetchFn: FetchLike = vi.fn(async (url: string) => {
+      if (url.endsWith("/manifest.json")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            pack_id: "quick_hothead",
+            version: 1,
+            audio: "sprite.m4a",
+            sample_rate: 24000,
+            duration: 46 * 0.75,
+            sprites: aiSprites,
+          }),
+          arrayBuffer: async () => new ArrayBuffer(0),
+        };
+      }
+      if (url.startsWith("/api/banter-audio/")) {
+        return {
+          ok: true,
+          status: 200,
+          headers: {
+            get: (name: string) =>
+              name.toLowerCase() === "x-audio-sample-rate" ? "24000" : null,
+          },
+          body: new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new Uint8Array(4800));
+              controller.close();
+            },
+          }),
+          json: async () => ({}),
+          arrayBuffer: async () => new ArrayBuffer(0),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({}),
+        arrayBuffer: async () => new ArrayBuffer(64),
+      };
+    });
+    const fakeSfxBackend = {
+      getMode: () => "sprite" as const,
+      ensureLoaded: vi.fn(async () => "sprite" as const),
+      play: vi.fn((_ctx, _dest, slot: SfxSlotId, opts?: { pan?: number }) => ({
+        backend: "sprite" as const,
+        slot,
+        variantIndex: 0,
+        playbackRate: 1,
+        pan: opts?.pan ?? 0,
+      })),
+      dispose: vi.fn(),
+    };
+    const failures: unknown[] = [];
+    const router = createAudioEventRouter({
+      initialPreferences: {
+        ...defaultDevicePreferences(false),
+        bgm_enabled: false,
+        banter_voice_enabled: true,
+      },
+      createAudioContext: () => env.ctx,
+      getAudioSession: () => env.audioSession,
+      sfxBackend: fakeSfxBackend,
+      fetchFn,
+      documentTarget: env.docTarget,
+      getVisibilityState: env.getVisibilityState,
+    });
+    router.onBanterVoicePreFirstChunkFailure((failure) => failures.push(failure));
+    router.preloadVoicePacks(["quick_hothead"]);
+    router.unlockFromGesture();
+    await vi.waitFor(() =>
+      expect(env.ctx.decodeAudioData).toHaveBeenCalledTimes(1),
+    );
+
+    const seats: [SeatInfo, SeatInfo, SeatInfo, SeatInfo] = [
+      makeSeatInfo("East", "自家", { voice_pack_id: "human_male" }),
+      makeSeatInfo("South", "大川", {
+        ai_difficulty: "Strong",
+        ai_style: "AggressiveFast",
+        persona_id: "QuickHothead",
+        mood: "Deadpan",
+        voice_pack_id: "quick_hothead",
+      }),
+      makeSeatInfo("West", "小晚", {
+        ai_difficulty: "Strong",
+        ai_style: "Balanced",
+        persona_id: "TeaSarcasm",
+        mood: "Deadpan",
+        voice_pack_id: "tea_sarcasm",
+      }),
+      makeSeatInfo("North", "大鹏", {
+        ai_difficulty: "Strong",
+        ai_style: "Balanced",
+        persona_id: "StubbornBlamer",
+        mood: "Deadpan",
+        voice_pack_id: "stubborn_blamer",
+      }),
+    ];
+
+    // 1. AI BaotingDeclared plays baoting SFX and silently no-ops offline VO (pack lacks baoting slot)
+    router.handleSemanticEvent(
+      mapPlayerEventToSemanticEvent(
+        {
+          seq: 10,
+          kind: {
+            TileDiscarded: {
+              seat: "South",
+              tile: 6,
+              is_tsumogiri: false,
+              is_baoting: true,
+            },
+          },
+        },
+        { viewer: "East", seats, wallRemaining: 28 },
+      ),
+    );
+    await Promise.resolve();
+    expect(fakeSfxBackend.play).toHaveBeenLastCalledWith(
+      env.ctx,
+      expect.anything(),
+      "baoting",
+      { pan: 0.35 },
+    );
+    expect(env.bufferSources).toHaveLength(0);
+    expect(failures).toHaveLength(0);
+
+    // 2. Ongoing normal banter from West is NOT interrupted when South's highlight baoting BanterVoice arrives
+    router.enqueueBanterVoice({
+      banterId: "b-normal-west",
+      seat: "West",
+      audioUrl: "/api/banter-audio/b-normal-west",
+      sampleRate: 24000,
+      priority: "normal",
+      relativeRole: "对门",
+    });
+    await vi.waitFor(() =>
+      expect(router.getActiveBanterVoice()).toEqual({
+        seat: "West",
+        banterId: "b-normal-west",
+      }),
+    );
+
+    const westSource = env.bufferSources.at(-1)!;
+    router.enqueueBanterVoice({
+      banterId: "b-baoting-south",
+      seat: "South",
+      audioUrl: "/api/banter-audio/b-baoting-south",
+      sampleRate: 24000,
+      priority: "highlight",
+      relativeRole: "下家",
+    });
+    expect(westSource.node.stop).not.toHaveBeenCalled();
+    expect(router.getActiveBanterVoice()).toEqual({
+      seat: "West",
+      banterId: "b-normal-west",
+    });
+
+    // Once West finishes, queued South baoting BanterVoice plays automatically
+    westSource.node.onended?.();
+    await vi.waitFor(() =>
+      expect(router.getActiveBanterVoice()).toEqual({
+        seat: "South",
+        banterId: "b-baoting-south",
+      }),
+    );
+    expect(failures).toHaveLength(0);
 
     router.dispose();
   });

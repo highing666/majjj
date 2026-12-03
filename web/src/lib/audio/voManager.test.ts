@@ -450,4 +450,199 @@ describe("VoManager (AudioSprite VoicePack contract)", () => {
     expect(envCorrupt.sfxGain.gain.value).toBe(1.0);
     expect(voCorrupt.isDucking()).toBe(false);
   });
+
+  it("arbitrates Baoting as high-priority (below Hu/RobKong, above Pon/Discard), triggers high-priority & 30ms SFX ducking, and silently no-ops when a pack omits baoting", async () => {
+    const env = createFakeVoAudioEnv();
+    const { fetchFn } = makeSpritePackFetch();
+    const highPriorityTransitions: boolean[] = [];
+    const vo = createVoManager({
+      fetchFn,
+      onHighPriorityChange: (active) => {
+        highPriorityTransitions.push(active);
+      },
+    });
+
+    // 1. Pon playing from South; cross-seat Baoting from East preempts Pon
+    expect(
+      await vo.triggerVo(env.ctx, env.voGain, env.sfxGain, 0.8, {
+        seat: "South",
+        packId: "human_female",
+        category: "Pon",
+        slot: "pong",
+      }),
+    ).toBe(true);
+    expect(vo.isHighPriorityActive()).toBe(true);
+
+    expect(
+      await vo.triggerVo(
+        env.ctx,
+        env.voGain,
+        env.sfxGain,
+        0.8,
+        {
+          seat: "East",
+          packId: "human_male",
+          category: "Baoting",
+          slot: "baoting",
+        },
+        0,
+      ),
+    ).toBe(true);
+    expect(env.sources[0]!.node.stop).toHaveBeenCalledTimes(1);
+    expect(vo.isHighPriorityActive()).toBe(true);
+    expect(vo.isDucking()).toBe(true);
+
+    // 2. Discard and Pon cannot preempt active Baoting
+    expect(
+      await vo.triggerVo(env.ctx, env.voGain, env.sfxGain, 0.8, {
+        seat: "West",
+        packId: "quick_hothead",
+        category: "Discard",
+        slot: "m3",
+      }),
+    ).toBe(false);
+    expect(
+      await vo.triggerVo(env.ctx, env.voGain, env.sfxGain, 0.8, {
+        seat: "West",
+        packId: "quick_hothead",
+        category: "Pon",
+        slot: "pong",
+      }),
+    ).toBe(false);
+
+    // 3. RobKong preempts Baoting; Baoting cannot preempt RobKong or Hu
+    expect(
+      await vo.triggerVo(env.ctx, env.voGain, env.sfxGain, 0.8, {
+        seat: "North",
+        packId: "tea_sarcasm",
+        category: "RobKong",
+        slot: "rob_kong",
+      }),
+    ).toBe(true);
+    expect(
+      await vo.triggerVo(env.ctx, env.voGain, env.sfxGain, 0.8, {
+        seat: "East",
+        packId: "human_male",
+        category: "Baoting",
+        slot: "baoting",
+      }),
+    ).toBe(false);
+
+    expect(
+      await vo.triggerVo(env.ctx, env.voGain, env.sfxGain, 0.8, {
+        seat: "South",
+        packId: "human_female",
+        category: "Hu",
+        slot: "ron",
+      }),
+    ).toBe(true);
+    expect(
+      await vo.triggerVo(env.ctx, env.voGain, env.sfxGain, 0.8, {
+        seat: "East",
+        packId: "human_male",
+        category: "Baoting",
+        slot: "baoting",
+      }),
+    ).toBe(false);
+
+    // End Hu -> high-priority transitions back to false and sfxGain restores
+    env.sources.at(-1)!.node.onended?.();
+    expect(vo.isHighPriorityActive()).toBe(false);
+    expect(highPriorityTransitions).toEqual([true, false]);
+
+    // 4. Fresh standalone Baoting triggers high-priority callback & 30ms sfxGain ducking, then restores
+    highPriorityTransitions.length = 0;
+    env.advanceTime(1.0);
+    expect(
+      await vo.triggerVo(
+        env.ctx,
+        env.voGain,
+        env.sfxGain,
+        0.8,
+        {
+          seat: "East",
+          packId: "human_male",
+          category: "Baoting",
+          slot: "baoting",
+        },
+        0.35,
+      ),
+    ).toBe(true);
+    expect(highPriorityTransitions).toEqual([true]);
+    expect(env.sfxGain.gain.linearRampToValueAtTime).toHaveBeenLastCalledWith(
+      0.8 * VO_DUCK_FACTOR,
+      3.0 + VO_DUCK_TIME_SEC,
+    );
+    env.advanceTime(0.5);
+    env.sources.at(-1)!.node.onended?.();
+    expect(highPriorityTransitions).toEqual([true, false]);
+    expect(env.sfxGain.gain.linearRampToValueAtTime).toHaveBeenLastCalledWith(
+      0.8,
+      3.5 + VO_DUCK_TIME_SEC,
+    );
+
+    // 5. AI pack omitting `baoting` slot silently returns false with zero errors, zero ducking, and does not preempt active VO
+    const aiEnv = createFakeVoAudioEnv();
+    const aiHighPriority: boolean[] = [];
+    const aiFetch: FetchLike = vi.fn(async (url: string) => {
+      const match = url.match(/^\/assets\/vo\/([^/]+)\/manifest\.json$/);
+      if (match) {
+        const packId = match[1]!;
+        const manifest = makeFullManifest(packId);
+        const { baoting: _omitted, ...spritesWithoutBaoting } = manifest.sprites;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ...manifest, sprites: spritesWithoutBaoting }),
+          arrayBuffer: async () => new ArrayBuffer(0),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({}),
+        arrayBuffer: async () => new ArrayBuffer(32),
+      };
+    });
+    const aiVo = createVoManager({
+      fetchFn: aiFetch,
+      onHighPriorityChange: (active) => {
+        aiHighPriority.push(active);
+      },
+    });
+    await aiVo.preloadPack(aiEnv.ctx, "quick_hothead");
+
+    expect(
+      await aiVo.triggerVo(aiEnv.ctx, aiEnv.voGain, aiEnv.sfxGain, 1.0, {
+        seat: "South",
+        packId: "quick_hothead",
+        category: "Baoting",
+        slot: "baoting",
+      }),
+    ).toBe(false);
+    expect(aiEnv.sources).toHaveLength(0);
+    expect(aiEnv.sfxGain.gain.value).toBe(1.0);
+    expect(aiVo.isDucking()).toBe(false);
+    expect(aiVo.isHighPriorityActive()).toBe(false);
+    expect(aiHighPriority).toEqual([]);
+
+    // Active Discard VO is NOT stopped when an AI pack without baoting tries to trigger Baoting
+    expect(
+      await aiVo.triggerVo(aiEnv.ctx, aiEnv.voGain, aiEnv.sfxGain, 1.0, {
+        seat: "East",
+        packId: "quick_hothead",
+        category: "Discard",
+        slot: "m1",
+      }),
+    ).toBe(true);
+    expect(
+      await aiVo.triggerVo(aiEnv.ctx, aiEnv.voGain, aiEnv.sfxGain, 1.0, {
+        seat: "South",
+        packId: "quick_hothead",
+        category: "Baoting",
+        slot: "baoting",
+      }),
+    ).toBe(false);
+    expect(aiEnv.sources[0]!.node.stop).not.toHaveBeenCalled();
+  });
 });

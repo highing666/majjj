@@ -96,7 +96,7 @@ if [ "$filter_by_changes" -eq 1 ]; then
   if printf '%s\n' "$changed_files" | grep -qE '^(web/|scripts/check-web-safeguards\.sh$|scripts/web-safeguards/)'; then
     run_web=1
   fi
-  if printf '%s\n' "$changed_files" | grep -qE '^(crates/|Cargo\.(toml|lock)$|scripts/check-core-boundaries\.sh$)'; then
+  if printf '%s\n' "$changed_files" | grep -qE '^(crates/|Cargo\.(toml|lock)$|scripts/check-core-boundaries\.sh$|web/public/assets/(vo|bgm)/)'; then
     run_rust=1
   fi
   if printf '%s\n' "$changed_files" | grep -qE '^crates/(mahjong-ai|mahjong-core)/'; then

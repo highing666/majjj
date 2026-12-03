@@ -763,7 +763,7 @@ impl TableSession {
                         "silent_noop"
                     };
                     emit_banter_commit_debug_log(guard.seat, guard.persona_id, &output, outcome);
-                } else if self.is_banter_dedup_duplicate(&output.text) {
+                } else if !guard.exempt_from_dedup && self.is_banter_dedup_duplicate(&output.text) {
                     // Silent downgrade: preserve mood change if any, skip TableBanter / transcript /
                     // TTS / follow-up chain / LLM retry, and let pending high-priority work drain below.
                     let _ = self.update_persona_mood_if_changed(

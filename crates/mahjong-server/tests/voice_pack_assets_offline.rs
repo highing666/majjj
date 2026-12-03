@@ -1,9 +1,12 @@
 //! Offline single-binary embedding gate for the 7 built-in `VoicePack` (`角色语音包`) assets.
 //!
 //! Verifies that `rust-embed` (`EmbeddedStaticAssets`) compiles and serves every canonical
-//! VoicePack's `manifest.json` (valid JSON, 46 canonical slots, non-overlapping bounds) and
-//! `sprite.m4a` (`audio/mp4`, valid MP4 header, total <= 2.0 MiB budget), and returns `None`
-//! (HTTP 404, never SPA `index.html`) for unknown VoicePack paths.
+//! VoicePack's `manifest.json` (valid JSON, asymmetric ADR-0022 contract: 47 slots incl. required
+//! `baoting` for the 2 human packs and 46 base slots with optional `baoting` for the 5 AI packs,
+//! non-overlapping bounds) and `sprite.m4a` (`audio/mp4`, valid MP4 header, total <= 2.0 MiB budget),
+//! and returns `None` (HTTP 404, never SPA `index.html`) for unknown VoicePack paths.
+
+use std::collections::HashSet;
 
 use mahjong_server::persona::{PersonaId, HUMAN_VOICE_PACK_IDS};
 use mahjong_server::static_assets::{EmbeddedStaticAssets, StaticAssetError, StaticAssetSource};
@@ -40,8 +43,49 @@ fn canonical_voice_slots_from_schema() -> Vec<&'static str> {
         .collect();
     assert_eq!(
         slots.len(),
-        46,
-        "voicePackSchema.ts must define 46 canonical slots"
+        47,
+        "voicePackSchema.ts must define 47 canonical slots"
+    );
+    slots
+}
+
+fn human_only_voice_slots_from_schema() -> Vec<&'static str> {
+    let (_, after_marker) = VOICE_PACK_SCHEMA_TS
+        .split_once("export const HUMAN_ONLY_VOICE_SLOTS")
+        .expect("HUMAN_ONLY_VOICE_SLOTS declaration in voicePackSchema.ts");
+    let (_, after_open) = after_marker
+        .split_once('[')
+        .expect("opening bracket for HUMAN_ONLY_VOICE_SLOTS");
+    let (entries, after_close) = after_open
+        .split_once(']')
+        .expect("closing bracket for HUMAN_ONLY_VOICE_SLOTS");
+    assert!(
+        after_close.trim_start().starts_with("as const;"),
+        "HUMAN_ONLY_VOICE_SLOTS must end with `as const;` in voicePackSchema.ts"
+    );
+
+    let mut slots = Vec::new();
+    for line in entries.lines() {
+        let code = line.split_once("//").map_or(line, |(before, _)| before);
+        let mut rest = code;
+        while let Some((_, after_open_quote)) = rest.split_once('"') {
+            let (slot, after_close_quote) = after_open_quote
+                .split_once('"')
+                .expect("closing quote in HUMAN_ONLY_VOICE_SLOTS");
+            assert!(
+                !slot.is_empty()
+                    && slot
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'),
+                "invalid slot identifier '{slot}' in HUMAN_ONLY_VOICE_SLOTS"
+            );
+            slots.push(slot);
+            rest = after_close_quote;
+        }
+    }
+    assert!(
+        !slots.is_empty(),
+        "HUMAN_ONLY_VOICE_SLOTS in voicePackSchema.ts must not be empty"
     );
     slots
 }
@@ -61,6 +105,15 @@ fn embedded_assets_serve_all_seven_voice_packs_within_budget_and_404_unknown() {
     let pack_ids = all_canonical_voice_pack_ids();
     assert_eq!(pack_ids.len(), 7);
     let canonical_slots = canonical_voice_slots_from_schema();
+    let human_only_slots = human_only_voice_slots_from_schema();
+    let canonical_set: HashSet<&str> = canonical_slots.iter().copied().collect();
+    let human_only_set: HashSet<&str> = human_only_slots.iter().copied().collect();
+    for &slot in &human_only_slots {
+        assert!(
+            canonical_set.contains(slot),
+            "HUMAN_ONLY_VOICE_SLOTS entry '{slot}' must exist in VOICE_SLOT_SPEECH_TEXT"
+        );
+    }
 
     let mut total_m4a_bytes = 0usize;
 
@@ -95,18 +148,27 @@ fn embedded_assets_serve_all_seven_voice_packs_within_budget_and_404_unknown() {
         let sprites = manifest["sprites"]
             .as_object()
             .expect("manifest sprites must be a JSON object");
-        assert_eq!(
-            sprites.len(),
-            canonical_slots.len(),
-            "{pack_id} must contain exactly 46 canonical slots"
-        );
+        let is_human_pack = HUMAN_VOICE_PACK_IDS.contains(&pack_id);
 
-        let mut slices = Vec::with_capacity(canonical_slots.len());
+        for key in sprites.keys() {
+            assert!(
+                canonical_set.contains(key.as_str()),
+                "{pack_id} contains unexpected extra slot '{key}'"
+            );
+        }
+
+        let mut slices = Vec::with_capacity(sprites.len());
         for &slot in &canonical_slots {
-            let pair = sprites
-                .get(slot)
-                .and_then(serde_json::Value::as_array)
-                .unwrap_or_else(|| panic!("{pack_id} missing canonical slot '{slot}'"));
+            let Some(raw_pair) = sprites.get(slot) else {
+                assert!(
+                    !is_human_pack && human_only_set.contains(slot),
+                    "{pack_id} missing required canonical slot '{slot}'"
+                );
+                continue;
+            };
+            let pair = raw_pair
+                .as_array()
+                .unwrap_or_else(|| panic!("{pack_id}:{slot} must be [start, duration] array"));
             assert_eq!(pair.len(), 2, "{pack_id}:{slot} must be [start, duration]");
             let start = pair[0].as_f64().expect("start float");
             let dur = pair[1].as_f64().expect("duration float");

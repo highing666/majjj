@@ -232,6 +232,8 @@ function resolveVoTrigger(
       const slot = event.tile !== null ? tileToVoiceSlot(event.tile) : null;
       return slot !== null ? { category: "Discard", slot } : null;
     }
+    case "BaotingDeclared":
+      return { category: "Baoting", slot: "baoting" };
     case "MeldDeclared": {
       if (!event.meldKind) {
         return null;
@@ -786,6 +788,9 @@ export function createAudioEventRouter(
       }
 
       if (voMapping !== null) {
+        if (prefs.voice_volume <= 0) {
+          return;
+        }
         if (
           voMapping.request.category === "Discard" &&
           (!prefs.tile_call_voice_enabled || banterVoicePlayer.isPlaying())
@@ -804,7 +809,12 @@ export function createAudioEventRouter(
     },
 
     enqueueBanterVoice(request: BanterVoiceRequest): void {
-      if (disposed || prefs.muted || !prefs.banter_voice_enabled) {
+      if (
+        disposed ||
+        prefs.muted ||
+        prefs.voice_volume <= 0 ||
+        !prefs.banter_voice_enabled
+      ) {
         return;
       }
       const audioCtx = ensureContext();

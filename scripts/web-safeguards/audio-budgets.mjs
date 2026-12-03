@@ -27,20 +27,28 @@ function loadVoicePackSchemaConstants(cwd, srcRoot) {
   if (!speechMatch) {
     throw new Error(`Could not locate VOICE_SLOT_SPEECH_TEXT in ${path.relative(cwd, schemaPath)}`);
   }
-  const packIds = [
-    ...parseConstStringArray("AI_VOICE_PACK_IDS"),
-    ...parseConstStringArray("HUMAN_VOICE_PACK_IDS"),
-  ];
+  const aiPackIds = parseConstStringArray("AI_VOICE_PACK_IDS");
+  const humanPackIds = parseConstStringArray("HUMAN_VOICE_PACK_IDS");
+  const packIds = [...aiPackIds, ...humanPackIds];
   const tileSlots = new Set(parseConstStringArray("VOICE_TILE_SLOTS"));
   const actionSlots = new Set(parseConstStringArray("VOICE_ACTION_SLOTS"));
+  const humanOnlySlots = new Set(parseConstStringArray("HUMAN_ONLY_VOICE_SLOTS"));
   const slots = [...speechMatch[1].matchAll(/([a-z0-9_]+)\s*:\s*"[^"]+"/g)].map((m) => m[1]);
   if (packIds.length !== 7) {
     throw new Error(`Expected 7 canonical VoicePack IDs in schema, parsed ${packIds.length}`);
   }
-  if (slots.length !== 46) {
-    throw new Error(`Expected 46 canonical VoicePack slots in schema, parsed ${slots.length}`);
+  if (slots.length !== 47) {
+    throw new Error(`Expected 47 canonical VoicePack slots in schema, parsed ${slots.length}`);
   }
-  return { packIds, slots, tileSlots, actionSlots };
+  const requiredBaseSlots = slots.filter((slot) => !humanOnlySlots.has(slot));
+  return {
+    packIds,
+    humanPackIdSet: new Set(humanPackIds),
+    slots,
+    requiredBaseSlots,
+    tileSlots,
+    actionSlots,
+  };
 }
 
 function loadBgmTrackIds(cwd, srcRoot) {
@@ -202,7 +210,9 @@ export function checkAudioBudgets(ctx, failures) {
   // 5. Offline 7-pack VoicePack AudioSprite gate (web/public/assets/vo & web/dist/assets/vo)
   const {
     packIds: VOICE_PACK_IDS,
+    humanPackIdSet: HUMAN_VOICE_PACK_ID_SET,
     slots: CANONICAL_VOICE_SLOTS,
+    requiredBaseSlots: REQUIRED_BASE_VOICE_SLOTS,
     tileSlots: VOICE_TILE_SLOT_SET,
     actionSlots: VOICE_ACTION_SLOT_SET,
   } = loadVoicePackSchemaConstants(cwd, srcRoot);
@@ -211,9 +221,11 @@ export function checkAudioBudgets(ctx, failures) {
     const relRoot = path.relative(cwd, voRoot);
     if (!fs.existsSync(voRoot)) {
       failures.push(`${relRoot}: missing VoicePack directory`);
-      return;
+      return null;
     }
 
+    const manifests = new Map();
+    const m4aSizes = new Map();
     let totalBytes = 0;
     for (const packId of VOICE_PACK_IDS) {
       const packDir = path.join(voRoot, packId);
@@ -229,7 +241,9 @@ export function checkAudioBudgets(ctx, failures) {
       }
 
       try {
-        const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+        const rawManifestText = fs.readFileSync(manifestPath, "utf8");
+        manifests.set(packId, rawManifestText);
+        const manifest = JSON.parse(rawManifestText);
         if (manifest.pack_id !== packId) {
           failures.push(
             `${relRoot}/${packId}/manifest.json: pack_id "${manifest.pack_id}" != "${packId}"`,
@@ -251,11 +265,14 @@ export function checkAudioBudgets(ctx, failures) {
 
         const keys = Object.keys(sprites);
         const keySet = new Set(keys);
-        const missingSlots = CANONICAL_VOICE_SLOTS.filter((s) => !keySet.has(s));
+        const requiredSlots = HUMAN_VOICE_PACK_ID_SET.has(packId)
+          ? CANONICAL_VOICE_SLOTS
+          : REQUIRED_BASE_VOICE_SLOTS;
+        const missingSlots = requiredSlots.filter((s) => !keySet.has(s));
         const extraSlots = keys.filter((k) => !CANONICAL_VOICE_SLOTS.includes(k));
         if (missingSlots.length > 0) {
           failures.push(
-            `${relRoot}/${packId}/manifest.json: missing canonical slots: ${missingSlots.join(", ")}`,
+            `${relRoot}/${packId}/manifest.json: missing required canonical slots: ${missingSlots.join(", ")}`,
           );
         }
         if (extraSlots.length > 0) {
@@ -265,6 +282,7 @@ export function checkAudioBudgets(ctx, failures) {
         }
 
         const bytes = fs.statSync(spritePath).size;
+        m4aSizes.set(packId, bytes);
         if (bytes <= 1024) {
           failures.push(`${relRoot}/${packId}/sprite.m4a: file too small (${bytes} bytes)`);
         }
@@ -347,11 +365,31 @@ export function checkAudioBudgets(ctx, failures) {
         `${relRoot}: total VoicePack .m4a size ${totalBytes} bytes exceeds ${MAX_VOICE_PACK_TOTAL_BYTES} bytes (2.0 MiB)`,
       );
     }
+
+    return { manifests, m4aSizes };
   }
 
-  validateVoicePackRoot(path.join(publicDir, "assets", "vo"));
+  const publicVoInfo = validateVoicePackRoot(path.join(publicDir, "assets", "vo"));
   if (fs.existsSync(distDir)) {
-    validateVoicePackRoot(path.join(distAssetsDir, "vo"));
+    const distVoInfo = validateVoicePackRoot(path.join(distAssetsDir, "vo"));
+    if (publicVoInfo && distVoInfo) {
+      for (const packId of VOICE_PACK_IDS) {
+        const pubManifest = publicVoInfo.manifests.get(packId);
+        const distManifest = distVoInfo.manifests.get(packId);
+        if (pubManifest !== undefined && distManifest !== undefined && pubManifest !== distManifest) {
+          failures.push(
+            `web/dist/assets/vo/${packId}/manifest.json differs from web/public/assets/vo/${packId}/manifest.json`,
+          );
+        }
+        const pubBytes = publicVoInfo.m4aSizes.get(packId);
+        const distBytes = distVoInfo.m4aSizes.get(packId);
+        if (pubBytes !== undefined && distBytes !== undefined && pubBytes !== distBytes) {
+          failures.push(
+            `web/dist/assets/vo/${packId}/sprite.m4a size (${distBytes}) differs from web/public/assets/vo/${packId}/sprite.m4a (${pubBytes})`,
+          );
+        }
+      }
+    }
   }
 
   // 5b. TableBgm gate (ADR-0018: web/public/assets/bgm & web/dist/assets/bgm parity, budget, container duration)

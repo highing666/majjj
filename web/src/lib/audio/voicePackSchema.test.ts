@@ -4,6 +4,8 @@ import {
   AI_VOICE_PACK_IDS,
   ALL_VOICE_PACK_IDS,
   ALL_VOICE_SLOTS,
+  BASE_VOICE_SLOTS,
+  HUMAN_ONLY_VOICE_SLOTS,
   HUMAN_VOICE_PACK_CATALOG,
   HUMAN_VOICE_PACK_IDS,
   VOICE_ACTION_SLOTS,
@@ -13,13 +15,14 @@ import {
   isHumanVoicePackId,
   isVoicePackId,
   meldKindToVoiceSlot,
+  parseVoicePackManifest,
   personaToVoicePackId,
   tileToVoiceSlot,
   voicePackManifestUrl,
   winKindToVoiceSlot,
 } from "./voicePackSchema";
 
-describe("voicePackSchema (canonical 7-pack / 46-slot VoicePack contract)", () => {
+describe("voicePackSchema (canonical 7-pack / 47-slot asymmetric VoicePack contract)", () => {
   it("defines 7 distinct canonical VoicePack IDs (5 AI + 2 human) matching Rust PersonaId", () => {
     expect(AI_VOICE_PACK_IDS).toEqual([
       "quick_hothead",
@@ -50,7 +53,7 @@ describe("voicePackSchema (canonical 7-pack / 46-slot VoicePack contract)", () =
     );
   });
 
-  it("defines exact 46 canonical slots: 34 tiles + 6 action calls + 6 legacy baked slots with spoken Chinese text", () => {
+  it("defines exact 47 canonical slots: 34 tiles + 7 action calls (incl. human-only baoting) + 6 legacy baked slots", () => {
     expect(VOICE_TILE_SLOTS).toHaveLength(34);
     expect(VOICE_ACTION_SLOTS).toEqual([
       "pong",
@@ -59,7 +62,9 @@ describe("voicePackSchema (canonical 7-pack / 46-slot VoicePack contract)", () =
       "zimo",
       "ron",
       "rob_kong",
+      "baoting",
     ]);
+    expect(HUMAN_ONLY_VOICE_SLOTS).toEqual(["baoting"]);
     expect(VOICE_EMOTE_SLOTS).toEqual([
       "emote_is_that_it",
       "emote_hurry_up",
@@ -68,14 +73,18 @@ describe("voicePackSchema (canonical 7-pack / 46-slot VoicePack contract)", () =
       "emote_dealer_rigged",
       "emote_going_big",
     ]);
-    expect(ALL_VOICE_SLOTS).toHaveLength(46);
-    expect(new Set(ALL_VOICE_SLOTS).size).toBe(46);
+    expect(BASE_VOICE_SLOTS).toHaveLength(46);
+    expect(BASE_VOICE_SLOTS).not.toContain("baoting");
+    expect(ALL_VOICE_SLOTS).toHaveLength(47);
+    expect(new Set(ALL_VOICE_SLOTS).size).toBe(47);
 
-    // Every canonical slot has non-empty spoken Chinese text for offline generation (#84).
+    // Every canonical slot has non-empty spoken Chinese text for offline generation.
     for (const slot of ALL_VOICE_SLOTS) {
       expect(VOICE_SLOT_SPEECH_TEXT[slot]).toBeTruthy();
       expect(VOICE_SLOT_SPEECH_TEXT[slot].trim().length).toBeGreaterThan(0);
     }
+
+    expect(VOICE_SLOT_SPEECH_TEXT.baoting).toBe("听！");
 
     // Spot-check spoken tile names including full honor names (东风/红中/白板).
     expect(VOICE_SLOT_SPEECH_TEXT.m1).toBe("一万");
@@ -117,5 +126,47 @@ describe("voicePackSchema (canonical 7-pack / 46-slot VoicePack contract)", () =
     expect(winKindToVoiceSlot("Tsumo")).toBe("zimo");
     expect(winKindToVoiceSlot("Ron")).toBe("ron");
     expect(winKindToVoiceSlot("RobKongHu")).toBe("rob_kong");
+  });
+
+  it("parseVoicePackManifest accepts manifests both with and without optional baoting slot", () => {
+    const withBaoting = parseVoicePackManifest({
+      pack_id: "human_male",
+      version: 1,
+      audio: "sprite.m4a",
+      sample_rate: 24000,
+      duration: 2.0,
+      sprites: {
+        m1: [0, 0.5],
+        baoting: [0.6, 0.35],
+      },
+    });
+    expect(withBaoting).not.toBeNull();
+    expect(withBaoting?.sprites.baoting).toEqual([0.6, 0.35]);
+
+    const withoutBaoting = parseVoicePackManifest({
+      pack_id: "quick_hothead",
+      version: 1,
+      audio: "sprite.m4a",
+      sample_rate: 24000,
+      duration: 2.0,
+      sprites: {
+        m1: [0, 0.5],
+      },
+    });
+    expect(withoutBaoting).not.toBeNull();
+    expect(withoutBaoting?.sprites.baoting).toBeUndefined();
+
+    expect(
+      parseVoicePackManifest({
+        pack_id: "human_male",
+        version: 1,
+        audio: "sprite.m4a",
+        sample_rate: 24000,
+        duration: 2.0,
+        sprites: {
+          baoting: [0.5, 0],
+        },
+      }),
+    ).toBeNull();
   });
 });

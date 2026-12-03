@@ -160,6 +160,7 @@ export type VoActionCategory =
   | "Hu"
   | "RobKong"
   | "Kong"
+  | "Baoting"
   | "Pon"
   | "Chi"
   | "Discard";
