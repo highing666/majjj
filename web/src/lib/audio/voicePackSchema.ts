@@ -113,7 +113,7 @@ export const VOICE_TILE_SLOTS = [
 export type VoiceTileSlotId = (typeof VOICE_TILE_SLOTS)[number];
 
 /**
- * Canonical 6 meld & win action call slots.
+ * Canonical 7 meld, win, and human baoting action call slots.
  */
 export const VOICE_ACTION_SLOTS = [
   "pong",
@@ -122,9 +122,18 @@ export const VOICE_ACTION_SLOTS = [
   "zimo",
   "ron",
   "rob_kong",
+  "baoting",
 ] as const;
 
 export type VoiceActionSlotId = (typeof VOICE_ACTION_SLOTS)[number];
+
+/**
+ * Slots scoped exclusively to human offline `VoicePack` assets (ADR-0022).
+ * AI offline `VoicePack` manifests omit these slots and use online `BanterVoice`.
+ */
+export const HUMAN_ONLY_VOICE_SLOTS = ["baoting"] as const;
+
+export type HumanOnlyVoiceSlotId = (typeof HUMAN_ONLY_VOICE_SLOTS)[number];
 
 /**
  * Legacy 6 baked sprite slots retained for offline `.m4a` manifest compatibility (ADR-0021).
@@ -141,8 +150,8 @@ export const VOICE_EMOTE_SLOTS = [
 export type VoiceEmoteSlotId = (typeof VOICE_EMOTE_SLOTS)[number];
 
 /**
- * All 46 canonical `VoicePack` AudioSprite slot identifiers
- * (34 tiles + 6 action calls + 6 legacy baked sprite slots retained for offline `.m4a` compatibility).
+ * All 47 canonical `VoicePack` AudioSprite slot identifiers
+ * (34 tiles + 7 action calls incl. human-only `baoting` + 6 legacy baked sprite slots).
  */
 export const ALL_VOICE_SLOTS = [
   ...VOICE_TILE_SLOTS,
@@ -151,6 +160,17 @@ export const ALL_VOICE_SLOTS = [
 ] as const;
 
 export type VoiceSlotId = (typeof ALL_VOICE_SLOTS)[number];
+
+const HUMAN_ONLY_VOICE_SLOT_SET: ReadonlySet<string> = new Set(
+  HUMAN_ONLY_VOICE_SLOTS,
+);
+
+/**
+ * Base 46 `VoicePack` slots shared across all 7 offline packs (5 AI + 2 human).
+ */
+export const BASE_VOICE_SLOTS: readonly VoiceSlotId[] = ALL_VOICE_SLOTS.filter(
+  (slot) => !HUMAN_ONLY_VOICE_SLOT_SET.has(slot),
+);
 
 /**
  * Authoritative spoken Chinese text baked into `web/public/assets/vo/<pack>/sprite.m4a`
@@ -198,6 +218,7 @@ export const VOICE_SLOT_SPEECH_TEXT: Record<VoiceSlotId, string> = {
   zimo: "自摸！",
   ron: "胡了！",
   rob_kong: "抢杠胡！",
+  baoting: "听！",
   emote_is_that_it: "就这？",
   emote_hurry_up: "搞快点",
   emote_spare_me: "别点我，求放过",

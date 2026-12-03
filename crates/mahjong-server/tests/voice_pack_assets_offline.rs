@@ -1,14 +1,17 @@
 //! Offline single-binary embedding gate for the 7 built-in `VoicePack` (`角色语音包`) assets.
 //!
 //! Verifies that `rust-embed` (`EmbeddedStaticAssets`) compiles and serves every canonical
-//! VoicePack's `manifest.json` (valid JSON, 46 canonical slots, non-overlapping bounds) and
-//! `sprite.m4a` (`audio/mp4`, valid MP4 header, total <= 2.0 MiB budget), and returns `None`
-//! (HTTP 404, never SPA `index.html`) for unknown VoicePack paths.
+//! VoicePack's `manifest.json` (valid JSON, 46 shared slots + optional human `baoting` slot,
+//! non-overlapping bounds) and `sprite.m4a` (`audio/mp4`, valid MP4 header, total <= 2.0 MiB budget),
+//! and returns `None` (HTTP 404, never SPA `index.html`) for unknown VoicePack paths.
+
+use std::collections::HashSet;
 
 use mahjong_server::persona::{PersonaId, HUMAN_VOICE_PACK_IDS};
 use mahjong_server::static_assets::{EmbeddedStaticAssets, StaticAssetError, StaticAssetSource};
 
 const MAX_TOTAL_M4A_BYTES: usize = 2 * 1024 * 1024; // 2.0 MiB budget ceiling
+const OPTIONAL_SLOTS: &[&str] = &["baoting"];
 
 const VOICE_PACK_SCHEMA_TS: &str = include_str!("../../../web/src/lib/audio/voicePackSchema.ts");
 
@@ -40,8 +43,8 @@ fn canonical_voice_slots_from_schema() -> Vec<&'static str> {
         .collect();
     assert_eq!(
         slots.len(),
-        46,
-        "voicePackSchema.ts must define 46 canonical slots"
+        47,
+        "voicePackSchema.ts must define 47 canonical slots"
     );
     slots
 }
@@ -95,18 +98,28 @@ fn embedded_assets_serve_all_seven_voice_packs_within_budget_and_404_unknown() {
         let sprites = manifest["sprites"]
             .as_object()
             .expect("manifest sprites must be a JSON object");
-        assert_eq!(
-            sprites.len(),
-            canonical_slots.len(),
-            "{pack_id} must contain exactly 46 canonical slots"
-        );
+        let canonical_set: HashSet<&str> = canonical_slots.iter().copied().collect();
+        let optional_set: HashSet<&str> = OPTIONAL_SLOTS.iter().copied().collect();
 
-        let mut slices = Vec::with_capacity(canonical_slots.len());
+        for key in sprites.keys() {
+            assert!(
+                canonical_set.contains(key.as_str()),
+                "{pack_id} contains unexpected extra slot '{key}'"
+            );
+        }
+
+        let mut slices = Vec::with_capacity(sprites.len());
         for &slot in &canonical_slots {
-            let pair = sprites
-                .get(slot)
-                .and_then(serde_json::Value::as_array)
-                .unwrap_or_else(|| panic!("{pack_id} missing canonical slot '{slot}'"));
+            let Some(raw_pair) = sprites.get(slot) else {
+                assert!(
+                    optional_set.contains(slot),
+                    "{pack_id} missing required canonical slot '{slot}'"
+                );
+                continue;
+            };
+            let pair = raw_pair
+                .as_array()
+                .unwrap_or_else(|| panic!("{pack_id}:{slot} must be [start, duration] array"));
             assert_eq!(pair.len(), 2, "{pack_id}:{slot} must be [start, duration]");
             let start = pair[0].as_f64().expect("start float");
             let dur = pair[1].as_f64().expect("duration float");

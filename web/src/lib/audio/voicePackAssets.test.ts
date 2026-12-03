@@ -6,6 +6,8 @@ import { describe, expect, it } from "vitest";
 import {
   ALL_VOICE_PACK_IDS,
   ALL_VOICE_SLOTS,
+  BASE_VOICE_SLOTS,
+  HUMAN_ONLY_VOICE_SLOTS,
   VOICE_ACTION_SLOTS,
   VOICE_EMOTE_SLOTS,
   VOICE_SLOT_SPEECH_TEXT,
@@ -13,8 +15,9 @@ import {
   parseVoicePackManifest,
 } from "./voicePackSchema";
 
-// SHA-256 of the baked spoken lines recorded into web/public/assets/vo/*/sprite.m4a.
-// Update this only after regenerating all 7 offline VoicePack audio sprites (ADR-0021 keeps legacy 46 baked slots).
+// SHA-256 of the 46 shared spoken lines recorded across all 7 web/public/assets/vo/*/sprite.m4a packs.
+// Update this only after regenerating all 7 offline VoicePack audio sprites (ADR-0021 keeps legacy 46 baked slots;
+// ADR-0022 adds human-only `baoting` separately without altering the 46 shared slots).
 const BAKED_VOICE_SPEECH_TEXT_SHA256 =
   "e4a2161cb33e529efbc49b8aebc90c0f5c8f28a1ac2f355863994320878d2b7a";
 
@@ -128,13 +131,16 @@ describe("VoicePack manifest parser and committed 7-pack assets", () => {
     ).toBeNull();
   });
 
-  it("ships all 7 playable VoicePacks covering 46 canonical slots within the 2.0 MB total budget", () => {
+  it("ships all 7 playable VoicePacks covering 46 shared slots plus optional baoting within the 2.0 MB total budget", () => {
     expect(ALL_VOICE_PACK_IDS).toHaveLength(7);
     expect(VOICE_TILE_SLOTS).toHaveLength(34);
-    expect(VOICE_ACTION_SLOTS).toHaveLength(6);
+    expect(VOICE_ACTION_SLOTS).toHaveLength(7);
+    expect(HUMAN_ONLY_VOICE_SLOTS).toEqual(["baoting"]);
     expect(VOICE_EMOTE_SLOTS).toHaveLength(6);
-    expect(ALL_VOICE_SLOTS).toHaveLength(46);
+    expect(BASE_VOICE_SLOTS).toHaveLength(46);
+    expect(ALL_VOICE_SLOTS).toHaveLength(47);
 
+    const canonicalSlotSet = new Set<string>(ALL_VOICE_SLOTS);
     let totalM4aBytes = 0;
 
     for (const packId of ALL_VOICE_PACK_IDS) {
@@ -155,8 +161,13 @@ describe("VoicePack manifest parser and committed 7-pack assets", () => {
       expect(manifest!.duration).toBeGreaterThan(0);
 
       const spriteKeys = Object.keys(manifest!.sprites);
-      expect(spriteKeys).toHaveLength(ALL_VOICE_SLOTS.length);
-      expect(new Set(spriteKeys)).toEqual(new Set(ALL_VOICE_SLOTS));
+      const spriteKeySet = new Set(spriteKeys);
+      for (const requiredSlot of BASE_VOICE_SLOTS) {
+        expect(spriteKeySet.has(requiredSlot), `${packId} missing required slot ${requiredSlot}`).toBe(true);
+      }
+      for (const key of spriteKeys) {
+        expect(canonicalSlotSet.has(key), `${packId} has unexpected slot ${key}`).toBe(true);
+      }
 
       const m4aBuf = fs.readFileSync(spritePath);
       expect(m4aBuf.length, `${packId}/sprite.m4a must be non-empty`).toBeGreaterThan(1024);
@@ -165,11 +176,14 @@ describe("VoicePack manifest parser and committed 7-pack assets", () => {
       const mvhdDuration = readM4aDurationSeconds(m4aBuf);
       expect(mvhdDuration).toBeGreaterThan(0);
 
-      const orderedSlices = ALL_VOICE_SLOTS.map((slotId) => {
-        const slice = manifest!.sprites[slotId];
-        expect(slice, `${packId} missing slice for ${slotId}`).toBeDefined();
-        return { slotId, start: slice![0], duration: slice![1] };
-      }).sort((a, b) => a.start - b.start);
+      const orderedSlices = ALL_VOICE_SLOTS.filter(
+        (slotId) => manifest!.sprites[slotId] !== undefined,
+      )
+        .map((slotId) => {
+          const slice = manifest!.sprites[slotId]!;
+          return { slotId, start: slice[0], duration: slice[1] };
+        })
+        .sort((a, b) => a.start - b.start);
 
       for (let i = 0; i < orderedSlices.length; i += 1) {
         const cur = orderedSlices[i]!;
@@ -208,7 +222,7 @@ describe("VoicePack manifest parser and committed 7-pack assets", () => {
   });
 
   it("keeps VOICE_SLOT_SPEECH_TEXT aligned with committed offline VoicePack recordings", () => {
-    const pairs = ALL_VOICE_SLOTS.map((slot) => [slot, VOICE_SLOT_SPEECH_TEXT[slot]]);
+    const pairs = BASE_VOICE_SLOTS.map((slot) => [slot, VOICE_SLOT_SPEECH_TEXT[slot]]);
     const actualHash = crypto
       .createHash("sha256")
       .update(JSON.stringify(pairs))
@@ -217,5 +231,6 @@ describe("VoicePack manifest parser and committed 7-pack assets", () => {
       actualHash,
       "VOICE_SLOT_SPEECH_TEXT changed without updating BAKED_VOICE_SPEECH_TEXT_SHA256; do not modify baked offline speech text unless re-recording all 7 sprite.m4a packs",
     ).toBe(BAKED_VOICE_SPEECH_TEXT_SHA256);
+    expect(VOICE_SLOT_SPEECH_TEXT.baoting).toBe("听！");
   });
 });

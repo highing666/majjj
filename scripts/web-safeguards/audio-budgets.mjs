@@ -33,14 +33,16 @@ function loadVoicePackSchemaConstants(cwd, srcRoot) {
   ];
   const tileSlots = new Set(parseConstStringArray("VOICE_TILE_SLOTS"));
   const actionSlots = new Set(parseConstStringArray("VOICE_ACTION_SLOTS"));
+  const humanOnlySlots = new Set(parseConstStringArray("HUMAN_ONLY_VOICE_SLOTS"));
   const slots = [...speechMatch[1].matchAll(/([a-z0-9_]+)\s*:\s*"[^"]+"/g)].map((m) => m[1]);
   if (packIds.length !== 7) {
     throw new Error(`Expected 7 canonical VoicePack IDs in schema, parsed ${packIds.length}`);
   }
-  if (slots.length !== 46) {
-    throw new Error(`Expected 46 canonical VoicePack slots in schema, parsed ${slots.length}`);
+  if (slots.length !== 47) {
+    throw new Error(`Expected 47 canonical VoicePack slots in schema, parsed ${slots.length}`);
   }
-  return { packIds, slots, tileSlots, actionSlots };
+  const requiredBaseSlots = slots.filter((slot) => !humanOnlySlots.has(slot));
+  return { packIds, slots, requiredBaseSlots, tileSlots, actionSlots };
 }
 
 function loadBgmTrackIds(cwd, srcRoot) {
@@ -203,6 +205,7 @@ export function checkAudioBudgets(ctx, failures) {
   const {
     packIds: VOICE_PACK_IDS,
     slots: CANONICAL_VOICE_SLOTS,
+    requiredBaseSlots: REQUIRED_BASE_VOICE_SLOTS,
     tileSlots: VOICE_TILE_SLOT_SET,
     actionSlots: VOICE_ACTION_SLOT_SET,
   } = loadVoicePackSchemaConstants(cwd, srcRoot);
@@ -251,11 +254,11 @@ export function checkAudioBudgets(ctx, failures) {
 
         const keys = Object.keys(sprites);
         const keySet = new Set(keys);
-        const missingSlots = CANONICAL_VOICE_SLOTS.filter((s) => !keySet.has(s));
+        const missingSlots = REQUIRED_BASE_VOICE_SLOTS.filter((s) => !keySet.has(s));
         const extraSlots = keys.filter((k) => !CANONICAL_VOICE_SLOTS.includes(k));
         if (missingSlots.length > 0) {
           failures.push(
-            `${relRoot}/${packId}/manifest.json: missing canonical slots: ${missingSlots.join(", ")}`,
+            `${relRoot}/${packId}/manifest.json: missing required canonical slots: ${missingSlots.join(", ")}`,
           );
         }
         if (extraSlots.length > 0) {
