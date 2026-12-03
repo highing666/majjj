@@ -3,7 +3,6 @@ import type { PersonaMood } from "../protocol/generated/PersonaMood";
 import type { PlayerAction } from "../protocol/generated/PlayerAction";
 import type { PlayerEvent } from "../protocol/generated/PlayerEvent";
 import type { PublicPhase } from "../protocol/generated/PublicPhase";
-import type { QuickEmote } from "../protocol/generated/QuickEmote";
 import type { Seat } from "../protocol/generated/Seat";
 import type { SeatInfo } from "../protocol/generated/SeatInfo";
 import type { SeatKind } from "../protocol/generated/SeatKind";
@@ -30,7 +29,7 @@ export type SemanticGameEventType =
   | "HandSettled"
   | "NextHandConfirmed"
   | "MatchFinished"
-  | "QuickEmoteBroadcast"
+  | "TableChatBroadcast"
   | "UiTileHover"
   | "UiTileSelect"
   | "UiActionPrompted"
@@ -68,7 +67,6 @@ export interface SemanticGameEvent {
   winners: readonly SemanticWinnerInfo[];
   meldKind: MeldKind | null;
   tile: Tile | null;
-  quickEmote: QuickEmote | null;
   isReplacement: boolean;
   isDrawGame: boolean;
   isMultiRon: boolean;
@@ -155,7 +153,6 @@ function makeBaseEvent(
     winners: [],
     meldKind: null,
     tile: null,
-    quickEmote: null,
     isReplacement: false,
     isDrawGame: false,
     isMultiRon: false,
@@ -300,16 +297,14 @@ export function mapPlayerEventToSemanticEvent(
 }
 
 /**
- * Pure mapping layer turning a `QuickEmoteBroadcast` (`快捷互动`) into a normalized
- * `SemanticGameEvent` for immediate `VoicePack` playback.
+ * Pure mapping layer turning a `TableChatBroadcast` (`牌桌插话`) into a normalized
+ * `SemanticGameEvent` for light non-vocal SFX cueing (zero voice playback).
  */
-export function mapQuickEmoteBroadcastToSemanticEvent(
-  payload: { seat: Seat; emote: QuickEmote; text: string },
+export function mapTableChatBroadcastToSemanticEvent(
+  payload: { seat: Seat; text: string },
   context: SemanticMappingContext,
 ): SemanticGameEvent {
-  return makeBaseEvent("QuickEmoteBroadcast", context, payload.seat, {
-    quickEmote: payload.emote,
-  });
+  return makeBaseEvent("TableChatBroadcast", context, payload.seat);
 }
 
 /**

@@ -1,5 +1,4 @@
 import type { PersonaId } from "../protocol/generated/PersonaId";
-import type { QuickEmote } from "../protocol/generated/QuickEmote";
 import type { Tile } from "../protocol/generated/Tile";
 import type { WinKind } from "../protocol/generated/WinKind";
 import type { MeldKind } from "../protocol/melds";
@@ -128,7 +127,7 @@ export const VOICE_ACTION_SLOTS = [
 export type VoiceActionSlotId = (typeof VOICE_ACTION_SLOTS)[number];
 
 /**
- * Canonical 6 human quick-emote (`快捷互动`) slots matching `QuickEmote`.
+ * Legacy 6 baked sprite slots retained for offline `.m4a` manifest compatibility (ADR-0021).
  */
 export const VOICE_EMOTE_SLOTS = [
   "emote_is_that_it",
@@ -143,7 +142,7 @@ export type VoiceEmoteSlotId = (typeof VOICE_EMOTE_SLOTS)[number];
 
 /**
  * All 46 canonical `VoicePack` AudioSprite slot identifiers
- * (34 tiles + 6 action calls + 6 quick emotes).
+ * (34 tiles + 6 action calls + 6 legacy baked sprite slots retained for offline `.m4a` compatibility).
  */
 export const ALL_VOICE_SLOTS = [
   ...VOICE_TILE_SLOTS,
@@ -156,7 +155,7 @@ export type VoiceSlotId = (typeof ALL_VOICE_SLOTS)[number];
 /**
  * Authoritative spoken Chinese text baked into `web/public/assets/vo/<pack>/sprite.m4a`
  * for every canonical `VoiceSlotId` (single-sourced for offline VoicePack generation & verification).
- * Distinct from UI display copy in `QUICK_EMOTE_CATALOG` — only change these strings when re-recording all 7 packs.
+ * Only change these strings when re-recording all 7 packs.
  */
 export const VOICE_SLOT_SPEECH_TEXT: Record<VoiceSlotId, string> = {
   m1: "一万",
@@ -304,15 +303,6 @@ export function parseVoicePackManifest(raw: unknown): VoicePackManifest | null {
   };
 }
 
-const QUICK_EMOTE_SLOT_MAP: Record<QuickEmote, VoiceEmoteSlotId> = {
-  IsThatIt: "emote_is_that_it",
-  HurryUp: "emote_hurry_up",
-  SpareMe: "emote_spare_me",
-  NicePlay: "emote_nice_play",
-  DealerRigged: "emote_dealer_rigged",
-  GoingBig: "emote_going_big",
-};
-
 export function isHumanVoicePackId(
   value: string | null | undefined,
 ): value is HumanVoicePackId {
@@ -363,10 +353,6 @@ export function winKindToVoiceSlot(kind: WinKind): VoiceActionSlotId {
     case "RobKongHu":
       return "rob_kong";
   }
-}
-
-export function quickEmoteToVoiceSlot(emote: QuickEmote): VoiceEmoteSlotId {
-  return QUICK_EMOTE_SLOT_MAP[emote];
 }
 
 export function getHumanVoicePackMeta(

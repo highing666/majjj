@@ -1,16 +1,17 @@
 //! `TableSession` autonomous banter scheduling, pending high-priority intent materialization,
-//! quick-emote and slow-think-nudge orchestration, deduplication guard, and commit pipeline.
+//! table-chat and slow-think-nudge orchestration, deduplication guard, and commit pipeline.
 
 use mahjong_core::{PublicPhase, RecordedEvent, Seat};
 
 use crate::banter::{
     extract_banter_trigger_from_events, is_banter_duplicate, plan_ai_discard_checkin,
     plan_baoting_banter, plan_delayed_followup_job, plan_hand_settled_banter,
-    plan_human_meld_banter, plan_quick_emote_reply, plan_slow_think_nudge, schedule_chain_followup,
-    BanterChainContext, BanterEventTrigger, BanterGuard, BanterPlanContext, DelayedBanterFollowup,
-    DispatchedBanterJob, NudgeTurnKey, PendingHighPriorityBanter, PendingHighPriorityBanterKind,
-    SlowThinkTicket, BANTER_CHAIN_REPLY_DELAY, DEDUP_CURRENT_MATCH_WINDOW,
-    STRONG_RECENCY_MAX_SEQ_DRIFT,
+    plan_human_meld_banter, plan_slow_think_nudge, plan_table_chat_reply, sanitize_table_chat_text,
+    schedule_chain_followup, BanterChainContext, BanterEventTrigger, BanterGuard,
+    BanterPlanContext, DelayedBanterFollowup, DispatchedBanterJob, NudgeTurnKey,
+    PendingHighPriorityBanter, PendingHighPriorityBanterKind, SlowThinkTicket,
+    BANTER_CHAIN_REPLY_DELAY, DEDUP_CURRENT_MATCH_WINDOW, STRONG_RECENCY_MAX_SEQ_DRIFT,
+    TABLE_CHAT_MAX_CHARS,
 };
 use crate::banter_audio::{DispatchedTtsJob, PendingTtsJob, TtsGuard};
 use crate::banter_context::{
@@ -19,7 +20,7 @@ use crate::banter_context::{
 use crate::llm::{emit_banter_commit_debug_log, BanterOutput, LlmError};
 use crate::persona::{PersonaId, PersonaMood};
 use crate::persona_memory::PersonaMemoryStore;
-use crate::protocol::{QuickEmote, SeatInfo, SeatKind, ServerMessage, TablePhase};
+use crate::protocol::{SeatInfo, SeatKind, ServerMessage, TablePhase};
 use crate::session::{ActiveMatchState, TableSession};
 use crate::tts::{TtsSynthesisRequest, TTS_IN_HAND_DEADLINE_MS, TTS_SETTLEMENT_DEADLINE_MS};
 
@@ -103,7 +104,7 @@ impl TableSession {
                 self.banter.clear_pending_followup();
                 let _ = self.banter.preempt_routine_in_flight();
                 if !self.banter.is_in_flight() {
-                    // Discard any stale mid-hand high-priority intent (e.g. HumanMeld/QuickEmote/SlowThinkNudge
+                    // Discard any stale mid-hand high-priority intent (e.g. HumanMeld/TableChat/SlowThinkNudge
                     // queued while a routine check-in was in-flight) so it cannot leak onto BetweenHands
                     // or suppress HandSettled's 1s follow-up chain.
                     self.banter.clear_pending_high_priority();
@@ -234,12 +235,24 @@ impl TableSession {
         self.broadcast_lobby_updated(None);
     }
 
-    pub(crate) fn handle_send_quick_emote(&mut self, conn_id: u64, emote: QuickEmote) {
-        let Some((seat, tx)) = self.require_seated_human(conn_id, "sending a quick emote") else {
+    pub(crate) fn handle_send_table_chat(&mut self, conn_id: u64, text: String) {
+        let Some((seat_opt, tx)) = self
+            .connections
+            .get(&conn_id)
+            .map(|conn| (conn.seat, conn.tx.clone()))
+        else {
             return;
         };
+        let Some(seat) = seat_opt else {
+            Self::send_action_rejected(&tx, "仅已入座人类玩家可发送牌桌插话", self.seq);
+            return;
+        };
+        if self.seats[seat.index()].info.kind != SeatKind::Human {
+            Self::send_action_rejected(&tx, "仅已入座人类玩家可发送牌桌插话", self.seq);
+            return;
+        }
         if self.phase != TablePhase::InMatch {
-            Self::send_action_rejected(&tx, "仅可在对局进行中发送快捷互动", self.seq);
+            Self::send_action_rejected(&tx, "仅可在牌局进行中发送牌桌插话", self.seq);
             return;
         }
         let Some(active) = self.active_match.as_ref() else {
@@ -247,27 +260,44 @@ impl TableSession {
             return;
         };
         let current_seq = active.public_seq();
-        let now = tokio::time::Instant::now();
-        if !self.banter.try_record_quick_emote(seat, now) {
-            Self::send_action_rejected(&tx, "快捷互动冷却中，请稍后再试", current_seq);
+        if active.game.project_view(seat).phase != PublicPhase::Playing {
+            Self::send_action_rejected(&tx, "仅可在牌局进行中发送牌桌插话", current_seq);
             return;
         }
 
-        self.broadcast_all(ServerMessage::QuickEmoteBroadcast {
+        let cleaned = sanitize_table_chat_text(&text);
+        if cleaned.is_empty() {
+            Self::send_action_rejected(&tx, "牌桌插话内容不能为空", current_seq);
+            return;
+        }
+        if cleaned.chars().count() > TABLE_CHAT_MAX_CHARS {
+            Self::send_action_rejected(
+                &tx,
+                format!("牌桌插话最多 {TABLE_CHAT_MAX_CHARS} 字"),
+                current_seq,
+            );
+            return;
+        }
+
+        let now = tokio::time::Instant::now();
+        if !self.banter.try_record_table_chat(seat, now) {
+            Self::send_action_rejected(&tx, "牌桌插话冷却中，请稍后再试", current_seq);
+            return;
+        }
+
+        self.broadcast_all(ServerMessage::TableChatBroadcast {
             seat,
-            emote,
-            text: emote.label().to_string(),
+            text: cleaned.clone(),
         });
 
         let seat_infos = self.seat_infos();
         if let Some(active_mut) = self.active_match.as_mut() {
             let anchor = format_view_anchor(&active_mut.game.project_view(seat));
             let speaker_name = seat_display_name(&seat_infos, seat);
-            active_mut.banter_context.record_quick_emote(
+            active_mut.banter_context.record_table_chat(
                 seat,
                 speaker_name,
-                emote,
-                emote.label().to_string(),
+                cleaned.clone(),
                 anchor,
             );
         }
@@ -287,7 +317,7 @@ impl TableSession {
                     &self.persona_memory,
                     self.banter.previous_match_tail(),
                 );
-                if let Some(job) = plan_quick_emote_reply(&ctx, event_seq, seat, emote) {
+                if let Some(job) = plan_table_chat_reply(&ctx, event_seq, seat, &cleaned) {
                     let _ = self.banter.enqueue_banter_job(job);
                 }
             } else {
@@ -295,9 +325,9 @@ impl TableSession {
                     match_id: active.match_id,
                     hand_generation: active.hand_generation,
                     event_seq,
-                    kind: PendingHighPriorityBanterKind::QuickEmote {
+                    kind: PendingHighPriorityBanterKind::TableChat {
                         sender: seat,
-                        emote,
+                        text: cleaned,
                     },
                 });
             }
@@ -519,13 +549,14 @@ impl TableSession {
                 }
                 plan_human_meld_banter(&ctx, event_seq, actor, meld, wall_remaining)?
             }
-            PendingHighPriorityBanterKind::QuickEmote { sender, emote } => {
+            PendingHighPriorityBanterKind::TableChat { sender, text } => {
                 if self.phase != TablePhase::InMatch
+                    || active.game.project_view(sender).phase != PublicPhase::Playing
                     || active.game.seq().saturating_sub(event_seq) > STRONG_RECENCY_MAX_SEQ_DRIFT
                 {
                     return None;
                 }
-                plan_quick_emote_reply(&ctx, event_seq, sender, emote)?
+                plan_table_chat_reply(&ctx, event_seq, sender, &text)?
             }
             PendingHighPriorityBanterKind::SlowThinkNudge {
                 target_seat,

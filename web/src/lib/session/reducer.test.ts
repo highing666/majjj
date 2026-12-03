@@ -1422,7 +1422,7 @@ describe("session reducer — TableBanter and LlmStatusNotice", () => {
     expect(recovered.effects).toEqual([]);
   });
 
-  it("handles QuickEmoteBroadcast cleanly and clears stale cooldown rejection when viewer sends successfully", () => {
+  it("handles TableChatBroadcast cleanly and clears stale cooldown rejection when viewer sends successfully", () => {
     const base: SessionState = {
       ...reduceServerMessage(createInitialSessionState(), {
         TableSnapshot: makeSnapshot({
@@ -1431,25 +1431,23 @@ describe("session reducer — TableBanter and LlmStatusNotice", () => {
           slow_think_nudge_enabled: false,
         }),
       }).state,
-      lastRejectedReason: "快捷互动冷却中，请稍后再试",
+      lastRejectedReason: "牌桌插话冷却中，请稍后再试",
     };
 
-    // Peer quick emote leaves viewer's rejection notice intact.
+    // Peer table chat leaves viewer's rejection notice intact.
     const peerRes = reduceServerMessage(base, {
-      QuickEmoteBroadcast: {
+      TableChatBroadcast: {
         seat: "South",
-        emote: "NicePlay",
-        text: "666 / 漂亮",
+        text: "漂亮！",
       },
     });
-    expect(peerRes.state.lastRejectedReason).toBe("快捷互动冷却中，请稍后再试");
+    expect(peerRes.state.lastRejectedReason).toBe("牌桌插话冷却中，请稍后再试");
     expect(peerRes.effects).toEqual([]);
 
-    // Viewer's own successful quick emote clears stale rejection notice.
+    // Viewer's own successful table chat clears stale rejection notice.
     const ownRes = reduceServerMessage(base, {
-      QuickEmoteBroadcast: {
+      TableChatBroadcast: {
         seat: "East",
-        emote: "IsThatIt",
         text: "就这？",
       },
     });
@@ -1561,6 +1559,31 @@ describe("session reducer — TableBanter and LlmStatusNotice", () => {
     const resetEast = nextHand.snapshot?.player_view?.seats[0];
     expect(resetEast?.is_baoting).toBe(false);
     expect(resetEast?.baoting_seq).toBeNull();
+  });
+
+  it("clears stale lastRejectedReason on own TableChatBroadcast and leaves peer broadcasts unchanged", () => {
+    const base: SessionState = {
+      ...reduceServerMessage(createInitialSessionState(), {
+        TableSnapshot: makeSnapshot({
+          phase: "InMatch",
+          your_seat: "East",
+          seq: 10,
+          player_view: makePlayerView({ seq: 10 }),
+        }),
+      }).state,
+      lastRejectedReason: "牌桌插话冷却中，请稍后再试",
+    };
+
+    const afterPeer = reduceServerMessage(base, {
+      TableChatBroadcast: { seat: "South", text: "我先说一句" },
+    });
+    expect(afterPeer.state.lastRejectedReason).toBe("牌桌插话冷却中，请稍后再试");
+
+    const afterOwn = reduceServerMessage(base, {
+      TableChatBroadcast: { seat: "East", text: "冷却过了" },
+    });
+    expect(afterOwn.state.lastRejectedReason).toBeNull();
+    expect(afterOwn.effects).toEqual([]);
   });
 });
 

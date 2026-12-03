@@ -24,7 +24,6 @@ function makeAiBubble(overrides: Partial<ActiveBanterBubble> = {}): ActiveBanter
     seat: "South",
     personaId: "QuickHothead",
     mood: "Tilted",
-    emote: null,
     text: "这手怎么老摸不来！",
     eventSeq: 10,
     replyToSeat: null,
@@ -32,19 +31,18 @@ function makeAiBubble(overrides: Partial<ActiveBanterBubble> = {}): ActiveBanter
   };
 }
 
-function makeQuickEmoteBubble(
+function makeTableChatBubble(
   overrides: Partial<ActiveBanterBubble> = {},
 ): ActiveBanterBubble {
   return {
-    kind: "quick_emote",
+    kind: "table_chat",
     bubbleId: 2,
     banterId: null,
     priority: "normal",
     seat: "East",
     personaId: null,
     mood: null,
-    emote: "IsThatIt",
-    text: "就这？",
+    text: "今晚谁请宵夜？",
     eventSeq: 11,
     replyToSeat: null,
     ...overrides,
@@ -175,20 +173,20 @@ describe("banterVisibility", () => {
     ).toBe(true);
   });
 
-  it("suppresses only AI banter text bubbles when hidden while keeping human quick_emote and audioFallback bubbles visible", () => {
+  it("suppresses only AI banter text bubbles when hidden while keeping human table_chat and audioFallback bubbles visible", () => {
     const aiBubble = makeAiBubble();
     const fallbackAiBubble = makeAiBubble({ banterId: "b-2", audioFallback: true });
-    const emoteBubble = makeQuickEmoteBubble();
+    const tableChatBubble = makeTableChatBubble();
 
     expect(shouldShowBubbleText(aiBubble, false)).toBe(true);
     expect(shouldShowBubbleText(aiBubble, true)).toBe(false);
     expect(shouldShowBubbleText(fallbackAiBubble, false)).toBe(true);
     expect(shouldShowBubbleText(fallbackAiBubble, true)).toBe(true);
-    expect(shouldShowBubbleText(emoteBubble, false)).toBe(true);
-    expect(shouldShowBubbleText(emoteBubble, true)).toBe(true);
+    expect(shouldShowBubbleText(tableChatBubble, false)).toBe(true);
+    expect(shouldShowBubbleText(tableChatBubble, true)).toBe(true);
   });
 
-  it("renders settlement/summary PostHandBanterStrip cards compactly when audible and expands text on fallback, audioFallback, or human quick_emote", () => {
+  it("renders settlement/summary PostHandBanterStrip cards compactly when audible and expands text on fallback, audioFallback, or human table_chat", () => {
     const seats = makeSeats();
     const aiRegular = makeAiBubble({
       bubbleId: 1,
@@ -207,21 +205,21 @@ describe("banterVisibility", () => {
       audioFallback: true,
       replyToSeat: "South",
     });
-    const humanEmote = makeQuickEmoteBubble({
+    const humanChat = makeTableChatBubble({
       bubbleId: 3,
       seat: "East",
       text: "就这？",
     });
 
     const activeBubbles: ActiveBanterMap = {
-      East: humanEmote,
+      East: humanChat,
       South: aiRegular,
       West: aiFallback,
       North: null,
     };
 
     // Audible (hideAiBanterText=true): regular AI is compact with speaking pulse;
-    // per-line audioFallback and human quick_emote expand text.
+    // per-line audioFallback and human table_chat expand text.
     const audibleItems = buildPostHandBanterStripItems({
       seats,
       yourSeat: "East",
@@ -246,7 +244,7 @@ describe("banterVisibility", () => {
       speakerName: "小明",
       speaking: false,
       hideText: false,
-      moodShortLabel: "快捷互动",
+      moodShortLabel: "插话",
     });
 
     // Silent/fallback (hideAiBanterText=false): regular AI card automatically expands text
@@ -268,7 +266,7 @@ describe("banterVisibility", () => {
 
   it("matches active speaking state strictly by seat and banterId for bubbles and by seat for avatar pockets", () => {
     const bubble = makeAiBubble({ seat: "South", banterId: "b-42" });
-    const emoteBubble = makeQuickEmoteBubble({ seat: "South" });
+    const chatBubble = makeTableChatBubble({ seat: "South" });
 
     expect(
       isBubbleActivelySpeaking(bubble, { seat: "South", banterId: "b-42" }),
@@ -281,7 +279,7 @@ describe("banterVisibility", () => {
     ).toBe(false);
     expect(isBubbleActivelySpeaking(bubble, null)).toBe(false);
     expect(
-      isBubbleActivelySpeaking(emoteBubble, { seat: "South", banterId: "b-42" }),
+      isBubbleActivelySpeaking(chatBubble, { seat: "South", banterId: "b-42" }),
     ).toBe(false);
 
     expect(

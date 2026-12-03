@@ -35,7 +35,6 @@ import { createBgmPlayer, type BgmPlayer } from "./bgmPlayer";
 import { createSfxBackend, type SfxBackend } from "./sfxBackend";
 import {
   meldKindToVoiceSlot,
-  quickEmoteToVoiceSlot,
   tileToVoiceSlot,
   winKindToVoiceSlot,
   type VoiceSlotId,
@@ -199,6 +198,8 @@ function resolveSfxMapping(
     }
     case "BaotingDeclared":
       return { slot: "baoting", pan };
+    case "TableChatBroadcast":
+      return { slot: "table_chat", pan };
     case "AddedKongAttempted":
       return { slot: "added_kong_suspense", pan };
     case "MeldDeclared": {
@@ -248,15 +249,6 @@ function resolveVoTrigger(
       const category: VoActionCategory =
         event.winKind === "RobKongHu" ? "RobKong" : "Hu";
       return { category, slot };
-    }
-    case "QuickEmoteBroadcast": {
-      if (event.quickEmote === null) {
-        return null;
-      }
-      return {
-        category: "QuickEmote",
-        slot: quickEmoteToVoiceSlot(event.quickEmote),
-      };
     }
     default:
       return null;

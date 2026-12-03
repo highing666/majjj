@@ -14,7 +14,7 @@ import {
 } from "./voicePackSchema";
 
 // SHA-256 of the baked spoken lines recorded into web/public/assets/vo/*/sprite.m4a.
-// Update this only after regenerating all 7 offline VoicePack audio sprites; UI copy lives in QUICK_EMOTE_CATALOG.
+// Update this only after regenerating all 7 offline VoicePack audio sprites (ADR-0021 keeps legacy 46 baked slots).
 const BAKED_VOICE_SPEECH_TEXT_SHA256 =
   "e4a2161cb33e529efbc49b8aebc90c0f5c8f28a1ac2f355863994320878d2b7a";
 
@@ -215,7 +215,7 @@ describe("VoicePack manifest parser and committed 7-pack assets", () => {
       .digest("hex");
     expect(
       actualHash,
-      "VOICE_SLOT_SPEECH_TEXT changed without updating BAKED_VOICE_SPEECH_TEXT_SHA256; keep UI copy edits in QUICK_EMOTE_CATALOG unless re-recording all 7 sprite.m4a packs",
+      "VOICE_SLOT_SPEECH_TEXT changed without updating BAKED_VOICE_SPEECH_TEXT_SHA256; do not modify baked offline speech text unless re-recording all 7 sprite.m4a packs",
     ).toBe(BAKED_VOICE_SPEECH_TEXT_SHA256);
   });
 });

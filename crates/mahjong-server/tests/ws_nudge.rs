@@ -4,8 +4,8 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 
 use common::{
-    connect_and_hello, emote_nudge_responder, http_get, no_reaction_wall, recv_msg, recv_snapshot,
-    send_msg, ScriptedLlmClient, TempDirGuard,
+    connect_and_hello, http_get, no_reaction_wall, recv_msg, recv_snapshot, send_msg,
+    table_chat_nudge_responder, ScriptedLlmClient, TempDirGuard,
 };
 use hyper::StatusCode;
 use mahjong_ai::AiDifficulty;
@@ -13,7 +13,7 @@ use mahjong_core::{MatchMode, PresetWallProvider, Seat};
 use mahjong_server::history_dto::PreferencesData;
 use mahjong_server::pacing::PacingMode;
 use mahjong_server::protocol::{
-    ClientMessage, QuickEmote, SeatKind, SeatingRule, ServerMessage, TablePace, TablePhase,
+    ClientMessage, SeatKind, SeatingRule, ServerMessage, TablePace, TablePhase,
 };
 use mahjong_server::session::{BoxedWallProvider, TableOptions, WallProviderFactory};
 use mahjong_server::ServerConfig;
@@ -29,9 +29,9 @@ fn no_reaction_factory() -> WallProviderFactory {
 }
 
 #[tokio::test]
-async fn real_ws_quick_emotes_broadcast_trigger_ai_replies_and_nudge_persists_across_restart() {
-    let temp = TempDirGuard::new("majjj_ws_quick_emote");
-    let llm = ScriptedLlmClient::with_banter_fn(emote_nudge_responder);
+async fn real_ws_slow_think_nudge_toggle_broadcasts_and_persists_across_restart() {
+    let temp = TempDirGuard::new("majjj_ws_nudge");
+    let llm = ScriptedLlmClient::with_banter_fn(table_chat_nudge_responder);
 
     let server = ServerConfig::default()
         .with_bind(IpAddr::V4(Ipv4Addr::LOCALHOST))
@@ -82,91 +82,6 @@ async fn real_ws_quick_emotes_broadcast_trigger_ai_replies_and_nudge_persists_ac
     assert_eq!(start_snap.phase, TablePhase::InMatch);
     assert!(start_snap.slow_think_nudge_enabled);
 
-    // Send QuickEmote::DealerRigged over real WS.
-    send_msg(
-        &mut east,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::DealerRigged,
-        },
-    )
-    .await;
-
-    // East receives QuickEmoteBroadcast + 1 immediate idle AI TableBanter reply referencing 「什么破手气」.
-    let mut east_saw_broadcast = false;
-    let mut ai_reply_seats = Vec::new();
-    while !(east_saw_broadcast && !ai_reply_seats.is_empty()) {
-        match recv_msg(&mut east).await {
-            ServerMessage::QuickEmoteBroadcast { seat, emote, text } => {
-                assert_eq!(seat, Seat::East);
-                assert_eq!(emote, QuickEmote::DealerRigged);
-                assert_eq!(text, "什么破手气");
-                east_saw_broadcast = true;
-            }
-            ServerMessage::TableBanter {
-                seat,
-                text,
-                reply_to_seat: Some(Seat::East),
-                ..
-            } => {
-                assert!(text.contains("什么破手气"));
-                ai_reply_seats.push(seat);
-            }
-            ServerMessage::TableBanter { .. }
-            | ServerMessage::PersonaMoodUpdated { .. }
-            | ServerMessage::TableBanterAudioReady { .. }
-            | ServerMessage::TableBanterAudioFallback { .. }
-            | ServerMessage::TtsStatusNotice { .. }
-            | ServerMessage::LobbyUpdated { .. }
-            | ServerMessage::ServerPing { .. } => {}
-            other => panic!("unexpected msg on east WS: {other:?}"),
-        }
-    }
-    assert_eq!(ai_reply_seats.len(), 1);
-    assert!(matches!(ai_reply_seats[0], Seat::West | Seat::North));
-
-    // South peer also received QuickEmoteBroadcast.
-    loop {
-        match recv_msg(&mut south).await {
-            ServerMessage::QuickEmoteBroadcast { seat, emote, text } => {
-                assert_eq!(seat, Seat::East);
-                assert_eq!(emote, QuickEmote::DealerRigged);
-                assert_eq!(text, "什么破手气");
-                break;
-            }
-            ServerMessage::TableBanter { .. }
-            | ServerMessage::TableBanterAudioReady { .. }
-            | ServerMessage::TableBanterAudioFallback { .. }
-            | ServerMessage::TtsStatusNotice { .. }
-            | ServerMessage::LobbyUpdated { .. }
-            | ServerMessage::ServerPing { .. } => {}
-            other => panic!("unexpected msg on south WS: {other:?}"),
-        }
-    }
-
-    // Immediate second quick emote hits 4s cooldown -> ActionRejected on East without closing WS!
-    send_msg(
-        &mut east,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::IsThatIt,
-        },
-    )
-    .await;
-    loop {
-        match recv_msg(&mut east).await {
-            ServerMessage::ActionRejected { reason, .. } => {
-                assert!(reason.contains("冷却"), "unexpected reason: {reason}");
-                break;
-            }
-            ServerMessage::TableBanter { .. }
-            | ServerMessage::TableBanterAudioReady { .. }
-            | ServerMessage::TableBanterAudioFallback { .. }
-            | ServerMessage::TtsStatusNotice { .. }
-            | ServerMessage::LobbyUpdated { .. }
-            | ServerMessage::ServerPing { .. } => {}
-            other => panic!("expected ActionRejected during cooldown, got {other:?}"),
-        }
-    }
-
     // Toggle slow_think_nudge_enabled = false over real WS -> verify both HTTP /api/preferences and server restart!
     send_msg(
         &mut east,
@@ -183,6 +98,7 @@ async fn real_ws_quick_emotes_broadcast_trigger_ai_replies_and_nudge_persists_ac
                 break;
             }
             ServerMessage::TableBanter { .. }
+            | ServerMessage::PersonaMoodUpdated { .. }
             | ServerMessage::TableBanterAudioReady { .. }
             | ServerMessage::TableBanterAudioFallback { .. }
             | ServerMessage::TtsStatusNotice { .. }

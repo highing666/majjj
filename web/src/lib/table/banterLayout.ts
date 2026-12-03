@@ -1,6 +1,6 @@
 import {
-  computeQuickEmoteDockHeight,
-  isCompactQuickEmoteViewport,
+  computeTableChatDockHeight,
+  isCompactTableChatViewport,
   type Rect,
   type TableLayout,
 } from "./layout";
@@ -52,20 +52,13 @@ function resolveSafeOverlayBounds(layout: TableLayout): SafeOverlayBounds {
   };
 }
 
-function toQuickEmoteInput(layout: TableLayout) {
+function toTableChatDockInput(layout: TableLayout) {
   return {
     width: layout.width,
     height: layout.height,
     isShortLandscape: layout.isShortLandscape,
     rightWingWidth: layout.rightWing.width,
   };
-}
-
-/**
- * Single-sourced compact breakpoint shared by `layout.ts`, `computeQuickEmoteDockRect`, and `QuickEmoteBar.svelte`.
- */
-export function isCompactQuickEmoteDock(layout: TableLayout): boolean {
-  return isCompactQuickEmoteViewport(toQuickEmoteInput(layout));
 }
 
 /**
@@ -221,41 +214,84 @@ export function computeBanterBubbleAnchor(
   };
 }
 
+const TABLE_CHAT_COMPACT_BTN_WIDTH = 84;
+const TABLE_CHAT_DRAWER_HEIGHT = 44;
+
 /**
- * Computes a viewport-clamped thumb-reachable dock rect for the 6-button `QuickEmoteBar`
- * that stays strictly clear of `viewerHandRect`, `turnBarRect`, and `badges.bottom`.
+ * Single-sourced compact breakpoint for `TableChatBar`: desktop wide shows a persistent
+ * single-line bar; phone landscape and portrait fold into a compact `插话` trigger button.
  */
-export function computeQuickEmoteDockRect(layout: TableLayout): Rect {
-  const dockH = computeQuickEmoteDockHeight(toQuickEmoteInput(layout));
+export function isCompactTableChatDock(layout: TableLayout): boolean {
+  return isCompactTableChatViewport(toTableChatDockInput(layout));
+}
+
+/**
+ * Computes the viewport-clamped dock rect for `TableChatBar` (desktop persistent single-line bar
+ * or mobile compact `插话` button) inside the reserved bottom-right wing slot with zero overlap.
+ */
+export function computeTableChatDockRect(layout: TableLayout): Rect {
   const bounds = resolveSafeOverlayBounds(layout);
+  const dockInput = toTableChatDockInput(layout);
+  const compact = isCompactTableChatViewport(dockInput);
+  const height = computeTableChatDockHeight(dockInput);
 
   if (layout.height > layout.width) {
-    const width = Math.max(180, bounds.width);
-    const maxBottom = Math.min(
-      layout.badges.bottom.y,
-      layout.turnBarRect.y,
-      layout.viewerHandRect.y,
-    ) - GAP;
-    const top = clamp(maxBottom - dockH, bounds.top, bounds.bottom - dockH);
-    return {
-      x: bounds.left,
-      y: top,
-      width,
-      height: dockH,
-    };
+    const width = Math.min(TABLE_CHAT_COMPACT_BTN_WIDTH, bounds.width);
+    const maxBottom =
+      Math.min(
+        layout.badges.bottom.y,
+        layout.turnBarRect.y,
+        layout.viewerHandRect.y,
+      ) - GAP;
+    const x = clamp(bounds.right - width, bounds.left, bounds.right - width);
+    const y = clamp(maxBottom - height, bounds.top, bounds.bottom - height);
+    return { x, y, width, height };
+  }
+
+  const maxWingRight = Math.min(
+    bounds.right,
+    layout.rightWing.x + layout.rightWing.width,
+  );
+  const availWingWidth = Math.max(68, maxWingRight - layout.rightWing.x);
+
+  if (compact) {
+    const width = clamp(
+      Math.min(TABLE_CHAT_COMPACT_BTN_WIDTH, availWingWidth),
+      68,
+      availWingWidth,
+    );
+    const x = clamp(maxWingRight - width, bounds.left, bounds.right - width);
+    const y = clamp(bounds.bottom - height, bounds.top, bounds.bottom - height);
+    return { x, y, width, height };
   }
 
   const width = clamp(
-    layout.rightWing.width,
-    92,
-    Math.max(92, bounds.right - layout.rightWing.x),
+    availWingWidth,
+    160,
+    Math.max(160, bounds.right - layout.rightWing.x),
   );
   const x = clamp(layout.rightWing.x, bounds.left, bounds.right - width);
-  const y = clamp(bounds.bottom - dockH, bounds.top, bounds.bottom - dockH);
-  return {
-    x,
-    y,
-    width,
-    height: dockH,
-  };
+  const y = clamp(bounds.bottom - height, bounds.top, bounds.bottom - height);
+  return { x, y, width, height };
+}
+
+/**
+ * Computes the floating single-line input bar rect opened by the mobile compact `插话` button,
+ * clamped strictly inside `safeContentRect`.
+ */
+export function computeTableChatDrawerRect(layout: TableLayout): Rect {
+  const bounds = resolveSafeOverlayBounds(layout);
+  const width = clamp(
+    Math.min(420, bounds.width - 8),
+    Math.min(220, bounds.width),
+    bounds.width,
+  );
+  const height = Math.min(TABLE_CHAT_DRAWER_HEIGHT, Math.max(36, bounds.bottom - bounds.top));
+  const x = clamp(
+    Math.round(bounds.left + (bounds.width - width) / 2),
+    bounds.left,
+    bounds.right - width,
+  );
+  const y = clamp(bounds.bottom - height, bounds.top, bounds.bottom - height);
+  return { x, y, width, height };
 }

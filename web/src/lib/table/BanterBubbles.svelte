@@ -6,11 +6,6 @@
   } from "../presentation/presentationQueue";
   import type { PlayerView } from "../protocol/generated/PlayerView";
   import type { TableSnapshot } from "../protocol/generated/TableSnapshot";
-  import {
-    getPersonaMeta,
-    getPersonaMoodMeta,
-    getQuickEmoteMeta,
-  } from "../protocol/personas";
   import { ALL_SEATS, seatIndex, seatRelativeSlot } from "../protocol/seats";
   import {
     computeBanterBubbleAnchor,
@@ -19,6 +14,7 @@
   } from "./banterLayout";
   import {
     isBubbleActivelySpeaking,
+    resolveBubbleDisplayMeta,
     shouldShowBubbleText,
   } from "./banterVisibility";
   import type { TableLayout } from "./layout";
@@ -67,37 +63,19 @@
       const seatInfo = snapshot.seats[seatIndex(seat)];
       const slot = seatRelativeSlot(playerView.viewer, seat);
       const anchor = computeBanterBubbleAnchor(tableLayout, slot);
-      const speaking = isBubbleActivelySpeaking(bubble, activeBanterVoice);
-      if (
-        bubble.kind === "banter" &&
-        bubble.personaId !== null &&
-        bubble.mood !== null
-      ) {
-        const personaMeta = getPersonaMeta(bubble.personaId);
-        const moodMeta = getPersonaMoodMeta(bubble.mood);
-        items.push({
-          bubble,
-          anchor,
-          speakerName: seatInfo.nickname.trim() || personaMeta.name,
-          accentHex: personaMeta.accentHex,
-          moodShortLabel: moodMeta.shortLabel,
-          moodBadgeBg: moodMeta.badgeBg,
-          moodBadgeFg: moodMeta.badgeFg,
-          speaking,
-        });
-      } else {
-        const emoteMeta = bubble.emote ? getQuickEmoteMeta(bubble.emote) : null;
-        items.push({
-          bubble,
-          anchor,
-          speakerName: seatInfo.nickname.trim() || "玩家",
-          accentHex: emoteMeta?.accentHex ?? "#F5BE58",
-          moodShortLabel: "快捷互动",
-          moodBadgeBg: emoteMeta?.accentHex ?? "#F5BE58",
-          moodBadgeFg: "#181A20",
-          speaking: false,
-        });
-      }
+      const meta = resolveBubbleDisplayMeta(bubble, seatInfo);
+      items.push({
+        bubble,
+        anchor,
+        speakerName: meta.speakerName,
+        accentHex: meta.accentHex,
+        moodShortLabel: meta.moodShortLabel,
+        moodBadgeBg: meta.moodBadgeBg,
+        moodBadgeFg: meta.moodBadgeFg,
+        speaking: meta.isAiPersona
+          ? isBubbleActivelySpeaking(bubble, activeBanterVoice)
+          : false,
+      });
     }
     return items;
   });
@@ -126,10 +104,11 @@
         class:banter-anchor-bottom={item.anchor.alignBottom}
         style="{anchorStyle(tableLayout, item.anchor)} --banter-accent: {item.accentHex};"
         data-seat={item.bubble.seat}
-        data-mood={item.bubble.mood ?? "QuickEmote"}
+        data-mood={item.bubble.mood ?? "TableChat"}
       >
         <div
           class="comic-bubble tail-{item.anchor.tail}"
+          class:comic-bubble-table-chat={item.bubble.kind === "table_chat"}
           class:comic-bubble-static={reducedEffects}
           class:comic-bubble-speaking={item.speaking}
           class:comic-bubble-speaking-static={item.speaking && reducedEffects}
@@ -326,6 +305,13 @@
     line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
+  }
+
+  .comic-bubble-table-chat .comic-text {
+    font-size: 11px;
+    line-height: 1.24;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
   }
 
   @keyframes banterPop {

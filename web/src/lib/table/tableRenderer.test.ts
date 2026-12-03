@@ -1,7 +1,10 @@
 import { Container, Graphics, Sprite, Text, Texture, TilingSprite } from "pixi.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { MeldView } from "../protocol/generated/MeldView";
+import type { Seat } from "../protocol/generated/Seat";
 import type { TableSnapshot } from "../protocol/generated/TableSnapshot";
 import {
+  MELD_TILE_GAP,
   computeBottomRiverSlotPoint,
   computeTableLayout,
   computeViewerHandSlots,
@@ -1130,6 +1133,289 @@ describe("TableSceneRenderer standing vs laid bodies & Scheme B integration", ()
       fromDrawn: false,
     });
 
+    renderer.destroy();
+    spy.atlas.destroy();
+  });
+
+  it("renders Pon, ExposedKong, and AddedKong source facedown tiles at the physically pointing screen coordinates across all 4 seats and 3 feeder directions", () => {
+    const spy = createSpyTileAtlas();
+    const stage = new Container();
+    const renderer = new TableSceneRenderer(stage, spy.atlas, {
+      onDiscard: vi.fn(),
+    });
+    renderer.resize(1280, 720);
+
+    // Explicit truth table for viewer=East (bottom=East, right=South, top=West, left=North).
+    // Indices are in ascending screen coordinate order:
+    //   horizontal (bottom/top): smallest x (screen left) -> largest x (screen right)
+    //   vertical   (left/right): smallest y (screen top)  -> largest y (screen bottom)
+    const cases: Array<{
+      slot: "bottom" | "top" | "left" | "right";
+      owner: Seat;
+      seatIdx: number;
+      fromSeat: Seat;
+      axis: "x" | "y";
+      ponBackScreenIdx: number;
+      kongBackScreenIdx: number;
+    }> = [
+      // bottom (East): 上家=North(left), 对门=West(top), 下家=South(right)
+      { slot: "bottom", owner: "East", seatIdx: 0, fromSeat: "North", axis: "x", ponBackScreenIdx: 0, kongBackScreenIdx: 0 },
+      { slot: "bottom", owner: "East", seatIdx: 0, fromSeat: "West", axis: "x", ponBackScreenIdx: 1, kongBackScreenIdx: 1 },
+      { slot: "bottom", owner: "East", seatIdx: 0, fromSeat: "South", axis: "x", ponBackScreenIdx: 2, kongBackScreenIdx: 3 },
+      // top (West): 上家=South(screen right), 对门=East(bottom), 下家=North(screen left)
+      { slot: "top", owner: "West", seatIdx: 2, fromSeat: "South", axis: "x", ponBackScreenIdx: 2, kongBackScreenIdx: 3 },
+      { slot: "top", owner: "West", seatIdx: 2, fromSeat: "East", axis: "x", ponBackScreenIdx: 1, kongBackScreenIdx: 2 },
+      { slot: "top", owner: "West", seatIdx: 2, fromSeat: "North", axis: "x", ponBackScreenIdx: 0, kongBackScreenIdx: 0 },
+      // left (North): 上家=West(screen top), 对门=South(right), 下家=East(screen bottom)
+      { slot: "left", owner: "North", seatIdx: 3, fromSeat: "West", axis: "y", ponBackScreenIdx: 0, kongBackScreenIdx: 0 },
+      { slot: "left", owner: "North", seatIdx: 3, fromSeat: "South", axis: "y", ponBackScreenIdx: 1, kongBackScreenIdx: 1 },
+      { slot: "left", owner: "North", seatIdx: 3, fromSeat: "East", axis: "y", ponBackScreenIdx: 2, kongBackScreenIdx: 3 },
+      // right (South): 上家=East(screen bottom), 对门=North(left), 下家=West(screen top)
+      { slot: "right", owner: "South", seatIdx: 1, fromSeat: "East", axis: "y", ponBackScreenIdx: 2, kongBackScreenIdx: 3 },
+      { slot: "right", owner: "South", seatIdx: 1, fromSeat: "North", axis: "y", ponBackScreenIdx: 1, kongBackScreenIdx: 2 },
+      { slot: "right", owner: "South", seatIdx: 1, fromSeat: "West", axis: "y", ponBackScreenIdx: 0, kongBackScreenIdx: 0 },
+    ];
+
+    const renderSingleMeld = (seatIdx: number, meld: MeldView) => {
+      const snap = makeSnapshot();
+      for (const s of snap.player_view!.seats) {
+        s.melds = [];
+      }
+      snap.player_view!.seats[seatIdx].melds = [meld];
+      renderer.render({
+        snapshot: snap,
+        pendingAddedKong: null,
+        inputLocked: false,
+      });
+      const meldLayer = stage.children[4] as Container;
+      return meldLayer.children.filter(
+        (c): c is Sprite =>
+          c instanceof Sprite && c.texture !== spy.atlas.shadowTexture,
+      );
+    };
+
+    for (const c of cases) {
+      const meldVariants: Array<{
+        meld: MeldView;
+        tile: number;
+        count: 3 | 4;
+        backIdx: number;
+      }> = [
+        {
+          meld: { Pon: { tile: 11, from_seat: c.fromSeat, seq: 1 } },
+          tile: 11,
+          count: 3,
+          backIdx: c.ponBackScreenIdx,
+        },
+        {
+          meld: { ExposedKong: { tile: 19, from_seat: c.fromSeat, seq: 2 } },
+          tile: 19,
+          count: 4,
+          backIdx: c.kongBackScreenIdx,
+        },
+        {
+          meld: { AddedKong: { tile: 28, from_seat: c.fromSeat, seq: 3 } },
+          tile: 28,
+          count: 4,
+          backIdx: c.kongBackScreenIdx,
+        },
+      ];
+
+      for (const v of meldVariants) {
+        const sprites = renderSingleMeld(c.seatIdx, v.meld);
+        expect(sprites).toHaveLength(v.count);
+
+        const sorted = [...sprites].sort((a, b) => a[c.axis] - b[c.axis]);
+        const layout = renderer.getLayout()!;
+        const expectedSpan = (v.count - 1) * (layout.meldTileW + MELD_TILE_GAP);
+        expect(
+          sorted[sorted.length - 1][c.axis] - sorted[0][c.axis],
+        ).toBeCloseTo(expectedSpan, 2);
+
+        const expectedFaceTex = spy.laidTextures.get(v.tile)!;
+        sorted.forEach((sprite, idx) => {
+          if (idx === v.backIdx) {
+            expect(sprite.texture).toBe(spy.laidBackTexture);
+          } else {
+            expect(sprite.texture).toBe(expectedFaceTex);
+          }
+        });
+      }
+    }
+
+    // Also verify non-East viewer (viewer=West: top=East, East's 上家=North sits at viewer's right)
+    const westViewerSnap = makeSnapshot();
+    westViewerSnap.your_seat = "West";
+    westViewerSnap.player_view!.viewer = "West";
+    for (const s of westViewerSnap.player_view!.seats) {
+      s.melds = [];
+    }
+    // East is at top; North is East's 上家 (sits at screen right for viewer=West) -> rightmost x facedown
+    westViewerSnap.player_view!.seats[0].melds = [
+      { ExposedKong: { tile: 27, from_seat: "North", seq: 9 } },
+    ];
+    renderer.render({
+      snapshot: westViewerSnap,
+      pendingAddedKong: null,
+      inputLocked: false,
+    });
+    const westMeldSprites = (stage.children[4] as Container).children
+      .filter(
+        (c): c is Sprite =>
+          c instanceof Sprite && c.texture !== spy.atlas.shadowTexture,
+      )
+      .sort((a, b) => a.x - b.x);
+    expect(westMeldSprites.map((s) => s.texture)).toEqual([
+      spy.laidTextures.get(27)!,
+      spy.laidTextures.get(27)!,
+      spy.laidTextures.get(27)!,
+      spy.laidBackTexture,
+    ]);
+
+    renderer.destroy();
+    spy.atlas.destroy();
+  });
+
+  it("keeps Pon source facedown under pendingAddedKong hover, isolates ConcealedKong, and restores identically on reconnect snapshot", () => {
+    const spy = createSpyTileAtlas();
+    const stage = new Container();
+    const renderer = new TableSceneRenderer(stage, spy.atlas, {
+      onDiscard: vi.fn(),
+    });
+    renderer.resize(1280, 720);
+
+    // 1. pendingAddedKong on top seat (West Pon from South=上家 -> rightmost x facedown + face-up hovering 4th tile + amber outline)
+    const pendingSnap = makeSnapshot();
+    for (const s of pendingSnap.player_view!.seats) {
+      s.melds = [];
+    }
+    pendingSnap.player_view!.seats[2].melds = [
+      { Pon: { tile: 27, from_seat: "South", seq: 10 } },
+    ];
+    renderer.render({
+      snapshot: pendingSnap,
+      pendingAddedKong: { seat: "West", tile: 27 },
+      inputLocked: false,
+    });
+
+    const meldLayer = stage.children[4] as Container;
+    const pendingSprites = meldLayer.children.filter(
+      (c): c is Sprite =>
+        c instanceof Sprite && c.texture !== spy.atlas.shadowTexture,
+    );
+    expect(pendingSprites).toHaveLength(4);
+    // Base 3 Pon tiles share the same y; hovering 4th tile has a distinct y and is face-up
+    const baseY = pendingSprites[0].y;
+    const baseSprites = pendingSprites
+      .filter((s) => Math.abs(s.y - baseY) < 0.5)
+      .sort((a, b) => a.x - b.x);
+    const hoverSprites = pendingSprites.filter(
+      (s) => Math.abs(s.y - baseY) >= 0.5,
+    );
+    expect(baseSprites).toHaveLength(3);
+    expect(baseSprites.map((s) => s.texture)).toEqual([
+      spy.laidTextures.get(27)!,
+      spy.laidTextures.get(27)!,
+      spy.laidBackTexture,
+    ]);
+    expect(hoverSprites).toHaveLength(1);
+    expect(hoverSprites[0].texture).toBe(spy.laidTextures.get(27)!);
+    const outlines = meldLayer.children.filter((c) => c instanceof Graphics);
+    expect(outlines).toHaveLength(1);
+
+    // 2. ConcealedKong isolation: viewer (bottom) is 3-back-1-face; opponent (top) is 4-back
+    const ankanSnap = makeSnapshot();
+    for (const s of ankanSnap.player_view!.seats) {
+      s.melds = [];
+    }
+    ankanSnap.player_view!.seats[0].melds = [{ ConcealedKong: { tile: 31, seq: 11 } }];
+    ankanSnap.player_view!.seats[2].melds = [{ ConcealedKong: { tile: null, seq: 12 } }];
+    renderer.render({
+      snapshot: ankanSnap,
+      pendingAddedKong: null,
+      inputLocked: false,
+    });
+    const ankanSprites = (stage.children[4] as Container).children.filter(
+      (c): c is Sprite =>
+        c instanceof Sprite && c.texture !== spy.atlas.shadowTexture,
+    );
+    expect(ankanSprites).toHaveLength(8);
+    // Bottom melds have larger y than top melds
+    const layout = renderer.getLayout()!;
+    const bottomAnkan = ankanSprites
+      .filter((s) => s.y > layout.cy)
+      .sort((a, b) => a.x - b.x);
+    const topAnkan = ankanSprites
+      .filter((s) => s.y < layout.cy)
+      .sort((a, b) => a.x - b.x);
+    expect(bottomAnkan.map((s) => s.texture)).toEqual([
+      spy.laidBackTexture,
+      spy.laidBackTexture,
+      spy.laidTextures.get(31)!,
+      spy.laidBackTexture,
+    ]);
+    expect(topAnkan.map((s) => s.texture)).toEqual([
+      spy.laidBackTexture,
+      spy.laidBackTexture,
+      spy.laidBackTexture,
+      spy.laidBackTexture,
+    ]);
+
+    // 3. Reconnect snapshot restores identical meld facedown coordinates and textures across all 4 seats
+    const fullSnap = makeSnapshot();
+    fullSnap.player_view!.seats[0].melds = [
+      { Pon: { tile: 27, from_seat: "North", seq: 20 } },
+    ];
+    fullSnap.player_view!.seats[1].melds = [
+      { AddedKong: { tile: 14, from_seat: "East", seq: 21 } },
+    ];
+    fullSnap.player_view!.seats[2].melds = [
+      { ExposedKong: { tile: 22, from_seat: "South", seq: 22 } },
+    ];
+    fullSnap.player_view!.seats[3].melds = [
+      { Pon: { tile: 5, from_seat: "East", seq: 23 } },
+    ];
+    renderer.render({
+      snapshot: fullSnap,
+      pendingAddedKong: null,
+      inputLocked: false,
+    });
+    const liveSignature = (stage.children[4] as Container).children
+      .filter(
+        (c): c is Sprite =>
+          c instanceof Sprite && c.texture !== spy.atlas.shadowTexture,
+      )
+      .map((s) => ({
+        x: Math.round(s.x * 100) / 100,
+        y: Math.round(s.y * 100) / 100,
+        isBack: s.texture === spy.laidBackTexture,
+      }));
+
+    const reconnectStage = new Container();
+    const reconnectRenderer = new TableSceneRenderer(reconnectStage, spy.atlas, {
+      onDiscard: vi.fn(),
+    });
+    reconnectRenderer.resize(1280, 720);
+    reconnectRenderer.render({
+      snapshot: structuredClone(fullSnap),
+      pendingAddedKong: null,
+      inputLocked: false,
+    });
+    const reconnectSignature = (reconnectStage.children[4] as Container).children
+      .filter(
+        (c): c is Sprite =>
+          c instanceof Sprite && c.texture !== spy.atlas.shadowTexture,
+      )
+      .map((s) => ({
+        x: Math.round(s.x * 100) / 100,
+        y: Math.round(s.y * 100) / 100,
+        isBack: s.texture === spy.laidBackTexture,
+      }));
+    expect(reconnectSignature).toEqual(liveSignature);
+    // Exactly 1 facedown source marker per meld across all 4 seats (4 total)
+    expect(liveSignature.filter((s) => s.isBack)).toHaveLength(4);
+
+    reconnectRenderer.destroy();
     renderer.destroy();
     spy.atlas.destroy();
   });

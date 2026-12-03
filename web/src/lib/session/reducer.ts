@@ -644,10 +644,10 @@ export function reduceServerMessage(
     return updateAiSeat(state, seat, persona_id, mood, false);
   }
 
-  if ("QuickEmoteBroadcast" in message) {
+  if ("TableChatBroadcast" in message) {
     if (
       state.snapshot !== null &&
-      message.QuickEmoteBroadcast.seat === state.snapshot.your_seat &&
+      message.TableChatBroadcast.seat === state.snapshot.your_seat &&
       state.lastRejectedReason !== null
     ) {
       return {

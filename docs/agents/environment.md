@@ -2,44 +2,50 @@
 
 Non-obvious local toolchain and sandbox behavior discovered while running checks on macOS.
 
-## Frontend Toolchain (`npm`)
+## Frontend Toolchain (`npm`) & Worktree Hydration
 
-- The workspace uses **`npm`** (Node 22, committed `web/package-lock.json`); `pnpm` is not installed. For targeted Vitest runs from repo root, use `npm --prefix web test -- <file>` (rather than `npm --prefix web exec vitest`, which writes a root `/node_modules/.vite` cache).
+- The workspace uses **`npm`** (Node 22, committed `web/package-lock.json`); `pnpm` is not installed. For targeted Vitest runs from repo root, run `npm --prefix web test -- <file>` (not `npm --prefix web exec vitest`, which writes a root `/node_modules/.vite` cache).
 - Fresh `git worktree` checkouts lack `web/node_modules` and `web/dist` (`mahjong-server` embeds `web/dist` via `rust-embed` at compile time). Hydrate only what the ticket touches:
-  - **Web-only worktree**: run `npm ci --offline --prefix web` (skip upfront `vite build`; `check.sh` builds once at verification).
+  - **Web-only worktree**: `npm ci --offline --prefix web` (skip upfront `vite build`; `check.sh` builds once at verification).
   - **Rust-only worktree**: copy `web/dist` from the main worktree (`cp -R "$(git rev-parse --git-common-dir)/../web/dist" web/dist`, `<50ms`) instead of running `npm ci` or Vite.
-  - **Rust + Web worktree**: run `npm ci --offline --prefix web` and copy `web/dist` initially (`<50ms`); run `npm --prefix web run build` only after web edits before compiling `mahjong-server`.
+  - **Rust + Web worktree**: `npm ci --offline --prefix web` plus initial `web/dist` copy (`<50ms`); run `npm --prefix web run build` only after web edits before compiling `mahjong-server`.
 
-## macOS Sandbox Boundaries
+## Cargo & Shared Build Cache
 
-- **Standalone `cargo` invocations**: Prefix direct `cargo` commands inside the sandbox with `DEVELOPER_DIR=/Library/Developer/CommandLineTools` so linking does not hit `/var/db/xcode_select_link` (`scripts/check.sh` and `Makefile` already export it). For serial Rust `share` worktrees (one active Rust worker at a time), write `/tmp/majjj-cargo-target` to gitignored `.cargo-target-dir` (automatically exported by `scripts/check.sh`, `.githooks/pre-commit`, and `Makefile` without adding env prefixes to `git commit`) and pass `CARGO_TARGET_DIR=/tmp/majjj-cargo-target` on direct `cargo` invocations to avoid cold 200-crate rebuilds. For parallel Rust `share` worktrees, clone `/tmp/majjj-cargo-target` per worker with macOS APFS CoW (`cp -cR /tmp/majjj-cargo-target /tmp/majjj-cargo-target-<id>`, `<1s`, near-zero disk) and point that worktree's `.cargo-target-dir` + `CARGO_TARGET_DIR` at its clone (removing the clone on cleanup) so every worker reuses cached deps without Cargo lock contention.
-- **Avoid `/usr/bin/make` inside the sandbox**: `/usr/bin/make` triggers macOS's `xcode-select` shim before reading `Makefile` and fails with `/var/db/xcode_select_link: Operation not permitted`. Invoke `./scripts/check.sh --sandbox`, `npm --prefix web ...`, and `DEVELOPER_DIR=/Library/Developer/CommandLineTools cargo ...` inside the sandbox; reserve `make check` / `make test-server` / `make dist-mac` for `BypassSandbox: true`.
-- **Pre-commit hooks & socket-free server tests**: `.githooks/pre-commit` blocks direct commits to `main` (unless `MAJJJ_ALLOW_MAIN_COMMIT=1`; `.githooks/pre-push` likewise blocks direct pushes to `main` unless `MAJJJ_ALLOW_MAIN_PUSH=1`) and runs `./scripts/check.sh --sandbox --staged`. Name socket-free `mahjong-server` integration tests `*_virtual_clock.rs` or `*_offline.rs` so `./scripts/check.sh --sandbox` auto-discovers them.
-- **Scoped vs. final verification**:
-  - Format and lint Rust inside the sandbox first (`DEVELOPER_DIR=/Library/Developer/CommandLineTools cargo fmt --all` and `DEVELOPER_DIR=/Library/Developer/CommandLineTools cargo clippy --workspace --all-targets -- -D warnings`) before `BypassSandbox: true` socket tests and `git commit`, so `fmt`/`clippy` never bounce a commit or force a second socket-test pass.
-  - During iterative frontend work, run `npm --prefix web run typecheck && npm --prefix web test`; skip standalone `npm --prefix web run build` right before `check.sh` when `web/` is modified (`check.sh` builds once).
-  - In single-commit ticket worktrees (and single-commit review-fix passes) where all edits are staged together, run only targeted test binaries (`--test <name>`) during TDD iteration and let `.githooks/pre-commit` (`./scripts/check.sh --sandbox --staged`) serve as the full `mahjong-ai`/`mahjong-core`/`web` gate once instead of running unscoped `cargo test -p mahjong-ai` or `--since <base>` right before `git commit`; use explicit `./scripts/check.sh --sandbox --since <base>` for multi-commit branches or non-FF merges.
-  - During iterative Rust socket-test work, run `DEVELOPER_DIR=/Library/Developer/CommandLineTools cargo test -p mahjong-server --test <name>` (`BypassSandbox: true`) without rebuilding Vite.
-  - For final pre-PR local verification, run `./scripts/check.sh --sandbox --since main` (or unscoped `./scripts/check.sh --sandbox` when `crates/mahjong-core` or `crates/mahjong-ai` changed, unless the final HEAD commit's pre-commit hook already ran the full Rust + Web + `bench-ai smoke` suite on that exact commit) plus `make test-server` (`BypassSandbox: true`), relying on mandatory `gh pr checks <pr>` Linux CI for full unscoped parity.
-- **Glossary, web safeguards & TS bindings**:
-  - `./scripts/check-glossary.sh` derives banned Chinese synonyms directly from `GLOSSARY.md` `_Avoid_` lines and scans raw text including comments and `*.test.ts` files; rely on the script instead of embedding banned tokens inside `.not.toMatch(...)` regexes.
-  - `scripts/web-safeguards/text-safeguards.mjs` bans literal `听牌`, `叫胡`, `荐牌`, and `东座`/`南座`/`西座`/`北座` in `web/src/` (use `报听`/`听口`/`听` in web UI/code) and validates built `web/dist/` — always run `./scripts/check-web-safeguards.sh` after, never in parallel with, `npm --prefix web run build`.
-  - Regenerate TypeScript protocol bindings after Rust contract edits with `UPDATE_TS_BINDINGS=1 DEVELOPER_DIR=/Library/Developer/CommandLineTools cargo test -p mahjong-server --test ts_contract_drift` (or `make ts-bindings` with `BypassSandbox: true`).
-- **Offline `Cargo.lock` & server debug logging**: Cargo builds run offline inside the sandbox — `libc` is cached (`cfg(unix)`), while `chrono`, `time`, and `tracing-subscriber` are not in `Cargo.lock`. `mahjong-server` initializes no `tracing` subscriber; emit runtime debug telemetry via env-gated `eprintln!` (e.g. `MAJJJ_LLM_DEBUG=1`).
-- **Code review & subagent economy**:
-  - Reserve `CODING_STANDARDS.md` for `code-review` subagents (do not load it into ticket implementer prompts).
-  - For multi-ticket specs, have the explorer write a compact shared header plus per-ticket note files (e.g. `/tmp/majjj-spec-<n>-t<id>.md`) and pass exact `StartLine`/`EndLine` ranges for the spec file so each implementer avoids loading unrelated tickets.
-  - Before spawning parallel `research` review subagents on a large branch, write `git diff <base>...HEAD -- . ':(exclude)*.webp' ':(exclude)*.png' ':(exclude)*.m4a' ':(exclude)*.icns' ':(exclude)web/assets-src/**' ':(exclude)web/src/lib/protocol/generated/**' > /tmp/majjj-review-<id>.diff` (under `/tmp`, readable across all subagent sandboxes; remove after review).
-  - Only explicitly kill `share`/`branch`-worktree subagents mid-run (leave `inherit` helpers to final `kill_all` cleanup) to avoid race errors on just-finished subagents.
-- **Full suite & live sockets**: `make check` / `make test-server` run `mahjong-server` HTTP/WS integration tests binding `127.0.0.1`. When the macOS sandbox blocks localhost socket connections (`Operation not permitted`), run that test command alone with `BypassSandbox: true`.
-- **Git writes & worktree merges**:
-  - The macOS sandbox blocks `.git` lock/ref writes in both the main repo and `share` worktrees, so EVERY `git` write (`checkout`, `branch`, `add`, `commit`, `merge`, `push`, `worktree prune`) requires `BypassSandbox: true` by itself as a single unchained command (no `&&`) so prefix allowlisting auto-approves unattended parallel runs.
-  - Always pass `--no-edit` (or `-m`) to `git merge` (`GIT_EDITOR=false`) and `--quiet` to `git push` (avoids `\r` progress-bar truncation spam).
-  - Check ancestry inside the sandbox with `git merge-base --is-ancestor <integration-branch> HEAD && echo UP_TO_DATE || echo NEEDS_MERGE` (avoids non-zero exit confusion) and skip merging when `UP_TO_DATE`.
-  - On a clean `--ff-only` merge of a verified ticket branch onto the exact integration tip it tested against, skip redundant check re-execution; re-run scoped checks only on true 3-way merges or conflict resolutions.
-- **GitHub CLI (`gh`) & network ops**: Network commands (`cargo fetch`, `npm install`, `gh`) require `BypassSandbox: true` as single unchained commands. Use `gh pr checks <pr> --watch --interval 30` to avoid verbose 10s polling frames.
-- **Uncommitted domain docs before branching**: If the main workspace starts with pre-authored uncommitted domain docs (`GLOSSARY.md` / ADRs), commit them onto the new integration branch before spawning `share` worktree subagents so every worktree sees them cleanly.
-- **Worktree cleanup**: After `manage_subagents` kills subagents, run `git worktree prune` (`BypassSandbox: true`) to clear removed worktree metadata before deleting temporary branches.
-- **Sandbox CLI tools**: Use `grep`, `node`, and `/opt/homebrew/bin/python3.12` (or `python3.13`, stdlib-only inside sandbox) for ad-hoc searches and scripts (`rg` exits 127 and `/usr/bin/python3` triggers macOS's `xcode-select` shim in the sandbox).
-- **File reading in worktrees**: Pass absolute paths rooted at the worktree `pwd` to file-reading tools.
-- **Disclosed host/asset reference**: See `docs/agents/bender-and-assets.md` when running `BENDER` SSH/PowerShell/CUDA tasks, macOS `.app` LaunchServices debugging, or local SVG/audio asset tools.
+- **Standalone `cargo` inside sandbox**: Prefix direct `cargo` commands with `DEVELOPER_DIR=/Library/Developer/CommandLineTools` so linking skips `/var/db/xcode_select_link` (`scripts/check.sh` and `Makefile` already export it).
+- **Serial Rust `share` worktree**: Write `/tmp/majjj-cargo-target` to gitignored `.cargo-target-dir` (auto-exported by `scripts/check.sh`, `.githooks/pre-commit`, and `Makefile`) and pass `CARGO_TARGET_DIR=/tmp/majjj-cargo-target` on direct `cargo` calls to reuse cached dependencies.
+- **Parallel Rust `share` worktrees**: Clone `/tmp/majjj-cargo-target` per worker with macOS APFS CoW (`cp -cR /tmp/majjj-cargo-target /tmp/majjj-cargo-target-<id>`, `<1s`, near-zero disk), point that worktree's `.cargo-target-dir` + `CARGO_TARGET_DIR` at its clone, and delete the clone on cleanup to avoid Cargo lock contention.
+- **Avoid `/usr/bin/make` inside sandbox**: `/usr/bin/make` hits `/var/db/xcode_select_link` before reading `Makefile`. Run `./scripts/check.sh --sandbox`, `npm --prefix web ...`, and `DEVELOPER_DIR=/Library/Developer/CommandLineTools cargo ...` inside the sandbox; reserve `make check`, `make test-server`, and `make dist-mac` for `BypassSandbox: true`.
+- **Offline `Cargo.lock` & debug logging**: Sandbox builds run offline (`libc` is cached; `chrono`, `time`, and `tracing-subscriber` are not in `Cargo.lock`). `mahjong-server` installs no `tracing` subscriber; emit debug telemetry via env-gated `eprintln!` (e.g. `MAJJJ_LLM_DEBUG=1`).
+
+## Verification Tiers
+
+- **Pre-commit & socket-free server tests**: `.githooks/pre-commit` blocks direct commits to `main` (override: `MAJJJ_ALLOW_MAIN_COMMIT=1`; `.githooks/pre-push` override: `MAJJJ_ALLOW_MAIN_PUSH=1`) and runs `./scripts/check.sh --sandbox --staged`. Name socket-free `mahjong-server` integration tests `*_virtual_clock.rs` or `*_offline.rs` so `check.sh --sandbox` auto-discovers them.
+- **Rust lint before socket tests or commit**: Run `DEVELOPER_DIR=/Library/Developer/CommandLineTools cargo fmt --all` and `clippy --workspace --all-targets -- -D warnings` inside the sandbox first so formatting/lint errors never bounce a commit or force a second socket-test pass.
+- **Iterative frontend TDD**: Run `npm --prefix web run typecheck && npm --prefix web test`; skip standalone `npm --prefix web run build` right before `check.sh` when `web/` changed (`check.sh` builds once).
+- **Single-commit ticket / review-fix worktrees**: Run targeted test binaries (`--test <name>`) during TDD and let `.githooks/pre-commit` (`./scripts/check.sh --sandbox --staged`) serve as the full `mahjong-ai`/`mahjong-core`/`web` gate once. Use explicit `./scripts/check.sh --sandbox --since <base>` for multi-commit branches or non-FF merges.
+- **Live localhost socket tests**: `make test-server` and `cargo test -p mahjong-server --test <ws_name>` bind `127.0.0.1`; run that test command alone with `BypassSandbox: true` (skip Vite rebuild during iterative socket-test edits).
+- **Final pre-PR gate**: Run `./scripts/check.sh --sandbox --since main` (or unscoped `./scripts/check.sh --sandbox` when `crates/mahjong-core` or `crates/mahjong-ai` changed, unless HEAD's pre-commit hook already ran the full suite on that commit) plus `make test-server` (`BypassSandbox: true`), followed by `gh pr checks <pr> --watch --interval 30` (`BypassSandbox: true`) for Linux CI parity.
+
+## Safeguards, Glossary & TS Bindings
+
+- **Glossary checks**: `./scripts/check-glossary.sh` derives banned Chinese synonyms from `GLOSSARY.md` `_Avoid_` lines and scans raw text including comments and `*.test.ts`; rely on the script instead of embedding banned tokens in test regexes.
+- **Web safeguards**: `scripts/web-safeguards/text-safeguards.mjs` bans literal `听牌`, `叫胡`, `荐牌`, and `东座`/`南座`/`西座`/`北座` in `web/src/` (use `报听`/`听口`/`听`) and inspects built `web/dist/` — always run `./scripts/check-web-safeguards.sh` after, never in parallel with, `npm --prefix web run build`.
+- **TS bindings**: Regenerate after Rust contract edits via `UPDATE_TS_BINDINGS=1 DEVELOPER_DIR=/Library/Developer/CommandLineTools cargo test -p mahjong-server --test ts_contract_drift` (or `make ts-bindings` with `BypassSandbox: true`).
+
+## Git, Worktrees & Network Ops
+
+- **Git writes**: The macOS sandbox blocks `.git` lock/ref writes in both main and `share` worktrees — run every `git` write (`checkout`, `branch`, `add`, `commit`, `merge`, `push`, `worktree prune`) alone with `BypassSandbox: true` (no `&&` chains) so prefix allowlisting auto-approves unattended runs.
+- **Merge & push flags**: Always pass `--no-edit` (or `-m`) to `git merge` (`GIT_EDITOR=false`) and `--quiet` to `git push`.
+- **Ancestry & FF skip**: Check ancestry inside the sandbox with `git merge-base --is-ancestor <integration-branch> HEAD && echo UP_TO_DATE || echo NEEDS_MERGE` and skip merging when `UP_TO_DATE`. On a clean `--ff-only` merge onto the exact verified tip, skip redundant re-checks; re-run scoped checks only on 3-way merges or conflict resolutions.
+- **Uncommitted domain docs**: Commit pre-authored `GLOSSARY.md`/ADR edits onto the integration branch before spawning `share` worktrees.
+- **Worktree cleanup**: After `manage_subagents` kills subagents, run `git worktree prune` (`BypassSandbox: true`) before deleting temporary branches.
+- **Network CLI (`gh`, `cargo fetch`, `npm install`)**: Run as single unchained commands with `BypassSandbox: true`; use `gh pr checks <pr> --watch --interval 30` to avoid 10s polling spam.
+
+## Code Review, Subagents & Sandbox Tools
+
+- **Review economy**: Reserve `CODING_STANDARDS.md` for `code-review` subagents (keep it out of ticket implementer prompts). For multi-ticket specs, have the explorer write a shared header plus per-ticket note files (`/tmp/majjj-spec-<n>-t<id>.md`) and pass exact `StartLine`/`EndLine` spec ranges.
+- **Shared diff file for parallel reviewers**: Write `git diff <base>...HEAD -- . ':(exclude)*.webp' ':(exclude)*.png' ':(exclude)*.m4a' ':(exclude)*.icns' ':(exclude)web/assets-src/**' ':(exclude)web/src/lib/protocol/generated/**' > /tmp/majjj-review-<id>.diff` under `/tmp` before spawning parallel `research` reviewers, then delete it after review.
+- **Subagent lifecycle**: Explicitly kill only `share`/`branch`-worktree subagents mid-run; leave `inherit` helpers to final `kill_all` cleanup. Pass absolute paths rooted at the worktree `pwd` to file-reading tools.
+- **Sandbox CLI tools**: Use `grep`, `node`, and `/opt/homebrew/bin/python3.12` (or `python3.13`, stdlib-only) for ad-hoc searches/scripts (`rg` exits 127; `/usr/bin/python3` triggers `xcode-select`).
+- **Disclosed host/asset reference**: See `docs/agents/bender-and-assets.md` when touching `BENDER` SSH/PowerShell/CUDA, macOS `.app` LaunchServices, or local `swift`/audio asset tools.

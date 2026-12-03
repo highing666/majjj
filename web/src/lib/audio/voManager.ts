@@ -29,7 +29,6 @@ const VO_PRIORITY: Record<VoActionCategory, number> = {
   RobKong: 5,
   Kong: 4,
   Pon: 3,
-  QuickEmote: 2,
   Chi: 2,
   Discard: 1,
 };
@@ -44,7 +43,7 @@ export interface VoManagerOptions {
   readonly isExternalVoiceActive?: () => boolean;
   /**
    * Optional listener notified when non-discard high-priority `VoicePack` calls
-   * (Hu / RobKong / Kong / Pon / Chi / QuickEmote) transition between active and idle.
+   * (Hu / RobKong / Kong / Pon / Chi) transition between active and idle.
    */
   readonly onHighPriorityChange?: (active: boolean) => void;
 }
@@ -96,18 +95,13 @@ function resolveSpriteAudioUrl(packId: string, audioPath: string): string {
 
 function canPreempt(
   active: ActiveVo | null,
-  hasActiveEmote: boolean,
   incomingSeat: Seat,
   incomingCategory: VoActionCategory,
   externalVoiceActive: boolean,
 ): boolean {
-  // Human QuickEmote plays immediately on its dedicated concurrent channel without dropping.
-  if (incomingCategory === "QuickEmote") {
-    return true;
-  }
-  // Tile discard calls never interrupt any currently playing voice (static, emote, or BanterVoice).
+  // Tile discard calls never interrupt any currently playing voice (static or BanterVoice).
   if (incomingCategory === "Discard") {
-    return active === null && !hasActiveEmote && !externalVoiceActive;
+    return active === null && !externalVoiceActive;
   }
   if (active === null) {
     return true;
@@ -145,7 +139,6 @@ export function createVoManager(options: VoManagerOptions = {}): VoManager {
   const inflightPacks = new Map<string, Promise<CachedPack | null>>();
 
   let activeVo: ActiveVo | null = null;
-  const activeEmotes = new Map<Seat, ActiveVo>();
   let nextToken = 1;
   let currentBaseSfxVolume = 1;
   const seatRequestSeq = new Map<string, number>();
@@ -153,14 +146,11 @@ export function createVoManager(options: VoManagerOptions = {}): VoManager {
   let disposed = false;
 
   function hasAnyActiveVo(): boolean {
-    return activeVo !== null || activeEmotes.size > 0;
+    return activeVo !== null;
   }
 
   function hasHighPriorityVo(): boolean {
-    return (
-      (activeVo !== null && activeVo.category !== "Discard") ||
-      activeEmotes.size > 0
-    );
+    return activeVo !== null && activeVo.category !== "Discard";
   }
 
   function notifyHighPriorityIfChanged(): void {
@@ -261,7 +251,6 @@ export function createVoManager(options: VoManagerOptions = {}): VoManager {
     if (
       !canPreempt(
         activeVo,
-        activeEmotes.size > 0,
         request.seat,
         request.category,
         externalActive,
@@ -271,21 +260,9 @@ export function createVoManager(options: VoManagerOptions = {}): VoManager {
     }
 
     const [startSec, durationSec] = slice;
-    const isEmote = request.category === "QuickEmote";
     const wasDucking = hasAnyActiveVo() || externalActive;
 
-    if (isEmote) {
-      // QuickEmote interrupts a low-priority tile discard call, but never cuts off Pon/Kong/RobKong/Hu.
-      if (activeVo !== null && activeVo.category === "Discard") {
-        stopSourceQuietly(activeVo.source);
-        activeVo = null;
-      }
-      const prevSameSeatEmote = activeEmotes.get(request.seat);
-      if (prevSameSeatEmote !== undefined) {
-        stopSourceQuietly(prevSameSeatEmote.source);
-        activeEmotes.delete(request.seat);
-      }
-    } else if (activeVo !== null) {
+    if (activeVo !== null) {
       stopSourceQuietly(activeVo.source);
       activeVo = null;
     }
@@ -297,34 +274,22 @@ export function createVoManager(options: VoManagerOptions = {}): VoManager {
     source.buffer = pack.buffer;
     source.connect(target);
 
-    const entry: ActiveVo = {
+    activeVo = {
       token,
       seat: request.seat,
       category: request.category,
       source,
     };
-    if (isEmote) {
-      activeEmotes.set(request.seat, entry);
-    } else {
-      activeVo = entry;
-    }
 
     if (!wasDucking) {
       rampSfxGain(ctx, sfxGain, currentBaseSfxVolume * VO_DUCK_FACTOR);
     }
 
     source.onended = () => {
-      if (isEmote) {
-        if (activeEmotes.get(request.seat)?.token !== token) {
-          return;
-        }
-        activeEmotes.delete(request.seat);
-      } else {
-        if (activeVo?.token !== token) {
-          return;
-        }
-        activeVo = null;
+      if (activeVo?.token !== token) {
+        return;
       }
+      activeVo = null;
       if (!disposed) {
         notifyHighPriorityIfChanged();
       }
@@ -338,11 +303,7 @@ export function createVoManager(options: VoManagerOptions = {}): VoManager {
       notifyHighPriorityIfChanged();
       return true;
     } catch {
-      if (isEmote) {
-        if (activeEmotes.get(request.seat)?.token === token) {
-          activeEmotes.delete(request.seat);
-        }
-      } else if (activeVo?.token === token) {
+      if (activeVo?.token === token) {
         activeVo = null;
       }
       notifyHighPriorityIfChanged();
@@ -389,7 +350,6 @@ export function createVoManager(options: VoManagerOptions = {}): VoManager {
       if (
         !canPreempt(
           activeVo,
-          activeEmotes.size > 0,
           request.seat,
           request.category,
           isExternalVoiceActive(),
@@ -404,7 +364,7 @@ export function createVoManager(options: VoManagerOptions = {}): VoManager {
         return playSlice(ctx, voGain, sfxGain, cached, request, pan);
       }
 
-      const seqKey = `${request.seat}:${request.category === "QuickEmote" ? "emote" : "main"}`;
+      const seqKey = request.seat;
       const mySeatSeq = (seatRequestSeq.get(seqKey) ?? 0) + 1;
       seatRequestSeq.set(seqKey, mySeatSeq);
       const pack = await loadPack(ctx, request.packId);
@@ -436,10 +396,6 @@ export function createVoManager(options: VoManagerOptions = {}): VoManager {
         stopSourceQuietly(activeVo.source);
         activeVo = null;
       }
-      for (const emote of activeEmotes.values()) {
-        stopSourceQuietly(emote.source);
-      }
-      activeEmotes.clear();
       seatRequestSeq.clear();
       notifyHighPriorityIfChanged();
       if (hadActive && ctx && sfxGain && !isExternalVoiceActive()) {
@@ -458,10 +414,6 @@ export function createVoManager(options: VoManagerOptions = {}): VoManager {
         stopSourceQuietly(activeVo.source);
         activeVo = null;
       }
-      for (const emote of activeEmotes.values()) {
-        stopSourceQuietly(emote.source);
-      }
-      activeEmotes.clear();
       lastHighPriorityActive = false;
       packCache.clear();
       inflightPacks.clear();

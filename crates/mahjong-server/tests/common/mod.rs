@@ -25,10 +25,13 @@ use mahjong_server::llm::{
 };
 use mahjong_server::persona::{PersonaId, PersonaMood};
 use mahjong_server::protocol::{
-    ClientMessage, HealthResponse, QuickEmote, SeatingRule, ServerMessage, TablePace, TablePhase,
-    TableSnapshot,
+    ClientMessage, HealthResponse, SeatingRule, ServerMessage, TablePace, TablePhase, TableSnapshot,
 };
 use mahjong_server::session::{OutboundSignal, TableOptions, TableRuntime, WallProviderFactory};
+use mahjong_server::tts::{
+    PcmAudioFormat, TtsAudioOutput, TtsAudioStream, TtsClient, TtsError, TtsFuture,
+    TtsHealthStatus, TtsSynthesisRequest,
+};
 use mahjong_server::{ClientTrustTier, PacingMode, ServerConfig, ServerHandle};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, Notify};
@@ -235,6 +238,73 @@ impl LlmClient for ScriptedLlmClient {
 }
 
 #[allow(dead_code)]
+#[derive(Debug, Default)]
+pub struct RecordingTtsClient {
+    captured: Mutex<Vec<TtsSynthesisRequest>>,
+}
+
+#[allow(dead_code)]
+impl RecordingTtsClient {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    pub fn captured(&self) -> Vec<TtsSynthesisRequest> {
+        self.captured.lock().expect("lock captured tts").clone()
+    }
+}
+
+impl TtsClient for RecordingTtsClient {
+    fn endpoint(&self) -> &str {
+        "http://virtual-tts.local:8081"
+    }
+
+    fn health_check(&self) -> TtsFuture<'_, Result<TtsHealthStatus, TtsError>> {
+        Box::pin(async {
+            Ok(TtsHealthStatus {
+                endpoint: "http://virtual-tts.local:8081".to_string(),
+                backend: Some("virtual-qwen3-tts".to_string()),
+                model: Some("Qwen3-TTS-12Hz-0.6B-CustomVoice".to_string()),
+            })
+        })
+    }
+
+    fn synthesize(
+        &self,
+        request: TtsSynthesisRequest,
+    ) -> TtsFuture<'_, Result<TtsAudioOutput, TtsError>> {
+        self.captured
+            .lock()
+            .expect("lock captured tts")
+            .push(request);
+        Box::pin(async {
+            Ok(TtsAudioOutput {
+                wav_bytes: make_pcm16_mono_wav(120, 0x22),
+                duration_ms: 100,
+            })
+        })
+    }
+
+    fn synthesize_stream(
+        &self,
+        request: TtsSynthesisRequest,
+    ) -> TtsFuture<'_, Result<TtsAudioStream, TtsError>> {
+        self.captured
+            .lock()
+            .expect("lock captured tts")
+            .push(request);
+        Box::pin(async {
+            let chunk = Bytes::from(vec![0x11_u8; 64]);
+            let stream = futures_util::stream::iter(vec![Ok(chunk)]);
+            Ok(TtsAudioStream {
+                format: PcmAudioFormat::PCM_S16LE_24KHZ_MONO,
+                chunks: Box::pin(stream),
+            })
+        })
+    }
+}
+
+#[allow(dead_code)]
 pub struct VirtualClient {
     pub conn_id: u64,
     trust_tier: ClientTrustTier,
@@ -418,7 +488,9 @@ impl LlmClient for FastStubLlmClient {
 }
 
 #[allow(dead_code)]
-pub fn emote_nudge_responder(request: &BanterGenerationRequest) -> Result<BanterOutput, LlmError> {
+pub fn table_chat_nudge_responder(
+    request: &BanterGenerationRequest,
+) -> Result<BanterOutput, LlmError> {
     static NUDGE_SEQ: AtomicUsize = AtomicUsize::new(0);
     const NUDGE_LINES: [&str; 4] = [
         "哟，这手牌是要算出花来吗？慢慢想别着急！",
@@ -437,33 +509,8 @@ pub fn emote_nudge_responder(request: &BanterGenerationRequest) -> Result<Banter
             PersonaMood::Mocking,
             NUDGE_LINES[idx % NUDGE_LINES.len()].to_string(),
         )
-    } else if user_prompt.contains("快捷互动回应") {
-        let header = user_prompt.lines().next().unwrap_or(user_prompt);
-        let matched = QuickEmote::ALL.iter().find(|e| header.contains(e.label()));
-        let reply = match matched {
-            Some(QuickEmote::HurryUp) => {
-                format!("喊「{}」也没用，容我想清楚！", QuickEmote::HurryUp.label())
-            }
-            Some(QuickEmote::GoingBig) => {
-                format!("「{}」？先把听口亮出来瞧瞧！", QuickEmote::GoingBig.label())
-            }
-            Some(QuickEmote::SpareMe) => format!(
-                "装可怜喊「{}」，手底肯定藏大牌！",
-                QuickEmote::SpareMe.label()
-            ),
-            Some(QuickEmote::IsThatIt) => {
-                format!("少来「{}」，待会儿教你做人！", QuickEmote::IsThatIt.label())
-            }
-            Some(QuickEmote::NicePlay) => {
-                format!("谢夸「{}」，这波纯属基本功！", QuickEmote::NicePlay.label())
-            }
-            Some(QuickEmote::DealerRigged) => format!(
-                "别冤枉「{}」，纯粹是你脸黑！",
-                QuickEmote::DealerRigged.label()
-            ),
-            None => "这波互动有点意思，接着打！".to_string(),
-        };
-        (PersonaMood::Smug, reply)
+    } else if user_prompt.contains("牌桌插话回应") {
+        (PersonaMood::Smug, "这波插话有点意思，接着打！".to_string())
     } else {
         return Ok(BanterOutput::silent(PersonaMood::Deadpan));
     };
@@ -893,6 +940,21 @@ pub fn tile(token: &str) -> Tile {
         parsed.len()
     );
     parsed[0]
+}
+
+/// Resolves the workspace root at test runtime so shared `CARGO_TARGET_DIR` binaries work
+/// across ephemeral `git worktree` paths without baking deleted directories into `env!()`.
+#[allow(dead_code)]
+pub fn repo_root_dir() -> PathBuf {
+    let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+    manifest_dir
+        .parent()
+        .expect("crates/ parent")
+        .parent()
+        .expect("repo root")
+        .to_path_buf()
 }
 
 fn parse_token(token: &str, out: &mut Vec<Tile>) {

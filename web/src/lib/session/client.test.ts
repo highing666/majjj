@@ -935,7 +935,7 @@ describe("TableClient", () => {
 
     expect(client.toggleAiAssist("South", true)).toBe(false);
     expect(client.takeOverSeat("West", true)).toBe(false);
-    expect(client.sendQuickEmote("IsThatIt")).toBe(false);
+    expect(client.sendTableChat("就这？")).toBe(false);
     expect(client.setSlowThinkNudge(false)).toBe(false);
 
     client.connect();
@@ -946,7 +946,7 @@ describe("TableClient", () => {
     expect(client.takeOverSeat("West", true)).toBe(true);
     expect(client.setSeatPersona("South", "QuickHothead")).toBe(true);
     expect(client.setSeatPersona("South", null)).toBe(true);
-    expect(client.sendQuickEmote("DealerRigged")).toBe(true);
+    expect(client.sendTableChat("什么破手气")).toBe(true);
     expect(client.setSlowThinkNudge(false)).toBe(true);
     expect(client.setSlowThinkNudge(true)).toBe(true);
 
@@ -956,7 +956,7 @@ describe("TableClient", () => {
       { TakeOverSeat: { seat: "West", confirm: true } },
       { SetSeatPersona: { seat: "South", persona_id: "QuickHothead" } },
       { SetSeatPersona: { seat: "South", persona_id: null } },
-      { SendQuickEmote: { emote: "DealerRigged" } },
+      { SendTableChat: { text: "什么破手气" } },
       { SetSlowThinkNudge: { enabled: false } },
       { SetSlowThinkNudge: { enabled: true } },
     ]);
@@ -1003,6 +1003,29 @@ describe("TableClient", () => {
     vi.advanceTimersByTime(60_000);
     client.connect();
     expect(sockets).toHaveLength(1);
+
+    client.dispose();
+  });
+
+  it("sends SendTableChat over the open socket", () => {
+    const sockets: MockWebSocket[] = [];
+    const client = createTableClient({
+      wsUrl: "ws://127.0.0.1:8789/ws",
+      storage: createMemoryStorage(),
+      createWebSocket: (url) => {
+        const ws = new MockWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    client.connect();
+    sockets[0].emitOpen();
+
+    expect(client.sendTableChat("今晚谁请吃宵夜？")).toBe(true);
+    expect(sockets[0].parsedSent().at(-1)).toEqual({
+      SendTableChat: { text: "今晚谁请吃宵夜？" },
+    });
 
     client.dispose();
   });

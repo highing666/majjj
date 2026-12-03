@@ -9,12 +9,12 @@ use common::{
     ScriptedLlmClient, TempDirGuard, VirtualClient,
 };
 use mahjong_core::{build_preset_wall, MatchMode, PlayerAction, PresetWallProvider, Seat};
-use mahjong_server::banter::{build_system_prompt, BANTER_CHAIN_REPLY_DELAY, QUICK_EMOTE_COOLDOWN};
+use mahjong_server::banter::{build_system_prompt, BANTER_CHAIN_REPLY_DELAY, TABLE_CHAT_COOLDOWN};
 use mahjong_server::llm::{BanterHistoryMessage, BanterMessageRole, BanterOutput};
 use mahjong_server::pacing::PacingMode;
 use mahjong_server::persona::{PersonaId, PersonaMood};
 use mahjong_server::persona_memory::{PersonaMemoryNoteTrigger, PersonaMemoryStore};
-use mahjong_server::protocol::{ClientMessage, QuickEmote, ServerMessage, TablePhase};
+use mahjong_server::protocol::{ClientMessage, ServerMessage, TablePhase};
 use mahjong_server::session::{BoxedWallProvider, TableOptions, TableRuntime, WallProviderFactory};
 
 const DEFAULT_CONTEXT_PERSONAS: [PersonaId; 3] = [
@@ -171,7 +171,7 @@ async fn six_block_context_persists_across_hands_with_chronicle_river_trajectory
     });
 
     let llm = ScriptedLlmClient::from_replies(vec![
-        // Hand 1 QuickEmote reply -> speaks, follow-up stays silent.
+        // Hand 1 TableChat reply -> speaks, follow-up stays silent.
         PlannedReply::Immediate(Ok(BanterOutput {
             speak: true,
             mood: PersonaMood::Mocking,
@@ -215,11 +215,11 @@ async fn six_block_context_persists_across_hands_with_chronicle_river_trajectory
     )
     .await;
 
-    // 1. Hand 1 QuickEmote -> recorded into cross-hand TableTranscript.
+    // 1. Hand 1 TableChat -> recorded into cross-hand TableTranscript.
     east.send(
         &runtime,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::GoingBig,
+        &ClientMessage::SendTableChat {
+            text: "这把我要胡大的".to_string(),
         },
     )
     .await;
@@ -293,13 +293,13 @@ async fn six_block_context_persists_across_hands_with_chronicle_river_trajectory
     }
 
     // Verify every captured trigger prompt across the 2-hand match is plain-language & jargon-free,
-    // and that all 4 scene headers exercised here (QuickEmote, HandSettled, AiDiscard, ChainReply) appear.
+    // and that all 4 scene headers exercised here (TableChat, HandSettled, AiDiscard, ChainReply) appear.
     let captured = llm.captured();
     for req in &captured {
         assert_plain_language_banter_prompt(&req.user_prompt);
     }
     for expected_header in [
-        "【快捷互动回应】",
+        "【牌桌插话回应】",
         "【小局结算复盘】",
         "【自家出牌巡检】",
         "【牌友接茬判断】",
@@ -417,10 +417,10 @@ async fn six_block_context_persists_across_hands_with_chronicle_river_trajectory
         "Block 4 must use `轮` instead of `巡`:\n{up}"
     );
     assert!(
-        !up.contains(QuickEmote::GoingBig.label())
+        up.contains("这把我要胡大的")
             && !up.contains("清一色起手自摸，离谱！")
             && !up.contains("这手牌顺得很"),
-        "slimmed Block 4 must not duplicate rolling transcript lines:\n{up}"
+        "slimmed Block 4 must pin recent human TableChat summary and not duplicate AI transcript lines:\n{up}"
     );
     assert!(
         !up.contains("下家 小晚（心虚紧绷）"),
@@ -431,9 +431,9 @@ async fn six_block_context_persists_across_hands_with_chronicle_river_trajectory
     assert_strict_history_alternation(&r2_req.history);
     assert!(
         r2_req.history.iter().any(|m| {
-            m.role == BanterMessageRole::User && m.content.contains(QuickEmote::GoingBig.label())
+            m.role == BanterMessageRole::User && m.content.contains("这把我要胡大的")
         }),
-        "Hand 1 QuickEmote must appear in a User history turn: {:?}",
+        "Hand 1 TableChat must appear in a User history turn: {:?}",
         r2_req.history
     );
     assert!(
@@ -691,7 +691,7 @@ async fn chronicle_and_table_transcript_reset_cleanly_on_disband_and_new_match()
             text: "第一场专属暗语绝不能带进下一场".to_string(),
         })),
         PlannedReply::Immediate(Ok(BanterOutput::silent(PersonaMood::Deadpan))),
-        // Match 2 QuickEmote reply.
+        // Match 2 TableChat reply.
         PlannedReply::Immediate(Ok(BanterOutput::silent(PersonaMood::Deadpan))),
     ]);
 
@@ -731,7 +731,7 @@ async fn chronicle_and_table_transcript_reset_cleanly_on_disband_and_new_match()
     assert_eq!(lobby_snap.phase, TablePhase::Lobby);
     let _ = east.drain_all();
 
-    // Start Match 2 fresh and trigger a QuickEmote reply.
+    // Start Match 2 fresh and trigger a TableChat reply.
     llm.clear_captured();
     east.send(&runtime, &ClientMessage::StartMatch).await;
     let m2_snap = east.recv_snapshot().await;
@@ -740,8 +740,8 @@ async fn chronicle_and_table_transcript_reset_cleanly_on_disband_and_new_match()
 
     east.send(
         &runtime,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::IsThatIt,
+        &ClientMessage::SendTableChat {
+            text: "就这？".to_string(),
         },
     )
     .await;
@@ -749,11 +749,11 @@ async fn chronicle_and_table_transcript_reset_cleanly_on_disband_and_new_match()
     let _ = east.drain_all();
 
     let m2_reqs = llm.captured();
-    assert_eq!(m2_reqs.len(), 1, "expected 1 QuickEmote reply in Match 2");
+    assert_eq!(m2_reqs.len(), 1, "expected 1 TableChat reply in Match 2");
     let up = &m2_reqs[0].user_prompt;
     assert!(
-        up.contains("【快捷互动回应】"),
-        "Match 2 QuickEmote prompt missing 【快捷互动回应】 header:\n{up}"
+        up.contains("【牌桌插话回应】"),
+        "Match 2 TableChat prompt missing 【牌桌插话回应】 header:\n{up}"
     );
     assert_plain_language_banter_prompt(up);
     assert!(
@@ -815,7 +815,7 @@ fn all_five_humanized_personas_have_distinct_rich_bios_and_new_prompt_contract()
 
 #[tokio::test(start_paused = true)]
 async fn off_turn_wakeups_preserve_hand_progression_and_never_inflate_stalled_streak() {
-    // 3 humans (East, West, North) + 1 AI (South = 大川) so every off-turn QuickEmote deterministically wakes South!
+    // 3 humans (East, West, North) + 1 AI (South = 大川) so every off-turn TableChat deterministically wakes South!
     // South starts 1-shanten: 123m 456m 78p 23s 5p 8p 9s (needs 9p or 5p; on Turn 1 draws 5p -> enters tenpai!).
     // On Turn 2 South draws junk E -> discards E (1 stalled step: 本手原地踏步, stalled_streak == 1).
     let east_14 = tiles("1p 4p 7m 8m 9m 6s 7s 8s 2p 3p 6p C C C");
@@ -837,11 +837,11 @@ async fn off_turn_wakeups_preserve_hand_progression_and_never_inflate_stalled_st
     let llm = ScriptedLlmClient::from_replies(vec![
         // 1. South R1 discard self-check-in (EnteredTenpai)
         PlannedReply::Immediate(Ok(BanterOutput::silent(PersonaMood::Smug))),
-        // 2. Off-turn QuickEmote #1 while South is freshly EnteredTenpai
+        // 2. Off-turn TableChat #1 while South is freshly EnteredTenpai
         PlannedReply::Immediate(Ok(BanterOutput::silent(PersonaMood::Smug))),
         // 3. South R2 discard self-check-in (Stalled, stalled_streak = 1)
         PlannedReply::Immediate(Ok(BanterOutput::silent(PersonaMood::Deadpan))),
-        // 4. Off-turn QuickEmote #2 while South has stalled_streak = 1
+        // 4. Off-turn TableChat #2 while South has stalled_streak = 1
         PlannedReply::Immediate(Ok(BanterOutput::silent(PersonaMood::Deadpan))),
     ]);
 
@@ -912,11 +912,11 @@ async fn off_turn_wakeups_preserve_hand_progression_and_never_inflate_stalled_st
         }
     }
 
-    // Off-turn QuickEmote immediately after South entered tenpai!
+    // Off-turn TableChat immediately after South entered tenpai!
     east.send(
         &runtime,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::GoingBig,
+        &ClientMessage::SendTableChat {
+            text: "这把我要胡大的".to_string(),
         },
     )
     .await;
@@ -924,7 +924,7 @@ async fn off_turn_wakeups_preserve_hand_progression_and_never_inflate_stalled_st
     let _ = east.drain_all();
 
     let after_r1 = llm.captured();
-    assert_eq!(after_r1.len(), 2, "expected R1 check-in + off-turn emote");
+    assert_eq!(after_r1.len(), 2, "expected R1 check-in + off-turn chat");
     assert!(
         after_r1[0].user_prompt.contains("这手变化：刚刚听牌"),
         "South R1 check-in should report EnteredTenpai:\n{}",
@@ -932,13 +932,13 @@ async fn off_turn_wakeups_preserve_hand_progression_and_never_inflate_stalled_st
     );
     assert!(
         after_r1[1].user_prompt.contains("这手变化：刚刚听牌"),
-        "off-turn QuickEmote MUST preserve South's EnteredTenpai progression without re-comparing against itself:\n{}",
+        "off-turn TableChat MUST preserve South's EnteredTenpai progression without re-comparing against itself:\n{}",
         after_r1[1].user_prompt
     );
     assert!(
         !after_r1[1].user_prompt.contains("这手没啥进展")
             && !after_r1[1].user_prompt.contains("没摸到好牌，卡住了"),
-        "off-turn QuickEmote must NOT corrupt progression to Stalled:\n{}",
+        "off-turn TableChat must NOT corrupt progression to Stalled:\n{}",
         after_r1[1].user_prompt
     );
 
@@ -982,12 +982,12 @@ async fn off_turn_wakeups_preserve_hand_progression_and_never_inflate_stalled_st
     pump_ai_turn().await;
     let _ = east.drain_all();
 
-    // Advance past quick-emote cooldown and send a second off-turn QuickEmote!
+    // Advance past table-chat cooldown and send a second off-turn TableChat!
     tokio::time::advance(Duration::from_secs(5)).await;
     east.send(
         &runtime,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::IsThatIt,
+        &ClientMessage::SendTableChat {
+            text: "就这？".to_string(),
         },
     )
     .await;
@@ -998,15 +998,15 @@ async fn off_turn_wakeups_preserve_hand_progression_and_never_inflate_stalled_st
     assert_eq!(
         after_r2.len(),
         4,
-        "expected R2 check-in + 2nd off-turn emote"
+        "expected R2 check-in + 2nd off-turn chat"
     );
     for req in &after_r2 {
         assert_plain_language_banter_prompt(&req.user_prompt);
     }
     assert!(after_r2[0].user_prompt.contains("【自家出牌巡检】"));
-    assert!(after_r2[1].user_prompt.contains("【快捷互动回应】"));
+    assert!(after_r2[1].user_prompt.contains("【牌桌插话回应】"));
     assert!(after_r2[2].user_prompt.contains("【自家出牌巡检】"));
-    assert!(after_r2[3].user_prompt.contains("【快捷互动回应】"));
+    assert!(after_r2[3].user_prompt.contains("【牌桌插话回应】"));
     assert!(
         after_r2[2].user_prompt.contains("这手变化：这手没啥进展"),
         "South R2 check-in should report single-step stall:\n{}",
@@ -1015,7 +1015,7 @@ async fn off_turn_wakeups_preserve_hand_progression_and_never_inflate_stalled_st
     assert!(
         after_r2[3].user_prompt.contains("这手变化：这手没啥进展")
             && !after_r2[3].user_prompt.contains("连续 2 手"),
-        "off-turn QuickEmote must NOT inflate stalled_streak from 1 to 2:\n{}",
+        "off-turn TableChat must NOT inflate stalled_streak from 1 to 2:\n{}",
         after_r2[3].user_prompt
     );
 }
@@ -1174,7 +1174,7 @@ fn assert_strict_history_alternation(history: &[BanterHistoryMessage]) {
 
 #[tokio::test(start_paused = true)]
 async fn multiturn_history_retains_24_entries_and_excludes_silent_decisions_end_to_end() {
-    // 3 humans (East, West, North) + 1 AI (South = 大川) so every QuickEmote wakes South cleanly.
+    // 3 humans (East, West, North) + 1 AI (South = 大川) so every TableChat wakes South cleanly.
     let wall = no_reaction_wall();
     let factory: WallProviderFactory = Arc::new(move || {
         BoxedWallProvider(Box::new(PresetWallProvider::single(
@@ -1183,7 +1183,7 @@ async fn multiturn_history_retains_24_entries_and_excludes_silent_decisions_end_
         )))
     });
 
-    // 14 rounds of QuickEmote + South reply (13 distinct spoken + 1 silent -> 14 emotes + 13 spoken = 27 entries;
+    // 14 rounds of TableChat + South reply (13 distinct spoken + 1 silent -> 14 chats + 13 spoken = 27 entries;
     // rolling 24-entry cap evicts the oldest 3 entries!).
     let distinct_tails = [
         "开场试水",
@@ -1215,7 +1215,7 @@ async fn multiturn_history_retains_24_entries_and_excludes_silent_decisions_end_
             ))));
         }
     }
-    // 15th QuickEmote captures the full 24-entry projected history.
+    // 15th TableChat captures the full 24-entry projected history.
     replies.push(PlannedReply::Immediate(Ok(BanterOutput::silent(
         PersonaMood::Deadpan,
     ))));
@@ -1270,24 +1270,24 @@ async fn multiturn_history_retains_24_entries_and_excludes_silent_decisions_end_
     let _ = west.drain_all();
     let _ = north.drain_all();
 
-    let emotes = [QuickEmote::GoingBig, QuickEmote::IsThatIt];
+    let chat_lines = ["这把我要胡大的", "就这？"];
     for idx in 0..15usize {
         if idx > 0 {
-            tokio::time::advance(QUICK_EMOTE_COOLDOWN + Duration::from_secs(1)).await;
+            tokio::time::advance(TABLE_CHAT_COOLDOWN + Duration::from_secs(1)).await;
         }
-        let emote = emotes[idx % emotes.len()];
+        let text = chat_lines[idx % chat_lines.len()].to_string();
         match idx % 3 {
             0 => {
-                east.send(&runtime, &ClientMessage::SendQuickEmote { emote })
+                east.send(&runtime, &ClientMessage::SendTableChat { text })
                     .await
             }
             1 => {
-                west.send(&runtime, &ClientMessage::SendQuickEmote { emote })
+                west.send(&runtime, &ClientMessage::SendTableChat { text })
                     .await
             }
             _ => {
                 north
-                    .send(&runtime, &ClientMessage::SendQuickEmote { emote })
+                    .send(&runtime, &ClientMessage::SendTableChat { text })
                     .await
             }
         }
@@ -1380,8 +1380,8 @@ async fn cross_match_tail_injected_in_block4_never_assistant_and_never_persisted
         "壬号听牌气息逼人",
         "癸号收尾吐槽留念",
     ];
-    // Match 1: 4 QuickEmotes across 3 AI personas -> 3 + 3 + 3 + 1 = 10 spoken lines,
-    // followed by 1 silent follow-up on Emote 4.
+    // Match 1: 4 TableChats across 3 AI personas -> 3 + 3 + 3 + 1 = 10 spoken lines,
+    // followed by 1 silent follow-up on Chat 4.
     let mut replies: Vec<PlannedReply> = match1_lines
         .iter()
         .map(|text| {
@@ -1395,11 +1395,11 @@ async fn cross_match_tail_injected_in_block4_never_assistant_and_never_persisted
         PersonaMood::Deadpan,
     ))));
     // Match 2:
-    // - QuickEmote #1 -> silent (lets us inspect Match 1's 8-line tail in Match 2's first prompt)
+    // - TableChat #1 -> silent (lets us inspect Match 1's 8-line tail in Match 2's first prompt)
     // - Hand 1 settlement (East instant Tsumo) -> speaks a unique Match 2 settlement line
     // - Settlement follow-up -> silent
     // Match 3 (direct StartMatch from Finished without ReturnToLobby):
-    // - QuickEmote #1 -> silent (lets us inspect Match 2's tail carried over directly!)
+    // - TableChat #1 -> silent (lets us inspect Match 2's tail carried over directly!)
     replies.push(PlannedReply::Immediate(Ok(BanterOutput::silent(
         PersonaMood::Deadpan,
     ))));
@@ -1431,17 +1431,17 @@ async fn cross_match_tail_injected_in_block4_never_assistant_and_never_persisted
     )
     .await;
 
-    // Emit 4 QuickEmotes; each triggers opener + up to 2 follow-ups (3 + 3 + 3 + 1 spoken = 10 spoken + 1 silent).
-    let emotes = [QuickEmote::GoingBig, QuickEmote::IsThatIt];
+    // Emit 4 TableChats; each triggers opener + up to 2 follow-ups (3 + 3 + 3 + 1 spoken = 10 spoken + 1 silent).
+    let chat_lines = ["这把我要胡大的", "就这？"];
     for idx in 0..4usize {
         if idx > 0 {
-            tokio::time::advance(QUICK_EMOTE_COOLDOWN + Duration::from_secs(1)).await;
+            tokio::time::advance(TABLE_CHAT_COOLDOWN + Duration::from_secs(1)).await;
             yield_tasks().await;
         }
         east.send(
             &runtime,
-            &ClientMessage::SendQuickEmote {
-                emote: emotes[idx % emotes.len()],
+            &ClientMessage::SendTableChat {
+                text: chat_lines[idx % chat_lines.len()].to_string(),
             },
         )
         .await;
@@ -1477,8 +1477,8 @@ async fn cross_match_tail_injected_in_block4_never_assistant_and_never_persisted
     // Trigger first banter in Match 2.
     east.send(
         &runtime,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::GoingBig,
+        &ClientMessage::SendTableChat {
+            text: "这把我要胡大的".to_string(),
         },
     )
     .await;
@@ -1486,7 +1486,7 @@ async fn cross_match_tail_injected_in_block4_never_assistant_and_never_persisted
     let _ = east.drain_all();
 
     let m2_reqs = llm.captured();
-    assert_eq!(m2_reqs.len(), 1, "expected 1 QuickEmote request in Match 2");
+    assert_eq!(m2_reqs.len(), 1, "expected 1 TableChat request in Match 2");
     let m2_prompt = &m2_reqs[0].user_prompt;
     assert!(
         m2_prompt.contains("上一场对局刚聊过的话题"),
@@ -1505,7 +1505,7 @@ async fn cross_match_tail_injected_in_block4_never_assistant_and_never_persisted
             "line '{kept}' inside 8-line cross-match tail must appear in Block 4:\n{m2_prompt}"
         );
     }
-    // Speaker persona names must accompany the cross-match tail lines (and QuickEmote labels excluded).
+    // Speaker persona names must accompany the cross-match tail lines (and TableChat lines excluded).
     let tail_section = m2_prompt
         .split("上一场对局刚聊过的话题")
         .nth(1)
@@ -1520,9 +1520,8 @@ async fn cross_match_tail_injected_in_block4_never_assistant_and_never_persisted
         "cross-match tail lines must include speaker persona names:\n{tail_section}"
     );
     assert!(
-        !tail_section.contains(QuickEmote::GoingBig.label())
-            && !tail_section.contains(QuickEmote::IsThatIt.label()),
-        "cross-match tail must exclude QuickEmote entries:\n{tail_section}"
+        !tail_section.contains("这把我要胡大的") && !tail_section.contains("就这？"),
+        "cross-match tail must exclude TableChat entries:\n{tail_section}"
     );
     // Cross-match tail must NEVER be injected into Assistant turns or multi-turn history!
     assert!(
@@ -1595,8 +1594,8 @@ async fn cross_match_tail_injected_in_block4_never_assistant_and_never_persisted
 
     east.send(
         &runtime,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::IsThatIt,
+        &ClientMessage::SendTableChat {
+            text: "就这？".to_string(),
         },
     )
     .await;
@@ -1604,7 +1603,7 @@ async fn cross_match_tail_injected_in_block4_never_assistant_and_never_persisted
     let _ = east.drain_all();
 
     let m3_reqs = llm.captured();
-    assert_eq!(m3_reqs.len(), 1, "expected 1 QuickEmote request in Match 3");
+    assert_eq!(m3_reqs.len(), 1, "expected 1 TableChat request in Match 3");
     assert!(
         m3_reqs[0].user_prompt.contains("上一场对局刚聊过的话题")
             && m3_reqs[0]

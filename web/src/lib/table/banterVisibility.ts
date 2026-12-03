@@ -10,11 +10,7 @@ import type {
 } from "../presentation/presentationQueue";
 import type { Seat } from "../protocol/generated/Seat";
 import type { SeatInfo } from "../protocol/generated/SeatInfo";
-import {
-  getPersonaMeta,
-  getPersonaMoodMeta,
-  getQuickEmoteMeta,
-} from "../protocol/personas";
+import { getPersonaMeta, getPersonaMoodMeta } from "../protocol/personas";
 import {
   ALL_SEATS,
   formatRelativeSeatDisplay,
@@ -65,13 +61,13 @@ export function shouldHideBanterBubbles(input: BanterVisibilityInput): boolean {
 
 /**
  * Suppresses regular AI `牌桌台词` text bubbles when `hideAiBanterText` is active,
- * while keeping human `快捷互动` bubbles and per-line `audioFallback` bubbles visible.
+ * while keeping human `牌桌插话` bubbles and per-line `audioFallback` bubbles visible.
  */
 export function shouldShowBubbleText(
   bubble: ActiveBanterBubble,
   hideAiBanterText: boolean,
 ): boolean {
-  if (bubble.kind === "quick_emote" || bubble.audioFallback === true) {
+  if (bubble.kind === "table_chat" || bubble.audioFallback === true) {
     return true;
   }
   return !hideAiBanterText;
@@ -104,6 +100,58 @@ export function isSeatActivelySpeaking(
   return activeBanterVoice !== null && activeBanterVoice.seat === seat;
 }
 
+export const TABLE_CHAT_BUBBLE_META = {
+  fallbackSpeakerName: "玩家",
+  accentHex: "#F5BE58",
+  moodShortLabel: "插话",
+  moodBadgeBg: "#F5BE58",
+  moodBadgeFg: "#181A20",
+} as const;
+
+export interface BubbleDisplayMeta {
+  readonly speakerName: string;
+  readonly accentHex: string;
+  readonly moodShortLabel: string;
+  readonly moodBadgeBg: string;
+  readonly moodBadgeFg: string;
+  readonly isAiPersona: boolean;
+}
+
+/**
+ * Single-sourced display metadata for comic speech bubbles and post-hand banter strips,
+ * keeping AI persona badges and human `牌桌插话` (`TableChat`) styling defined in one place.
+ */
+export function resolveBubbleDisplayMeta(
+  bubble: ActiveBanterBubble,
+  seatInfo: SeatInfo,
+): BubbleDisplayMeta {
+  if (
+    bubble.kind === "banter" &&
+    bubble.personaId !== null &&
+    bubble.mood !== null
+  ) {
+    const personaMeta = getPersonaMeta(bubble.personaId);
+    const moodMeta = getPersonaMoodMeta(bubble.mood);
+    return {
+      speakerName: seatInfo.nickname.trim() || personaMeta.name,
+      accentHex: personaMeta.accentHex,
+      moodShortLabel: moodMeta.shortLabel,
+      moodBadgeBg: moodMeta.badgeBg,
+      moodBadgeFg: moodMeta.badgeFg,
+      isAiPersona: true,
+    };
+  }
+  return {
+    speakerName:
+      seatInfo.nickname.trim() || TABLE_CHAT_BUBBLE_META.fallbackSpeakerName,
+    accentHex: TABLE_CHAT_BUBBLE_META.accentHex,
+    moodShortLabel: TABLE_CHAT_BUBBLE_META.moodShortLabel,
+    moodBadgeBg: TABLE_CHAT_BUBBLE_META.moodBadgeBg,
+    moodBadgeFg: TABLE_CHAT_BUBBLE_META.moodBadgeFg,
+    isAiPersona: false,
+  };
+}
+
 export interface PostHandBanterStripInput {
   readonly seats: readonly [SeatInfo, SeatInfo, SeatInfo, SeatInfo];
   readonly yourSeat: Seat | null;
@@ -127,7 +175,7 @@ export interface PostHandBanterStripItem {
 /**
  * Builds ordered settlement/summary post-hand banter strip cards.
  * Regular AI cards collapse to compact avatar + mood + speaking pulse when
- * `hideAiBanterText` is active, and expand body text on fallback or human `quick_emote`.
+ * `hideAiBanterText` is active, and expand body text on fallback or human `table_chat`.
  */
 export function buildPostHandBanterStripItems(
   input: PostHandBanterStripInput,
@@ -149,38 +197,23 @@ export function buildPostHandBanterStripItems(
       bubble.replyToSeat !== null
         ? formatRelativeSeatDisplay(bubble.replyToSeat, yourSeat, seats)
         : null;
-    const speaking = isBubbleActivelySpeaking(bubble, activeBanterVoice);
-    const hideText = !shouldShowBubbleText(bubble, hideAiBanterText);
-    if (
-      bubble.kind === "banter" &&
-      bubble.personaId !== null &&
-      bubble.mood !== null
-    ) {
-      const personaMeta = getPersonaMeta(bubble.personaId);
-      const moodMeta = getPersonaMoodMeta(bubble.mood);
-      return {
-        bubble,
-        speakerName: seatInfo.nickname.trim() || personaMeta.name,
-        replyTargetName,
-        accentHex: personaMeta.accentHex,
-        moodShortLabel: moodMeta.shortLabel,
-        moodBadgeBg: moodMeta.badgeBg,
-        moodBadgeFg: moodMeta.badgeFg,
-        speaking,
-        hideText,
-      };
-    }
-    const emoteMeta = bubble.emote ? getQuickEmoteMeta(bubble.emote) : null;
+    const meta = resolveBubbleDisplayMeta(bubble, seatInfo);
+    const speaking = meta.isAiPersona
+      ? isBubbleActivelySpeaking(bubble, activeBanterVoice)
+      : false;
+    const hideText = meta.isAiPersona
+      ? !shouldShowBubbleText(bubble, hideAiBanterText)
+      : false;
     return {
       bubble,
-      speakerName: seatInfo.nickname.trim() || "玩家",
+      speakerName: meta.speakerName,
       replyTargetName,
-      accentHex: emoteMeta?.accentHex ?? "#F5BE58",
-      moodShortLabel: "快捷互动",
-      moodBadgeBg: emoteMeta?.accentHex ?? "#F5BE58",
-      moodBadgeFg: "#181A20",
-      speaking: false,
-      hideText: false,
+      accentHex: meta.accentHex,
+      moodShortLabel: meta.moodShortLabel,
+      moodBadgeBg: meta.moodBadgeBg,
+      moodBadgeFg: meta.moodBadgeFg,
+      speaking,
+      hideText,
     };
   });
 }

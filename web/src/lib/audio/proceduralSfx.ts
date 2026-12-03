@@ -269,6 +269,18 @@ export function createProceduralSfx(): ProceduralSfx {
             pitch,
           );
           break;
+        case "table_chat":
+          playNoteChime(
+            ctx,
+            target,
+            now,
+            [659.25, 880.0],
+            0.038,
+            0.13,
+            0.12,
+            pitch,
+          );
+          break;
       }
     },
 

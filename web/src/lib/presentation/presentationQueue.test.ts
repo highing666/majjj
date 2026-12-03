@@ -919,7 +919,7 @@ describe("PresentationQueue", () => {
     queue.dispose();
   });
 
-  it("displays QuickEmoteBroadcast human bubbles, overwrites same seat, survives LobbyUpdated while Human, and auto-fades", () => {
+  it("displays TableChatBroadcast human bubbles, overwrites same seat, survives LobbyUpdated while Human, and auto-fades", () => {
     const scheduled = new Map<number, { cb: () => void; delayMs: number }>();
     let nextTimerId = 1;
     const clearedIds: number[] = [];
@@ -943,19 +943,17 @@ describe("PresentationQueue", () => {
     const snap = makeSnapshot(3, "Standard");
     queue.enqueueServerMessage({ TableSnapshot: snap });
 
-    // Human East sends QuickEmote -> displays quick_emote bubble on East.
+    // Human East sends TableChat -> displays table_chat bubble on East.
     queue.enqueueServerMessage({
-      QuickEmoteBroadcast: {
+      TableChatBroadcast: {
         seat: "East",
-        emote: "IsThatIt",
         text: "就这？",
       },
     });
     const firstBubble = queue.getState().activeBubbles.East;
     expect(firstBubble).toMatchObject({
-      kind: "quick_emote",
+      kind: "table_chat",
       seat: "East",
-      emote: "IsThatIt",
       text: "就这？",
     });
     const firstTimerId = [...scheduled.keys()][0]!;
@@ -972,32 +970,29 @@ describe("PresentationQueue", () => {
     expect(queue.getState().snapshot?.slow_think_nudge_enabled).toBe(false);
     expect(queue.getState().activeBubbles.East?.text).toBe("就这？");
 
-    // Second QuickEmote on East overwrites first and cancels old timer and emits QuickEmoteBroadcast semantic event.
-    const emittedQuickEmotes: SemanticGameEvent[] = [];
-    const unsubQuickEmote = queue.onSemanticEvent((ev) => {
-      if (ev.type === "QuickEmoteBroadcast") {
-        emittedQuickEmotes.push(ev);
+    // Second TableChat on East overwrites first and cancels old timer and emits TableChatBroadcast semantic event.
+    const emittedTableChats: SemanticGameEvent[] = [];
+    const unsubTableChat = queue.onSemanticEvent((ev) => {
+      if (ev.type === "TableChatBroadcast") {
+        emittedTableChats.push(ev);
       }
     });
     queue.enqueueServerMessage({
-      QuickEmoteBroadcast: {
+      TableChatBroadcast: {
         seat: "East",
-        emote: "GoingBig",
         text: "这把我要胡大的",
       },
     });
-    unsubQuickEmote();
-    expect(emittedQuickEmotes).toHaveLength(1);
-    expect(emittedQuickEmotes[0]).toMatchObject({
-      type: "QuickEmoteBroadcast",
+    unsubTableChat();
+    expect(emittedTableChats).toHaveLength(1);
+    expect(emittedTableChats[0]).toMatchObject({
+      type: "TableChatBroadcast",
       seat: "East",
-      quickEmote: "GoingBig",
       relativeRole: "自家",
     });
     expect(clearedIds).toContain(firstTimerId);
     expect(queue.getState().activeBubbles.East).toMatchObject({
-      kind: "quick_emote",
-      emote: "GoingBig",
+      kind: "table_chat",
       text: "这把我要胡大的",
     });
 
@@ -1952,7 +1947,7 @@ describe("PresentationQueue", () => {
     queue.dispose();
   });
 
-  it("reveals AI banter immediately when switching from audible to muted mid-window (including voice-held & fast-pace pending TTS), without resurrecting already-finished lines, while keeping human quick_emote visible", () => {
+  it("reveals AI banter immediately when switching from audible to muted mid-window (including voice-held & fast-pace pending TTS), without resurrecting already-finished lines, while keeping human table_chat visible", () => {
     const scheduled = new Map<number, { cb: () => void; delayMs: number }>();
     let nextTimerId = 1;
 
@@ -1987,7 +1982,7 @@ describe("PresentationQueue", () => {
     stateEmits = 0;
 
     // 1. Audible AI TableBanter updates seat mood immediately while hiding text bubble,
-    //    and human QuickEmoteBroadcast remains visible even when hideAiBanterText is true.
+    //    and human TableChatBroadcast remains visible even when hideAiBanterText is true.
     queue.enqueueServerMessage({
       TableBanter: {
         banter_id: "b-mid-1",
@@ -2005,14 +2000,13 @@ describe("PresentationQueue", () => {
     expect(shouldShowBubbleText(activeSouth!, true)).toBe(false);
 
     queue.enqueueServerMessage({
-      QuickEmoteBroadcast: {
+      TableChatBroadcast: {
         seat: "East",
-        emote: "IsThatIt",
         text: "就这？",
       },
     });
     const activeEast = queue.getState().activeBubbles.East;
-    expect(activeEast?.kind).toBe("quick_emote");
+    expect(activeEast?.kind).toBe("table_chat");
     expect(shouldShowBubbleText(activeEast!, true)).toBe(true);
 
     // Switching to muted inside the active dwell window immediately reveals South's text
@@ -2021,7 +2015,7 @@ describe("PresentationQueue", () => {
     expect(shouldShowBubbleText(queue.getState().activeBubbles.South!, false)).toBe(
       true,
     );
-    // Switching back to audible immediately hides South's text again (still keeps human quick_emote)
+    // Switching back to audible immediately hides South's text again (still keeps human table_chat)
     queue.setHideAiBanterText(true);
     expect(shouldShowBubbleText(queue.getState().activeBubbles.South!, true)).toBe(
       false,
@@ -2478,6 +2472,79 @@ describe("PresentationQueue", () => {
     expect(queue.getState().activeImpact).not.toBeNull();
     vi.advanceTimersByTime(1);
     expect(queue.getState().activeImpact).toBeNull();
+
+    queue.dispose();
+  });
+
+  it("shows TableChatBroadcast as a 4-6s dynamic table_chat bubble with zero BanterVoice events even in hideAiBanterText mode", () => {
+    const queue = createPresentationQueue({ banterDurationMs: 5500 });
+    const semantics: SemanticGameEvent[] = [];
+    const banterVoiceEvents: Array<{ type: string }> = [];
+    queue.onSemanticEvent((ev) => semantics.push(ev));
+    queue.onBanterVoiceEvent((ev) => banterVoiceEvents.push(ev));
+
+    const snap = makeSnapshot(3, "Fast");
+    snap.seats[0] = { ...snap.seats[0], kind: "Human", nickname: "小王" };
+    snap.seats[2] = { ...snap.seats[2], kind: "Human", nickname: "老周" };
+    queue.enqueueServerMessage({ TableSnapshot: snap });
+    queue.setHideAiBanterText(true);
+    banterVoiceEvents.length = 0;
+
+    // 1. Short chat (2 chars) stays in [4000, 6000]ms even on Fast pace.
+    queue.enqueueServerMessage({
+      TableChatBroadcast: { seat: "East", text: "稳了" },
+    });
+    expect(semantics.at(-1)).toMatchObject({
+      type: "TableChatBroadcast",
+      seat: "East",
+      relativeRole: "自家",
+    });
+    expect(banterVoiceEvents).toEqual([]);
+    expect(queue.getState().activeBubbles.East).toMatchObject({
+      kind: "table_chat",
+      seat: "East",
+      banterId: null,
+      text: "稳了",
+    });
+    // Still visible just under 4000ms, dismisses within 6000ms.
+    vi.advanceTimersByTime(3999);
+    expect(queue.getState().activeBubbles.East?.text).toBe("稳了");
+    vi.advanceTimersByTime(200);
+    expect(queue.getState().activeBubbles.East).toBeNull();
+
+    // 2. Long 40-char chat stays longer (up to 6000ms) and dismisses at 6000ms.
+    const longText = "这手牌真是越摸越顺，感觉下巡就要自摸清一色了，大家可得盯紧点别乱点炮啊哈哈哈！";
+    queue.enqueueServerMessage({
+      TableChatBroadcast: { seat: "West", text: longText },
+    });
+    expect(queue.getState().activeBubbles.West).toMatchObject({
+      kind: "table_chat",
+      seat: "West",
+      text: longText,
+    });
+    vi.advanceTimersByTime(5500);
+    expect(queue.getState().activeBubbles.West?.text).toBe(longText);
+    vi.advanceTimersByTime(600);
+    expect(queue.getState().activeBubbles.West).toBeNull();
+    expect(banterVoiceEvents).toEqual([]);
+
+    // 3. Pruned if seat ceases to be Human on LobbyUpdated.
+    queue.enqueueServerMessage({
+      TableChatBroadcast: { seat: "West", text: "还在吗" },
+    });
+    expect(queue.getState().activeBubbles.West?.kind).toBe("table_chat");
+    const nextSeats = snap.seats.map((s) =>
+      s.seat === "West" ? { ...s, kind: "Ai" as const } : s,
+    ) as typeof snap.seats;
+    queue.enqueueServerMessage({
+      LobbyUpdated: {
+        phase: "InMatch",
+        config: snap.config,
+        seats: nextSeats,
+        slow_think_nudge_enabled: true,
+      },
+    });
+    expect(queue.getState().activeBubbles.West).toBeNull();
 
     queue.dispose();
   });

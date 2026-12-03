@@ -1,7 +1,7 @@
 mod common;
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use common::{
     connect_ws, fetch_health, http_get, recv_msg, recv_snapshot, send_msg, spawn_seeded_server,
@@ -12,12 +12,7 @@ use mahjong_core::{PlayerAction, PlayerEventKind, PublicPhase};
 use mahjong_server::protocol::{ClientMessage, SeatKind, ServerMessage, TablePhase};
 
 fn web_dist_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("crates/ parent")
-        .parent()
-        .expect("repo root")
-        .join("web/dist")
+    common::repo_root_dir().join("web/dist")
 }
 
 struct BuiltDist {

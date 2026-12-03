@@ -159,7 +159,9 @@ function defaultNow(): number {
   return typeof performance !== "undefined" ? performance.now() : Date.now();
 }
 
-function isEditableElement(target: KeyEventTargetLike | null | undefined): boolean {
+export function isEditableElement(
+  target: KeyEventTargetLike | null | undefined,
+): boolean {
   if (!target) {
     return false;
   }

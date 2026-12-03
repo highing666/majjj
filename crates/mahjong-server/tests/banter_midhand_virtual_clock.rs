@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use common::{
     no_reaction_wall, pump_ai_turn, start_solo_east_table, tile, tiles, yield_tasks, PlannedReply,
-    ScriptedLlmClient, VirtualClient,
+    RecordingTtsClient, ScriptedLlmClient, VirtualClient,
 };
 use mahjong_ai::DecisionBudget;
 use mahjong_core::{
@@ -13,18 +13,14 @@ use mahjong_core::{
     PresetWallProvider, Seat,
 };
 use mahjong_server::banter::{
-    ASYNC_BANTER_TIMEOUT, BANTER_CHAIN_REPLY_DELAY, QUICK_EMOTE_COOLDOWN, SLOW_THINK_NUDGE_DELAY,
-    STRONG_RECENCY_MAX_SEQ_DRIFT,
+    ASYNC_BANTER_TIMEOUT, BANTER_CHAIN_REPLY_DELAY, SLOW_THINK_NUDGE_DELAY,
+    STRONG_RECENCY_MAX_SEQ_DRIFT, TABLE_CHAT_COOLDOWN,
 };
 use mahjong_server::llm::{BanterOutput, LlmError};
 use mahjong_server::pacing::PacingMode;
 use mahjong_server::persona::{PersonaId, PersonaMood};
-use mahjong_server::protocol::{ClientMessage, QuickEmote, ServerMessage, TablePace, TablePhase};
+use mahjong_server::protocol::{ClientMessage, ServerMessage, TablePace, TablePhase};
 use mahjong_server::session::{BoxedWallProvider, TableOptions, TableRuntime, WallProviderFactory};
-use mahjong_server::tts::{
-    PcmAudioFormat, TtsAudioOutput, TtsAudioStream, TtsClient, TtsError, TtsFuture,
-    TtsHealthStatus, TtsSynthesisRequest, DEFAULT_TTS_SAMPLE_RATE,
-};
 use tokio::sync::Notify;
 
 const DEFAULT_MIDHAND_PERSONAS: [PersonaId; 3] = [
@@ -220,7 +216,7 @@ async fn ai_self_checkin_fires_once_per_ai_discard_never_on_draw_and_dedups_sing
 }
 
 #[tokio::test(start_paused = true)]
-async fn key_table_moments_human_meld_concealed_kong_quick_emote_and_settlement_wake_one_idle_ai() {
+async fn key_table_moments_human_meld_concealed_kong_table_chat_and_settlement_wake_one_idle_ai() {
     // Hand 1: East holds 4x 发财 (can declare ConcealedKong right on turn 1!) + 11m (can Pon South's 1m later).
     // Let's test ConcealedKong privacy + Human Pon victim preference!
     let east_14 = tiles("F F F F 1m 1m 4m 7m 1s 4s 7s 1p 4p 7p");
@@ -239,7 +235,7 @@ async fn key_table_moments_human_meld_concealed_kong_quick_emote_and_settlement_
 
     let gate_busy = Arc::new(Notify::new());
     let llm = ScriptedLlmClient::from_replies(vec![
-        // 1. Human QuickEmote claims the table-wide slot (gated so table is busy when Human declares ConcealedKong!)
+        // 1. Human TableChat claims the table-wide slot (gated so table is busy when Human declares ConcealedKong!)
         PlannedReply::Gated(
             Arc::clone(&gate_busy),
             Ok(BanterOutput {
@@ -248,7 +244,7 @@ async fn key_table_moments_human_meld_concealed_kong_quick_emote_and_settlement_
                 text: "先听听你这句大话！".to_string(),
             }),
         ),
-        // 2. Queued Human ConcealedKong materializes AFTER QuickEmote commits (seeing its fresh line, hiding 发财!)
+        // 2. Queued Human ConcealedKong materializes AFTER TableChat commits (seeing its fresh line, hiding 发财!)
         PlannedReply::Immediate(Ok(BanterOutput {
             speak: true,
             mood: PersonaMood::Nervous,
@@ -272,11 +268,11 @@ async fn key_table_moments_human_meld_concealed_kong_quick_emote_and_settlement_
     )
     .await;
 
-    // 1. Human QuickEmote claims the sole table-wide in-flight slot (gated).
+    // 1. Human TableChat claims the sole table-wide in-flight slot (gated).
     east.send(
         &runtime,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::GoingBig,
+        &ClientMessage::SendTableChat {
+            text: "这把我要胡大的".to_string(),
         },
     )
     .await;
@@ -285,11 +281,11 @@ async fn key_table_moments_human_meld_concealed_kong_quick_emote_and_settlement_
     assert_eq!(
         llm.captured().len(),
         1,
-        "QuickEmote must claim the sole table-wide slot"
+        "TableChat must claim the sole table-wide slot"
     );
 
-    // 2. While QuickEmote is still in-flight, Human declares ConcealedKong(F):
-    //    MUST NOT interrupt the in-flight QuickEmote; instead queues in the single high-priority pending slot!
+    // 2. While TableChat is still in-flight, Human declares ConcealedKong(F):
+    //    MUST NOT interrupt the in-flight TableChat; instead queues in the single high-priority pending slot!
     east.send(
         &runtime,
         &ClientMessage::SubmitAction {
@@ -310,11 +306,11 @@ async fn key_table_moments_human_meld_concealed_kong_quick_emote_and_settlement_
         !while_busy_msgs
             .iter()
             .any(|m| matches!(m, ServerMessage::TableBanter { .. })),
-        "no banter should emit before gated QuickEmote finishes: {while_busy_msgs:?}"
+        "no banter should emit before gated TableChat finishes: {while_busy_msgs:?}"
     );
 
-    // 3. Release QuickEmote gate -> QuickEmote commits FIRST, then ConcealedKong immediately
-    //    materializes a FRESH prompt containing QuickEmote's just-committed line and dispatches!
+    // 3. Release TableChat gate -> TableChat commits FIRST, then ConcealedKong immediately
+    //    materializes a FRESH prompt containing TableChat's just-committed line and dispatches!
     gate_busy.notify_waiters();
     yield_tasks().await;
     let after_release_msgs = east.drain_all();
@@ -323,20 +319,20 @@ async fn key_table_moments_human_meld_concealed_kong_quick_emote_and_settlement_
             m,
             ServerMessage::TableBanter { text, .. } if text.contains("先听听你这句大话")
         )),
-        "in-flight QuickEmote must finish and commit normally: {after_release_msgs:?}"
+        "in-flight TableChat must finish and commit normally: {after_release_msgs:?}"
     );
     assert!(
         after_release_msgs.iter().any(|m| matches!(
             m,
             ServerMessage::TableBanter { text, .. } if text.contains("上来就暗杠")
         )),
-        "queued ConcealedKong must immediately dispatch after QuickEmote commits: {after_release_msgs:?}"
+        "queued ConcealedKong must immediately dispatch after TableChat commits: {after_release_msgs:?}"
     );
     let after_kong = llm.captured();
     assert_eq!(
         after_kong.len(),
         2,
-        "expected exactly QuickEmote followed serially by queued ConcealedKong"
+        "expected exactly TableChat followed serially by queued ConcealedKong"
     );
     assert!(
         after_kong[1]
@@ -365,7 +361,7 @@ async fn serial_followup_chain_waits_1s_caps_at_2_rounds_never_repeats_and_stops
     let wall1 = build_preset_wall(&east_win, &other_13, &other_13, &other_13, &[], &[])
         .expect("tsumo wall");
 
-    // Hand 2: Plain hand for QuickEmote chain early-stop test (round 1 returns speak: false!).
+    // Hand 2: Plain hand for TableChat chain early-stop test (round 1 returns speak: false!).
     let wall2 = no_reaction_wall();
 
     let factory: WallProviderFactory = Arc::new(move || {
@@ -392,7 +388,7 @@ async fn serial_followup_chain_waits_1s_caps_at_2_rounds_never_repeats_and_stops
             mood: PersonaMood::Plotting,
             text: "哈哈哈打起来打起来，瓜子我都备好了！".to_string(),
         })),
-        // Hand 2 QuickEmote: Opener speaks -> Follow-up #1 returns speak: false (Tilted) -> chain ends!
+        // Hand 2 TableChat: Opener speaks -> Follow-up #1 returns speak: false (Tilted) -> chain ends!
         PlannedReply::Immediate(Ok(BanterOutput {
             speak: true,
             mood: PersonaMood::Smug,
@@ -538,7 +534,7 @@ async fn serial_followup_chain_waits_1s_caps_at_2_rounds_never_repeats_and_stops
         captured_h1[2].user_prompt
     );
 
-    // 2. Confirm Hand 2 -> QuickEmote opener speaks -> Follow-up #1 returns speak: false -> chain stops!
+    // 2. Confirm Hand 2 -> TableChat opener speaks -> Follow-up #1 returns speak: false -> chain stops!
     east.send(
         &runtime,
         &ClientMessage::SubmitAction {
@@ -553,8 +549,8 @@ async fn serial_followup_chain_waits_1s_caps_at_2_rounds_never_repeats_and_stops
 
     east.send(
         &runtime,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::IsThatIt,
+        &ClientMessage::SendTableChat {
+            text: "就这？".to_string(),
         },
     )
     .await;
@@ -565,7 +561,7 @@ async fn serial_followup_chain_waits_1s_caps_at_2_rounds_never_repeats_and_stops
             m,
             ServerMessage::TableBanter { text, .. } if text.contains("有本事你先胡个大的")
         )),
-        "expected Hand 2 QuickEmote opener: {h2_opener:?}"
+        "expected Hand 2 TableChat opener: {h2_opener:?}"
     );
 
     // At +1050ms: Follow-up #1 runs and returns speak: false (Tilted) -> emits PersonaMoodUpdated ONLY!
@@ -630,12 +626,12 @@ async fn tiered_staleness_drops_strong_recency_past_drift_while_self_checkin_and
         )))
     });
 
-    // Part A: Strong-recency QuickEmote reply gated past STRONG_RECENCY_MAX_SEQ_DRIFT (>10 steps) -> DROPPED!
+    // Part A: Strong-recency TableChat reply gated past STRONG_RECENCY_MAX_SEQ_DRIFT (>10 steps) -> DROPPED!
     // Part B: Self-check-in (max_seq_drift: None) gated across >12 steps in SAME hand -> DELIVERED!
     let gate_emote_stale = Arc::new(Notify::new());
     let gate_self_checkin = Arc::new(Notify::new());
     let llm = ScriptedLlmClient::from_replies(vec![
-        // 1. QuickEmote reply (strong-recency, max_seq_drift = Some(10)) — gated while >10 steps elapse!
+        // 1. TableChat reply (strong-recency, max_seq_drift = Some(10)) — gated while >10 steps elapse!
         PlannedReply::Gated(
             Arc::clone(&gate_emote_stale),
             Ok(BanterOutput {
@@ -676,11 +672,11 @@ async fn tiered_staleness_drops_strong_recency_past_drift_while_self_checkin_and
     .await;
     let _ = east.drain_all();
 
-    // 1. Send QuickEmote at cur_seq -> 1 idle AI enters gate_emote_stale (strong-recency).
+    // 1. Send TableChat at cur_seq -> 1 idle AI enters gate_emote_stale (strong-recency).
     east.send(
         &runtime,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::IsThatIt,
+        &ClientMessage::SendTableChat {
+            text: "就这？".to_string(),
         },
     )
     .await;
@@ -717,7 +713,7 @@ async fn tiered_staleness_drops_strong_recency_past_drift_while_self_checkin_and
         cur_seq.saturating_sub(start_round_seq)
     );
 
-    // Release strong-recency QuickEmote gate -> MUST be DROPPED and release the table-wide slot!
+    // Release strong-recency TableChat gate -> MUST be DROPPED and release the table-wide slot!
     gate_emote_stale.notify_waiters();
     yield_tasks().await;
     let after_stale_emote = east.drain_all();
@@ -1487,9 +1483,9 @@ async fn delayed_followup_1s_window_skips_routine_discards_and_preempts_on_high_
     assert_eq!(cap_a.len(), 2);
     assert!(cap_a[1].user_prompt.contains("【牌友接茬判断】"));
 
-    // Part B: During the 1s delayed follow-up window, a high-priority QuickEmote arriving at t=+300ms
+    // Part B: During the 1s delayed follow-up window, a high-priority TableChat arriving at t=+300ms
     // IMMEDIATELY cancels the waiting follow-up and runs instead; when t=+1100ms passes, the cancelled
-    // follow-up MUST NOT fire (even though QuickEmote returned silent and the table is now idle)!
+    // follow-up MUST NOT fire (even though TableChat returned silent and the table is now idle)!
     let east_kong = tiles("F F F F 1p 4p 7m 8m 9m 2s 5s 8s 3p 6p");
     let south_b = tiles("123m 456m 789p 23s 55p");
     let west_b = tiles("2m 5m 8m 3s 6s 9s 2p 5p 8p E S W B");
@@ -1518,7 +1514,7 @@ async fn delayed_followup_1s_window_skips_routine_discards_and_preempts_on_high_
             PersonaMood::Nervous,
             "开局暗杠这么猛！",
         ))),
-        // 2. QuickEmote at t=+300ms cancels the waiting follow-up and runs immediately (returns silent,
+        // 2. TableChat at t=+300ms cancels the waiting follow-up and runs immediately (returns silent,
         //    leaving the table completely idle BEFORE t=1s!).
         PlannedReply::Immediate(Ok(BanterOutput::silent(PersonaMood::Deadpan))),
         // Sentinel: if the cancelled follow-up erroneously fired at t=1s, it would consume this reply!
@@ -1560,20 +1556,20 @@ async fn delayed_followup_1s_window_skips_routine_discards_and_preempts_on_high_
     let _ = east_b.drain_all();
     assert_eq!(llm_b.captured().len(), 1);
 
-    // 2. At t=+300ms: East sends QuickEmote::GoingBig -> IMMEDIATELY cancels waiting follow-up & dispatches!
+    // 2. At t=+300ms: East sends TableChat -> IMMEDIATELY cancels waiting follow-up & dispatches!
     tokio::time::advance(Duration::from_millis(300)).await;
     east_b
         .send(
             &rt_b,
-            &ClientMessage::SendQuickEmote {
-                emote: QuickEmote::GoingBig,
+            &ClientMessage::SendTableChat {
+                text: "这把我要胡大的".to_string(),
             },
         )
         .await;
     yield_tasks().await;
     let _ = east_b.drain_all();
     assert_eq!(llm_b.captured().len(), 2);
-    assert!(llm_b.captured()[1].user_prompt.contains("【快捷互动回应】"));
+    assert!(llm_b.captured()[1].user_prompt.contains("【牌桌插话回应】"));
 
     // 3. Advance past t=1.1s -> the cancelled ConcealedKong follow-up MUST NOT fire!
     tokio::time::advance(BANTER_CHAIN_REPLY_DELAY).await;
@@ -1732,8 +1728,8 @@ async fn hand_settled_aborts_in_flight_routine_checkin_and_dispatches_settlement
 
 #[tokio::test(start_paused = true)]
 async fn high_priority_pending_keeps_latest_midhand_and_never_overwrites_hand_settled() {
-    // Part A: While QuickEmote #1 is gated in-flight, QuickEmote #2 arrives (queued) and then
-    // Human ConcealedKong arrives (overwrites QuickEmote #2) -> only ConcealedKong runs next!
+    // Part A: While TableChat #1 is gated in-flight, TableChat #2 arrives (queued) and then
+    // Human ConcealedKong arrives (overwrites TableChat #2) -> only ConcealedKong runs next!
     let east_kong = tiles("F F F F 1m 4m 7m 1s 4s 7s 1p 4p 7p 9p");
     let other_13 = tiles("2m 5m 8m 2s 5s 8s 2p 5p 8p E S W B");
     let draws = tiles("3m 6m 9m 3s");
@@ -1786,12 +1782,12 @@ async fn high_priority_pending_keeps_latest_midhand_and_never_overwrites_hand_se
     )
     .await;
 
-    // 1. QuickEmote #1 occupies the single table-wide slot.
+    // 1. TableChat #1 occupies the single table-wide slot.
     east_a
         .send(
             &rt_a,
-            &ClientMessage::SendQuickEmote {
-                emote: QuickEmote::GoingBig,
+            &ClientMessage::SendTableChat {
+                text: "这把我要胡大的".to_string(),
             },
         )
         .await;
@@ -1799,14 +1795,14 @@ async fn high_priority_pending_keeps_latest_midhand_and_never_overwrites_hand_se
     let _ = east_a.drain_all();
     assert_eq!(llm_a.captured().len(), 1);
 
-    // 2. Advance past 4s QuickEmote cooldown and send QuickEmote #2 (enters pending slot),
-    //    then immediately declare ConcealedKong(F) (overwrites QuickEmote #2 in pending slot!).
+    // 2. Advance past 4s TableChat cooldown and send TableChat #2 (enters pending slot),
+    //    then immediately declare ConcealedKong(F) (overwrites TableChat #2 in pending slot!).
     tokio::time::advance(Duration::from_secs(5)).await;
     east_a
         .send(
             &rt_a,
-            &ClientMessage::SendQuickEmote {
-                emote: QuickEmote::IsThatIt,
+            &ClientMessage::SendTableChat {
+                text: "就这？".to_string(),
             },
         )
         .await;
@@ -1824,7 +1820,7 @@ async fn high_priority_pending_keeps_latest_midhand_and_never_overwrites_hand_se
     let _ = east_a.drain_all();
     assert_eq!(llm_a.captured().len(), 1);
 
-    // 3. Release gate_a -> QuickEmote #1 commits, then ONLY ConcealedKong runs (QuickEmote #2 was overwritten)!
+    // 3. Release gate_a -> TableChat #1 commits, then ONLY ConcealedKong runs (TableChat #2 was overwritten)!
     gate_a.notify_waiters();
     yield_tasks().await;
     let _ = east_a.drain_all();
@@ -1837,8 +1833,8 @@ async fn high_priority_pending_keeps_latest_midhand_and_never_overwrites_hand_se
     );
     assert!(
         cap_a[1].user_prompt.contains("暗杠一手（牌面保密未知）")
-            && !cap_a[1].user_prompt.contains("【快捷互动回应】"),
-        "expected ConcealedKong to overwrite earlier pending QuickEmote:\n{}",
+            && !cap_a[1].user_prompt.contains("【牌桌插话回应】"),
+        "expected ConcealedKong to overwrite earlier pending TableChat:\n{}",
         cap_a[1].user_prompt
     );
     assert!(
@@ -1846,13 +1842,13 @@ async fn high_priority_pending_keeps_latest_midhand_and_never_overwrites_hand_se
             .history
             .iter()
             .any(|m| m.content.contains("第一条互动刚说完")),
-        "dequeued ConcealedKong must see QuickEmote #1's newly committed banter in multi-turn history:\nhistory={:?}\nuser_prompt={}",
+        "dequeued ConcealedKong must see TableChat #1's newly committed banter in multi-turn history:\nhistory={:?}\nuser_prompt={}",
         cap_a[1].history,
         cap_a[1].user_prompt
     );
 
-    // Part B: While QuickEmote #1 (HighPriority) is gated in-flight, East declares Tsumo (HandSettled
-    // queues behind HighPriority). Then East sends QuickEmote #2 -> MUST NOT overwrite HandSettled!
+    // Part B: While TableChat #1 (HighPriority) is gated in-flight, East declares Tsumo (HandSettled
+    // queues behind HighPriority). Then East sends TableChat #2 -> MUST NOT overwrite HandSettled!
     let east_win = tiles("111m 222m 333m 444m C C");
     let other_13_b = tiles("58m 147s 147p E S W N B");
     let wall_b = build_preset_wall(&east_win, &other_13_b, &other_13_b, &other_13_b, &[], &[])
@@ -1871,7 +1867,7 @@ async fn high_priority_pending_keeps_latest_midhand_and_never_overwrites_hand_se
         ),
         PlannedReply::Immediate(Ok(BanterOutput::spoken(
             PersonaMood::Tilted,
-            "结算复盘绝不被后续快捷互动顶掉！",
+            "结算复盘绝不被后续插话顶掉！",
         ))),
         PlannedReply::Immediate(Ok(BanterOutput::silent(PersonaMood::Deadpan))),
     ]);
@@ -1892,12 +1888,12 @@ async fn high_priority_pending_keeps_latest_midhand_and_never_overwrites_hand_se
     )
     .await;
 
-    // 1. QuickEmote #1 occupies the single table-wide slot (HighPriority).
+    // 1. TableChat #1 occupies the single table-wide slot (HighPriority).
     east_b
         .send(
             &rt_b,
-            &ClientMessage::SendQuickEmote {
-                emote: QuickEmote::GoingBig,
+            &ClientMessage::SendTableChat {
+                text: "这把我要胡大的".to_string(),
             },
         )
         .await;
@@ -1919,21 +1915,27 @@ async fn high_priority_pending_keeps_latest_midhand_and_never_overwrites_hand_se
     yield_tasks().await;
     let _ = east_b.drain_all();
 
-    // 3. Advance past 4s QuickEmote cooldown and send QuickEmote #2 -> MUST NOT overwrite HandSettled!
+    // 3. Advance past 4s TableChat cooldown and send TableChat #2 -> rejected in BetweenHands and MUST NOT overwrite HandSettled!
     tokio::time::advance(Duration::from_secs(5)).await;
     east_b
         .send(
             &rt_b,
-            &ClientMessage::SendQuickEmote {
-                emote: QuickEmote::HurryUp,
+            &ClientMessage::SendTableChat {
+                text: "搞快点".to_string(),
             },
         )
         .await;
     yield_tasks().await;
-    let _ = east_b.drain_all();
+    let rejected_b = east_b.drain_all();
+    assert!(
+        rejected_b
+            .iter()
+            .any(|m| matches!(m, ServerMessage::ActionRejected { .. })),
+        "BetweenHands TableChat must be rejected: {rejected_b:?}"
+    );
     assert_eq!(llm_b.captured().len(), 1);
 
-    // 4. Release gate_b -> HandSettled MUST run next (NOT QuickEmote #2)!
+    // 4. Release gate_b -> HandSettled MUST run next (NOT TableChat #2)!
     gate_b.notify_waiters();
     yield_tasks().await;
     let msgs_b = east_b.drain_all();
@@ -1941,13 +1943,13 @@ async fn high_priority_pending_keeps_latest_midhand_and_never_overwrites_hand_se
     assert_eq!(cap_b.len(), 2);
     assert!(
         cap_b[1].user_prompt.contains("【小局结算复盘】"),
-        "pending HandSettled must NEVER be overwritten by QuickEmote:\n{}",
+        "pending HandSettled must NEVER be overwritten by TableChat:\n{}",
         cap_b[1].user_prompt
     );
     assert!(
         msgs_b.iter().any(|m| matches!(
             m,
-            ServerMessage::TableBanter { text, .. } if text.contains("结算复盘绝不被后续快捷互动顶掉")
+            ServerMessage::TableBanter { text, .. } if text.contains("结算复盘绝不被后续插话顶掉")
         )),
         "expected HandSettled banter to deliver after gate_b releases: {msgs_b:?}"
     );
@@ -2011,8 +2013,8 @@ async fn timeout_transport_error_and_stale_drop_release_single_slot_and_drain_pe
 
         east.send(
             &rt,
-            &ClientMessage::SendQuickEmote {
-                emote: QuickEmote::GoingBig,
+            &ClientMessage::SendTableChat {
+                text: "这把我要胡大的".to_string(),
             },
         )
         .await;
@@ -2101,8 +2103,8 @@ async fn timeout_transport_error_and_stale_drop_release_single_slot_and_drain_pe
 
         east.send(
             &rt,
-            &ClientMessage::SendQuickEmote {
-                emote: QuickEmote::GoingBig,
+            &ClientMessage::SendTableChat {
+                text: "这把我要胡大的".to_string(),
             },
         )
         .await;
@@ -2137,8 +2139,8 @@ async fn timeout_transport_error_and_stale_drop_release_single_slot_and_drain_pe
         );
     }
 
-    // Case 3: In-flight QuickEmote #1 drifts past STRONG_RECENCY_MAX_SEQ_DRIFT (stale-dropped on commit)
-    // while a fresh QuickEmote #2 is queued -> stale job drops, slot releases, QuickEmote #2 dispatches!
+    // Case 3: In-flight TableChat #1 drifts past STRONG_RECENCY_MAX_SEQ_DRIFT (stale-dropped on commit)
+    // while a fresh TableChat #2 is queued -> stale job drops, slot releases, TableChat #2 dispatches!
     {
         let east_h1 = tiles("1m 4m 7m 1s 4s 7s 1p 4p 7p E S W N C");
         let base_13 = tiles("2m 5m 8m 2s 5s 8s 2p 5p 8p E S W N");
@@ -2157,12 +2159,12 @@ async fn timeout_transport_error_and_stale_drop_release_single_slot_and_drain_pe
                 Arc::clone(&stale_gate),
                 Ok(BanterOutput::spoken(
                     PersonaMood::Smug,
-                    "过时的第一条快捷互动必须丢弃！",
+                    "过时的第一条插话必须丢弃！",
                 )),
             ),
             PlannedReply::Immediate(Ok(BanterOutput::spoken(
                 PersonaMood::Plotting,
-                "过时丢弃后新鲜快捷互动立刻接棒！",
+                "过时丢弃后新鲜插话立刻接棒！",
             ))),
             PlannedReply::Immediate(Ok(BanterOutput::silent(PersonaMood::Deadpan))),
         ]);
@@ -2184,11 +2186,11 @@ async fn timeout_transport_error_and_stale_drop_release_single_slot_and_drain_pe
         .await
         .seq;
 
-        // Send QuickEmote #1 (gated).
+        // Send TableChat #1 (gated).
         east.send(
             &rt,
-            &ClientMessage::SendQuickEmote {
-                emote: QuickEmote::IsThatIt,
+            &ClientMessage::SendTableChat {
+                text: "就这？".to_string(),
             },
         )
         .await;
@@ -2196,7 +2198,7 @@ async fn timeout_transport_error_and_stale_drop_release_single_slot_and_drain_pe
         let _ = east.drain_all();
         assert_eq!(llm.captured().len(), 1);
 
-        // Advance 2 rounds (> STRONG_RECENCY_MAX_SEQ_DRIFT = 10) while QuickEmote #1 is still gated.
+        // Advance 2 rounds (> STRONG_RECENCY_MAX_SEQ_DRIFT = 10) while TableChat #1 is still gated.
         for (idx, discard_tile) in [tile("C"), tile("1m")].into_iter().enumerate() {
             east.send(
                 &rt,
@@ -2218,12 +2220,12 @@ async fn timeout_transport_error_and_stale_drop_release_single_slot_and_drain_pe
             }
         }
 
-        // Advance past 4s QuickEmote cooldown and queue fresh QuickEmote #2 at current seq.
+        // Advance past 4s TableChat cooldown and queue fresh TableChat #2 at current seq.
         tokio::time::advance(Duration::from_secs(5)).await;
         east.send(
             &rt,
-            &ClientMessage::SendQuickEmote {
-                emote: QuickEmote::HurryUp,
+            &ClientMessage::SendTableChat {
+                text: "搞快点".to_string(),
             },
         )
         .await;
@@ -2231,85 +2233,29 @@ async fn timeout_transport_error_and_stale_drop_release_single_slot_and_drain_pe
         let _ = east.drain_all();
         assert_eq!(llm.captured().len(), 1);
 
-        // Release stale QuickEmote #1 -> dropped_stale, slot releases, fresh QuickEmote #2 dispatches!
+        // Release stale TableChat #1 -> dropped_stale, slot releases, fresh TableChat #2 dispatches!
         stale_gate.notify_waiters();
         yield_tasks().await;
         let msgs = east.drain_all();
         assert_eq!(
             llm.captured().len(),
             2,
-            "stale-dropped job must release single slot and drain queued fresh QuickEmote"
+            "stale-dropped job must release single slot and drain queued fresh TableChat"
         );
         assert!(
             !msgs.iter().any(|m| matches!(
                 m,
-                ServerMessage::TableBanter { text, .. } if text.contains("过时的第一条快捷互动")
+                ServerMessage::TableBanter { text, .. } if text.contains("过时的第一条插话")
             )),
-            "stale QuickEmote #1 must not emit: {msgs:?}"
+            "stale TableChat #1 must not emit: {msgs:?}"
         );
         assert!(
             msgs.iter().any(|m| matches!(
                 m,
-                ServerMessage::TableBanter { text, .. } if text.contains("过时丢弃后新鲜快捷互动立刻接棒")
+                ServerMessage::TableBanter { text, .. } if text.contains("过时丢弃后新鲜插话立刻接棒")
             )),
-            "fresh QuickEmote #2 must deliver after stale job releases slot: {msgs:?}"
+            "fresh TableChat #2 must deliver after stale job releases slot: {msgs:?}"
         );
-    }
-}
-
-#[derive(Debug, Default)]
-struct RecordingTtsClient {
-    captured: std::sync::Mutex<Vec<TtsSynthesisRequest>>,
-}
-
-impl RecordingTtsClient {
-    fn captured(&self) -> Vec<TtsSynthesisRequest> {
-        self.captured.lock().expect("tts lock").clone()
-    }
-}
-
-impl TtsClient for RecordingTtsClient {
-    fn endpoint(&self) -> &str {
-        "http://recording-tts.local:8081"
-    }
-
-    fn health_check(&self) -> TtsFuture<'_, Result<TtsHealthStatus, TtsError>> {
-        Box::pin(async {
-            Ok(TtsHealthStatus {
-                endpoint: "http://recording-tts.local:8081".to_string(),
-                backend: Some("mock".to_string()),
-                model: Some("mock-tts".to_string()),
-            })
-        })
-    }
-
-    fn synthesize(
-        &self,
-        request: TtsSynthesisRequest,
-    ) -> TtsFuture<'_, Result<TtsAudioOutput, TtsError>> {
-        self.captured.lock().expect("tts lock").push(request);
-        Box::pin(async {
-            Ok(TtsAudioOutput {
-                wav_bytes: Vec::new(),
-                duration_ms: 100,
-            })
-        })
-    }
-
-    fn synthesize_stream(
-        &self,
-        request: TtsSynthesisRequest,
-    ) -> TtsFuture<'_, Result<TtsAudioStream, TtsError>> {
-        self.captured.lock().expect("tts lock").push(request);
-        Box::pin(async {
-            let chunk: Result<hyper::body::Bytes, TtsError> =
-                Ok(hyper::body::Bytes::from_static(&[0u8; 64]));
-            let stream = futures_util::stream::iter(vec![chunk]);
-            Ok(TtsAudioStream {
-                format: PcmAudioFormat::mono(DEFAULT_TTS_SAMPLE_RATE),
-                chunks: Box::pin(stream),
-            })
-        })
     }
 }
 
@@ -2343,7 +2289,7 @@ async fn dedup_allows_repeated_short_catchphrases_within_four_effective_chars() 
             PersonaMood::Smug,
             phrase,
         ))));
-        // Silence the 1s follow-up so each QuickEmote maps 1:1 to one catchphrase.
+        // Silence the 1s follow-up so each TableChat maps 1:1 to one catchphrase.
         replies.push(PlannedReply::Immediate(Ok(BanterOutput::silent(
             PersonaMood::Deadpan,
         ))));
@@ -2370,14 +2316,14 @@ async fn dedup_allows_repeated_short_catchphrases_within_four_effective_chars() 
     let mut delivered_texts = Vec::new();
     for (idx, expected) in catchphrases.iter().enumerate() {
         if idx > 0 {
-            tokio::time::advance(QUICK_EMOTE_COOLDOWN + Duration::from_secs(1)).await;
+            tokio::time::advance(TABLE_CHAT_COOLDOWN + Duration::from_secs(1)).await;
             yield_tasks().await;
             let _ = east.drain_all();
         }
         east.send(
             &rt,
-            &ClientMessage::SendQuickEmote {
-                emote: QuickEmote::GoingBig,
+            &ClientMessage::SendTableChat {
+                text: "这把我要胡大的".to_string(),
             },
         )
         .await;
@@ -2415,7 +2361,7 @@ async fn dedup_silently_downgrades_exact_and_near_duplicate_long_lines_preservin
             wall.clone(),
         )))
     });
-    let tts = Arc::new(RecordingTtsClient::default());
+    let tts = RecordingTtsClient::new();
 
     let llm = ScriptedLlmClient::from_replies(vec![
         // Match 1, Emote 1 (opener): first occurrence -> MUST broadcast + trigger TTS.
@@ -2472,8 +2418,8 @@ async fn dedup_silently_downgrades_exact_and_near_duplicate_long_lines_preservin
     // 1. Match 1, Emote 1 -> broadcasts original line & dispatches 1 TTS request.
     east.send(
         &rt,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::GoingBig,
+        &ClientMessage::SendTableChat {
+            text: "这把我要胡大的".to_string(),
         },
     )
     .await;
@@ -2501,11 +2447,11 @@ async fn dedup_silently_downgrades_exact_and_near_duplicate_long_lines_preservin
     );
 
     // 2. Match 1, Emote 2 -> near-duplicate ("这北风刮得人冻坏了！") silently downgraded!
-    tokio::time::advance(QUICK_EMOTE_COOLDOWN + Duration::from_secs(1)).await;
+    tokio::time::advance(TABLE_CHAT_COOLDOWN + Duration::from_secs(1)).await;
     east.send(
         &rt,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::IsThatIt,
+        &ClientMessage::SendTableChat {
+            text: "就这？".to_string(),
         },
     )
     .await;
@@ -2543,11 +2489,11 @@ async fn dedup_silently_downgrades_exact_and_near_duplicate_long_lines_preservin
     );
 
     // 3. Match 1, Emote 3 -> exact normalized repeat with different punctuation silently downgraded!
-    tokio::time::advance(QUICK_EMOTE_COOLDOWN + Duration::from_secs(1)).await;
+    tokio::time::advance(TABLE_CHAT_COOLDOWN + Duration::from_secs(1)).await;
     east.send(
         &rt,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::GoingBig,
+        &ClientMessage::SendTableChat {
+            text: "这把我要胡大的".to_string(),
         },
     )
     .await;
@@ -2586,8 +2532,8 @@ async fn dedup_silently_downgrades_exact_and_near_duplicate_long_lines_preservin
     // Match 2, Emote 1 -> near-duplicate of Match 1's cross-match tail!
     east.send(
         &rt,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::GoingBig,
+        &ClientMessage::SendTableChat {
+            text: "这把我要胡大的".to_string(),
         },
     )
     .await;
@@ -2613,11 +2559,11 @@ async fn dedup_silently_downgrades_exact_and_near_duplicate_long_lines_preservin
     assert_eq!(llm.captured().len(), 5);
 
     // Match 2, Emote 2 -> exact repeat of Match 1's cross-match tail!
-    tokio::time::advance(QUICK_EMOTE_COOLDOWN + Duration::from_secs(1)).await;
+    tokio::time::advance(TABLE_CHAT_COOLDOWN + Duration::from_secs(1)).await;
     east.send(
         &rt,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::IsThatIt,
+        &ClientMessage::SendTableChat {
+            text: "就这？".to_string(),
         },
     )
     .await;
@@ -2676,8 +2622,8 @@ async fn dedup_allows_distinct_long_lines_and_downgrade_releases_slot_for_queued
             "没毛病，我顺手把七条给碰下来",
         ))),
         PlannedReply::Immediate(Ok(BanterOutput::silent(PersonaMood::Deadpan))),
-        // 5. Gated QuickEmote -> resolves with a DUPLICATE long line! Must downgrade, release slot,
-        //    and immediately drain queued QuickEmote #6!
+        // 5. Gated TableChat -> resolves with a DUPLICATE long line! Must downgrade, release slot,
+        //    and immediately drain queued TableChat #6!
         PlannedReply::Gated(
             Arc::clone(&gate),
             Ok(BanterOutput::spoken(
@@ -2685,7 +2631,7 @@ async fn dedup_allows_distinct_long_lines_and_downgrade_releases_slot_for_queued
                 "这手牌看着挺顺的，稳稳当当摸下去！",
             )),
         ),
-        // 6. Queued high-priority QuickEmote -> dequeues right after #5 downgrades and broadcasts!
+        // 6. Queued high-priority TableChat -> dequeues right after #5 downgrades and broadcasts!
         PlannedReply::Immediate(Ok(BanterOutput::spoken(
             PersonaMood::Smug,
             "刚才那把不算数，下巡看我自摸清一色！",
@@ -2717,14 +2663,14 @@ async fn dedup_allows_distinct_long_lines_and_downgrade_releases_slot_for_queued
     ];
     for (idx, expected) in expected_distinct.iter().enumerate() {
         if idx > 0 {
-            tokio::time::advance(QUICK_EMOTE_COOLDOWN + Duration::from_secs(1)).await;
+            tokio::time::advance(TABLE_CHAT_COOLDOWN + Duration::from_secs(1)).await;
             yield_tasks().await;
             let _ = east.drain_all();
         }
         east.send(
             &rt,
-            &ClientMessage::SendQuickEmote {
-                emote: QuickEmote::GoingBig,
+            &ClientMessage::SendTableChat {
+                text: "这把我要胡大的".to_string(),
             },
         )
         .await;
@@ -2742,12 +2688,12 @@ async fn dedup_allows_distinct_long_lines_and_downgrade_releases_slot_for_queued
         let _ = east.drain_all();
     }
 
-    // Trigger gated QuickEmote #5.
-    tokio::time::advance(QUICK_EMOTE_COOLDOWN + Duration::from_secs(1)).await;
+    // Trigger gated TableChat #5.
+    tokio::time::advance(TABLE_CHAT_COOLDOWN + Duration::from_secs(1)).await;
     east.send(
         &rt,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::IsThatIt,
+        &ClientMessage::SendTableChat {
+            text: "就这？".to_string(),
         },
     )
     .await;
@@ -2755,12 +2701,12 @@ async fn dedup_allows_distinct_long_lines_and_downgrade_releases_slot_for_queued
     let _ = east.drain_all();
     assert_eq!(llm.captured().len(), 9, "gated #5 should be in-flight");
 
-    // While #5 is still in-flight, advance past QuickEmote cooldown and send high-priority #6.
-    tokio::time::advance(QUICK_EMOTE_COOLDOWN + Duration::from_secs(1)).await;
+    // While #5 is still in-flight, advance past TableChat cooldown and send high-priority #6.
+    tokio::time::advance(TABLE_CHAT_COOLDOWN + Duration::from_secs(1)).await;
     east.send(
         &rt,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::HurryUp,
+        &ClientMessage::SendTableChat {
+            text: "搞快点".to_string(),
         },
     )
     .await;

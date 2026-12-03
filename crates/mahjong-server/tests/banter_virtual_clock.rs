@@ -16,7 +16,7 @@ use mahjong_server::llm::BanterOutput;
 use mahjong_server::pacing::PacingMode;
 use mahjong_server::persona::{PersonaId, PersonaMood};
 use mahjong_server::protocol::{
-    ClientMessage, QuickEmote, SeatKind, SeatingRule, ServerMessage, TablePace, TablePhase,
+    ClientMessage, SeatKind, SeatingRule, ServerMessage, TablePace, TablePhase,
 };
 use mahjong_server::session::{BoxedWallProvider, TableOptions, TableRuntime, WallProviderFactory};
 use tokio::sync::Notify;
@@ -202,7 +202,7 @@ async fn autonomous_banter_is_fully_nonblocking_with_no_opening_spam_and_deliver
 #[tokio::test(start_paused = true)]
 async fn true_llm_timeout_past_async_limit_emits_outage_notice_and_clears_on_recovery() {
     let llm = ScriptedLlmClient::from_replies(vec![
-        // 1. QuickEmote reply hangs past ASYNC_BANTER_TIMEOUT (20s) -> genuine timeout!
+        // 1. TableChat reply hangs past ASYNC_BANTER_TIMEOUT (20s) -> genuine timeout!
         PlannedReply::Delayed(
             ASYNC_BANTER_TIMEOUT + Duration::from_secs(5),
             Ok(BanterOutput {
@@ -211,7 +211,7 @@ async fn true_llm_timeout_past_async_limit_emits_outage_notice_and_clears_on_rec
                 text: "超过完整超时不应该出现".to_string(),
             }),
         ),
-        // 2. Subsequent QuickEmote reply recovers -> emits LlmStatusNotice { available: true } + TableBanter!
+        // 2. Subsequent TableChat reply recovers -> emits LlmStatusNotice { available: true } + TableBanter!
         PlannedReply::Immediate(Ok(BanterOutput {
             speak: true,
             mood: PersonaMood::Tilted,
@@ -231,11 +231,11 @@ async fn true_llm_timeout_past_async_limit_emits_outage_notice_and_clears_on_rec
     yield_tasks().await;
     let _ = east.drain_all();
 
-    // Trigger a hanging LLM call via QuickEmote.
+    // Trigger a hanging LLM call via TableChat.
     east.send(
         &runtime,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::NicePlay,
+        &ClientMessage::SendTableChat {
+            text: "漂亮，这手顺！".to_string(),
         },
     )
     .await;
@@ -279,11 +279,11 @@ async fn true_llm_timeout_past_async_limit_emits_outage_notice_and_clears_on_rec
         "must never emit fake banter on timeout: {after_full_timeout:?}"
     );
 
-    // Triggering a fresh request (QuickEmote) succeeds -> emits LlmStatusNotice { available: true } + TableBanter!
+    // Triggering a fresh request (TableChat) succeeds -> emits LlmStatusNotice { available: true } + TableBanter!
     east.send(
         &runtime,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::IsThatIt,
+        &ClientMessage::SendTableChat {
+            text: "就这？".to_string(),
         },
     )
     .await;
@@ -382,11 +382,11 @@ async fn takeover_ai_assist_hand_change_and_disband_drop_banter_and_silent_mood(
     yield_tasks().await;
     let _ = east.drain_all();
 
-    // 1. Trigger a gated speak: true QuickEmote reply and take over that exact AI seat before LLM finishes.
+    // 1. Trigger a gated speak: true TableChat reply and take over that exact AI seat before LLM finishes.
     east.send(
         &runtime,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::IsThatIt,
+        &ClientMessage::SendTableChat {
+            text: "就这？".to_string(),
         },
     )
     .await;
@@ -437,8 +437,8 @@ async fn takeover_ai_assist_hand_change_and_disband_drop_banter_and_silent_mood(
     tokio::time::advance(Duration::from_secs(5)).await;
     east.send(
         &runtime,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::NicePlay,
+        &ClientMessage::SendTableChat {
+            text: "漂亮！".to_string(),
         },
     )
     .await;
@@ -536,8 +536,8 @@ async fn takeover_ai_assist_hand_change_and_disband_drop_banter_and_silent_mood(
     assert_eq!(match2_snap.phase, TablePhase::InMatch);
     east.send(
         &runtime,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::GoingBig,
+        &ClientMessage::SendTableChat {
+            text: "这把我要胡大的".to_string(),
         },
     )
     .await;
@@ -678,8 +678,8 @@ async fn silent_mood_update_emits_persona_mood_updated_on_change_and_suppresses_
 
     host.send(
         &rt2,
-        &ClientMessage::SendQuickEmote {
-            emote: QuickEmote::IsThatIt,
+        &ClientMessage::SendTableChat {
+            text: "就这？".to_string(),
         },
     )
     .await;

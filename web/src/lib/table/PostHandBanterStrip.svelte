@@ -50,7 +50,7 @@
         class:banter-card-speaking-static={item.speaking && reducedEffects}
         style="--banter-accent: {item.accentHex};"
         data-seat={item.bubble.seat}
-        data-mood={item.bubble.mood ?? "QuickEmote"}
+        data-mood={item.bubble.mood ?? "TableChat"}
         data-speaking={item.speaking ? "true" : undefined}
         role="status"
       >

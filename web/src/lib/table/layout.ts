@@ -106,16 +106,16 @@ export const BOTTOM_SAFE_TOUCH_BUFFER_PX = 10;
 const OPP_HAND_GAP = 1;
 const TILE_ASPECT = 1.35;
 
-export const QUICK_EMOTE_DOCK_METRICS = {
+export const TABLE_CHAT_DOCK_METRICS = {
   compactMaxWidth: 700,
   compactMinWingWidth: 190,
-  compactHeight: 64,
-  desktopHeight: 84,
-  portraitHeight: 44,
+  compactHeight: 34,
+  desktopHeight: 44,
+  portraitHeight: 34,
   reservePadY: 4,
 } as const;
 
-export interface QuickEmoteDockMetricsInput {
+export interface TableChatDockMetricsInput {
   width: number;
   height: number;
   isShortLandscape: boolean;
@@ -124,31 +124,31 @@ export interface QuickEmoteDockMetricsInput {
 
 /**
  * Single-sourced compact breakpoint shared by `layout.ts` right-wing reservation
- * and `banterLayout.ts` / `QuickEmoteBar.svelte`.
+ * and `banterLayout.ts` / `TableChatBar.svelte`.
  */
-export function isCompactQuickEmoteViewport(
-  input: QuickEmoteDockMetricsInput,
+export function isCompactTableChatViewport(
+  input: TableChatDockMetricsInput,
 ): boolean {
   return (
     input.isShortLandscape ||
     input.height > input.width ||
-    input.width < QUICK_EMOTE_DOCK_METRICS.compactMaxWidth ||
-    input.rightWingWidth < QUICK_EMOTE_DOCK_METRICS.compactMinWingWidth
+    input.width < TABLE_CHAT_DOCK_METRICS.compactMaxWidth ||
+    input.rightWingWidth < TABLE_CHAT_DOCK_METRICS.compactMinWingWidth
   );
 }
 
 /**
- * Single-sourced `QuickEmoteBar` dock height (px) shared by `layout.ts` and `banterLayout.ts`.
+ * Single-sourced `TableChatBar` dock height (px) shared by `layout.ts` and `banterLayout.ts`.
  */
-export function computeQuickEmoteDockHeight(
-  input: QuickEmoteDockMetricsInput,
+export function computeTableChatDockHeight(
+  input: TableChatDockMetricsInput,
 ): number {
   if (input.height > input.width) {
-    return QUICK_EMOTE_DOCK_METRICS.portraitHeight;
+    return TABLE_CHAT_DOCK_METRICS.portraitHeight;
   }
-  return isCompactQuickEmoteViewport(input)
-    ? QUICK_EMOTE_DOCK_METRICS.compactHeight
-    : QUICK_EMOTE_DOCK_METRICS.desktopHeight;
+  return isCompactTableChatViewport(input)
+    ? TABLE_CHAT_DOCK_METRICS.compactHeight
+    : TABLE_CHAT_DOCK_METRICS.desktopHeight;
 }
 
 const LANDSCAPE_LAYOUT_PROFILE = {
@@ -768,18 +768,18 @@ function computeLandscapeTheaterLayout(
     height: seatCardH,
   };
 
-  // QuickEmoteBar sits at bottom of rightWing (single-sourced with banterLayout.ts)
-  const quickEmoteReserveH =
-    computeQuickEmoteDockHeight({
+  // TableChatBar sits at bottom of rightWing (single-sourced with banterLayout.ts)
+  const tableChatReserveH =
+    computeTableChatDockHeight({
       width,
       height,
       isShortLandscape,
       rightWingWidth: wingW,
-    }) + QUICK_EMOTE_DOCK_METRICS.reservePadY;
+    }) + TABLE_CHAT_DOCK_METRICS.reservePadY;
   const wingMidPad = isTightVertical ? 1 : 2;
   const wingMidTop = leftSeatCard.y + leftSeatCard.height + wingInnerGap + wingMidPad;
   const leftMidBottom = bottomBadge.y - wingInnerGap - wingMidPad;
-  const rightMidBottom = height - bottomPad - quickEmoteReserveH - wingInnerGap;
+  const rightMidBottom = height - bottomPad - tableChatReserveH - wingInnerGap;
   const wingMidH = Math.max(
     0,
     Math.min(leftMidBottom, rightMidBottom) - wingMidTop,
@@ -839,7 +839,7 @@ function computeLandscapeTheaterLayout(
       );
     }
 
-    // Ensure 3-tile side meld below 5-tile side river stays strictly above QuickEmoteBar
+    // Ensure 3-tile side meld below 5-tile side river stays strictly above TableChatBar
     const minSideRiverH = perLineH * 8 + (perLineH - 1) * riverGap;
     const maxSideMeldH = wingMidH - troughPadY * 2 - sideMeldGap - minSideRiverH;
     const maxMeldWByWing = Math.floor((maxSideMeldH - 2 * MELD_TILE_GAP) / 3);
@@ -989,7 +989,7 @@ function computeLandscapeTheaterLayout(
 
   const wingRiverGap = isShortLandscape ? 3 : 6;
   const availWingRiverW = wingW - oppSideTileH - wingRiverGap;
-  // Reserve vertical space in wings so side melds below side river troughs stay above QuickEmoteBar
+  // Reserve vertical space in wings so side melds below side river troughs stay above TableChatBar
   const sampleSideMeldH = computeMeldSpan(3, 1, meldTileW);
   const sideRiverBudgetH = Math.max(
     0,

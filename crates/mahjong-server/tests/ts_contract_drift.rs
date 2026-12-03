@@ -17,20 +17,15 @@ use mahjong_server::persona_memory::{
 };
 use mahjong_server::protocol::{
     ClientMessage, DestructiveOpKind, HealthResponse, LanUrlInfo, LobbyConfig,
-    PendingDestructiveOp, QuickEmote, RemoteAccessStatusResponse, RemoteAuthRequest,
-    RemoteAuthResponse, SeatInfo, SeatKind, SeatingRule, ServerMessage, SetPublicUrlRequest,
-    TablePace, TablePhase, TableSnapshot,
+    PendingDestructiveOp, RemoteAccessStatusResponse, RemoteAuthRequest, RemoteAuthResponse,
+    SeatInfo, SeatKind, SeatingRule, ServerMessage, SetPublicUrlRequest, TablePace, TablePhase,
+    TableSnapshot,
 };
 use mahjong_server::public_url::PublicUrlSource;
 use ts_rs::TS;
 
 fn generated_bindings_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("crates/ parent")
-        .parent()
-        .expect("repo root")
-        .join("web/src/lib/protocol/generated")
+    common::repo_root_dir().join("web/src/lib/protocol/generated")
 }
 
 fn export_all_contract_types(out_dir: &Path) {
@@ -151,7 +146,6 @@ fn server_and_core_ts_bindings_match_committed_files_with_zero_drift() {
             "PublicPhase.ts",
             "PublicSeatView.ts",
             "PublicUrlSource.ts",
-            "QuickEmote.ts",
             "RemoteAccessStatusResponse.ts",
             "RemoteAuthRequest.ts",
             "RemoteAuthResponse.ts",
@@ -177,7 +171,7 @@ fn server_and_core_ts_bindings_match_committed_files_with_zero_drift() {
             "Wind.ts",
             "WinnerSettlement.ts",
         ],
-        "exact set of 69 exported server, remote control/auth, history, persona memory, AI, persona, and core TypeScript files"
+        "exact set of 68 exported server, remote control/auth, history, persona memory, AI, persona, and core TypeScript files"
     );
 
     for (name, contents) in &expected_files {
@@ -334,11 +328,8 @@ fn frozen_server_protocol_types_roundtrip_serde_json_without_loss() {
         ClientMessage::SetPace {
             pace: TablePace::Fast,
         },
-        ClientMessage::SendQuickEmote {
-            emote: QuickEmote::IsThatIt,
-        },
-        ClientMessage::SendQuickEmote {
-            emote: QuickEmote::GoingBig,
+        ClientMessage::SendTableChat {
+            text: "这手牌顺得离谱，谁敢点我？".to_string(),
         },
         ClientMessage::SetSlowThinkNudge { enabled: false },
         ClientMessage::ToggleAiAssist {
@@ -436,10 +427,9 @@ fn frozen_server_protocol_types_roundtrip_serde_json_without_loss() {
             banter_id: "b-2".to_string(),
             seat: Seat::West,
         },
-        ServerMessage::QuickEmoteBroadcast {
+        ServerMessage::TableChatBroadcast {
             seat: Seat::East,
-            emote: QuickEmote::DealerRigged,
-            text: QuickEmote::DealerRigged.label().to_string(),
+            text: "这手牌顺得离谱，谁敢点我？".to_string(),
         },
         ServerMessage::LlmStatusNotice {
             available: false,
