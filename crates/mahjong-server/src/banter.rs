@@ -172,6 +172,9 @@ pub(crate) struct BanterGuard {
     pub target_seat_generation: Option<(Seat, u64)>,
     /// If `true`, drop the line if `slow_think_nudge_enabled` was toggled off while in-flight.
     pub require_nudge_enabled: bool,
+    /// If `true`, exempts this utterance from `ADR-0019` pre-commit deduplication (`ADR-0022`:
+    /// only set on the baoting AI actor's own first-turn utterance).
+    pub exempt_from_dedup: bool,
 }
 
 /// Scheduled virtual-clock-friendly timer ticket for a single human turn's slow-think nudge.
@@ -1351,8 +1354,9 @@ fn build_baoting_declared_prompt(
     let tile_name = format_tile_zh(tile);
     if speaker == actor {
         format!(
-            "【刚刚报听】你刚刚打出 {tile_name} 宣布报听，手牌已锁定（牌墙还剩 {wall_remaining} 张）。\n\
-请结合下方 6 块牌桌上下文自主决定是否趁势放句狠话或调侃一句（speak: true/false）以及当前牌友情绪（mood）。"
+            "【刚刚报听】你刚刚打出 {tile_name} 宣布报听，手牌已锁定（牌墙还剩 {wall_remaining} 张），这是你本小局的高光时刻！\n\
+请结合下方 6 块牌桌上下文自主决定是否顺嘴把报听喊出来（speak: true/false）以及当前牌友情绪（mood）：\
+开口时可以直接干脆喊一声「听！」，也可以顺着当下牌友情绪搭上得瑟、傲娇、阴阳、紧张、心虚或装淡定的语气词与简短放话；若想憋大招装沉稳也可以保持沉默（speak: false）。"
         )
     } else {
         let actor_label = seat_direction_and_name(seats, speaker, actor);
@@ -1374,6 +1378,7 @@ struct BanterJobSpec {
     reply_to_seat: Option<Seat>,
     target_seat_generation: Option<(Seat, u64)>,
     require_nudge_enabled: bool,
+    exempt_from_dedup: bool,
     scene_prompt: String,
     chain: BanterChainContext,
 }
@@ -1421,6 +1426,7 @@ fn build_banter_job(ctx: &BanterPlanContext<'_>, spec: BanterJobSpec) -> Pending
             reply_to_seat: spec.reply_to_seat,
             target_seat_generation: spec.target_seat_generation,
             require_nudge_enabled: spec.require_nudge_enabled,
+            exempt_from_dedup: spec.exempt_from_dedup,
         },
         request,
         chain: Some(spec.chain),
@@ -1455,6 +1461,7 @@ pub(crate) fn plan_table_chat_reply(
             reply_to_seat: Some(sender),
             target_seat_generation: None,
             require_nudge_enabled: false,
+            exempt_from_dedup: false,
             scene_prompt: build_table_chat_reply_prompt(
                 ctx.seats,
                 speaker,
@@ -1499,6 +1506,7 @@ pub(crate) fn plan_slow_think_nudge(
             reply_to_seat: Some(target_seat),
             target_seat_generation: Some((target_seat, ctx.seat_generation[target_seat.index()])),
             require_nudge_enabled: true,
+            exempt_from_dedup: false,
             scene_prompt: build_slow_think_nudge_prompt(ctx.seats, speaker, target_seat),
             chain: BanterChainContext {
                 trigger: BanterChainTrigger::SlowThinkNudge { target_seat },
@@ -1662,6 +1670,7 @@ pub(crate) fn plan_hand_settled_banter(
             reply_to_seat: None,
             target_seat_generation: None,
             require_nudge_enabled: false,
+            exempt_from_dedup: false,
             scene_prompt,
             chain: BanterChainContext {
                 trigger: BanterChainTrigger::HandSettled(Box::new(settlement)),
@@ -1676,6 +1685,10 @@ pub(crate) fn plan_hand_settled_banter(
 }
 
 /// Plans 1 reaction banter job when any seat declares baoting (public event only; zero wait leakage).
+///
+/// - When `actor` is an AI persona (`SeatKind::Ai` with `persona_id`), routes the first turn to
+///   the baoting AI itself (`ADR-0022`) and caps the follow-up chain at 1 other AI.
+/// - When `actor` is a human seat (including `AI 托管`), routes to 1 seated AI.
 pub(crate) fn plan_baoting_banter(
     ctx: &BanterPlanContext<'_>,
     event_seq: u64,
@@ -1683,18 +1696,14 @@ pub(crate) fn plan_baoting_banter(
     tile: Tile,
     wall_remaining: u8,
 ) -> Option<PendingBanterJob> {
-    let ai_seats = ai_persona_seats(ctx.seats);
-    let other_ais: Vec<(Seat, PersonaId)> = ai_seats
-        .iter()
-        .copied()
-        .filter(|&(seat, _)| seat != actor)
-        .collect();
-    let candidates = if other_ais.is_empty() {
-        &ai_seats
-    } else {
-        &other_ais
-    };
-    let (speaker, persona_id) = pick_deterministic_ai(candidates, event_seq)?;
+    let ((speaker, persona_id), exempt_from_dedup, max_replies) =
+        if let Some((ai_seat, persona_id)) = find_ai_persona(ctx.seats, actor) {
+            ((ai_seat, persona_id), true, 1)
+        } else {
+            let ai_seats = ai_persona_seats(ctx.seats);
+            let picked = pick_deterministic_ai(&ai_seats, event_seq)?;
+            (picked, false, MAX_BANTER_CHAIN_REPLIES)
+        };
     let scene_prompt =
         build_baoting_declared_prompt(ctx.seats, speaker, actor, tile, wall_remaining);
     Some(build_banter_job(
@@ -1710,6 +1719,7 @@ pub(crate) fn plan_baoting_banter(
             reply_to_seat: None,
             target_seat_generation: None,
             require_nudge_enabled: false,
+            exempt_from_dedup,
             scene_prompt,
             chain: BanterChainContext {
                 trigger: BanterChainTrigger::BaotingDeclared {
@@ -1719,7 +1729,7 @@ pub(crate) fn plan_baoting_banter(
                 },
                 hands_revealed: false,
                 replies_emitted: 0,
-                max_replies: MAX_BANTER_CHAIN_REPLIES,
+                max_replies,
                 spoken_seats: vec![speaker],
                 history: Vec::new(),
             },
@@ -1756,6 +1766,7 @@ pub(crate) fn plan_human_meld_banter(
             reply_to_seat: None,
             target_seat_generation: None,
             require_nudge_enabled: false,
+            exempt_from_dedup: false,
             scene_prompt,
             chain: BanterChainContext {
                 trigger: BanterChainTrigger::MeldDeclared {
@@ -1795,6 +1806,7 @@ pub(crate) fn plan_ai_discard_checkin(
             reply_to_seat: None,
             target_seat_generation: None,
             require_nudge_enabled: false,
+            exempt_from_dedup: false,
             scene_prompt: build_ai_discard_checkin_prompt(tile),
             chain: BanterChainContext {
                 trigger: BanterChainTrigger::AiDiscard {
@@ -1919,6 +1931,7 @@ pub(crate) fn plan_delayed_followup_job(
             reply_to_seat: Some(followup.reply_to_seat),
             target_seat_generation: followup.target_seat_generation,
             require_nudge_enabled: followup.require_nudge_enabled,
+            exempt_from_dedup: false,
             scene_prompt,
             chain: BanterChainContext {
                 trigger: followup.chain.trigger.clone(),
