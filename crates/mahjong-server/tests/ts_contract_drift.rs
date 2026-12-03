@@ -25,12 +25,7 @@ use mahjong_server::public_url::PublicUrlSource;
 use ts_rs::TS;
 
 fn generated_bindings_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("crates/ parent")
-        .parent()
-        .expect("repo root")
-        .join("web/src/lib/protocol/generated")
+    common::repo_root_dir().join("web/src/lib/protocol/generated")
 }
 
 fn export_all_contract_types(out_dir: &Path) {

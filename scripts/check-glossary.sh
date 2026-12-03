@@ -8,7 +8,7 @@ cd "$repo_root"
 # plus contextual/English patterns from docs/specs/v1-architecture-and-design.md §2.5.
 # Scans raw source text including comments and `*.test.ts` files; do not embed banned tokens in test regexes.
 forbidden_rob='抢杠([^胡]|$)'
-forbidden_en='(^|[^A-Za-z0-9_])(Room|Fulu|taatsu|Taatsu)([^A-Za-z0-9_]|$)'
+forbidden_en='(^|[^A-Za-z0-9_])(Room|Fulu|taatsu|Taatsu|QuickEmote)([^A-Za-z0-9_]|$)'
 
 forbidden_zh="$(node -e '
 const fs = require("fs");

@@ -942,6 +942,21 @@ pub fn tile(token: &str) -> Tile {
     parsed[0]
 }
 
+/// Resolves the workspace root at test runtime so shared `CARGO_TARGET_DIR` binaries work
+/// across ephemeral `git worktree` paths without baking deleted directories into `env!()`.
+#[allow(dead_code)]
+pub fn repo_root_dir() -> PathBuf {
+    let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+    manifest_dir
+        .parent()
+        .expect("crates/ parent")
+        .parent()
+        .expect("repo root")
+        .to_path_buf()
+}
+
 fn parse_token(token: &str, out: &mut Vec<Tile>) {
     let bytes = token.as_bytes();
     if let Some((&suffix, digits)) = bytes.split_last() {
