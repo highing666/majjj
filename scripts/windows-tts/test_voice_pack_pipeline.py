@@ -742,6 +742,74 @@ class BatchPipelineEndToEndTests(unittest.TestCase):
                 expected_txt = ref_path.with_suffix(".txt").read_text(encoding="utf-8").strip()
                 self.assertEqual(ref_text, expected_txt)
 
+    def test_resolve_local_hf_snapshot_and_bundled_ffmpeg_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            repo_id = "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign"
+
+            # 1. Uncached repo passes through unchanged
+            self.assertEqual(
+                gvp.resolve_local_hf_snapshot(repo_id, base_dir=root, env={}),
+                repo_id,
+            )
+
+            # 2. Existing local directory passes through unchanged
+            direct_dir = root / "direct-model"
+            direct_dir.mkdir()
+            self.assertEqual(
+                gvp.resolve_local_hf_snapshot(str(direct_dir), base_dir=root, env={}),
+                str(direct_dir),
+            )
+
+            # 3. Resolves from base_dir/cache/huggingface/hub when refs/main is present
+            base_model_cache = (
+                root
+                / "cache"
+                / "huggingface"
+                / "hub"
+                / "models--Qwen--Qwen3-TTS-12Hz-1.7B-VoiceDesign"
+            )
+            snap_a = base_model_cache / "snapshots" / "aaa111"
+            snap_b = base_model_cache / "snapshots" / "bbb222"
+            snap_a.mkdir(parents=True)
+            snap_b.mkdir(parents=True)
+            (base_model_cache / "refs").mkdir(parents=True)
+            (base_model_cache / "refs" / "main").write_text("aaa111\n", encoding="utf-8")
+
+            self.assertEqual(
+                gvp.resolve_local_hf_snapshot(repo_id, base_dir=root, env={}),
+                str(snap_a),
+            )
+
+            # 4. HF_HOME takes precedence over base_dir cache
+            hf_home = root / "custom-hf"
+            hf_snap = (
+                hf_home
+                / "hub"
+                / "models--Qwen--Qwen3-TTS-12Hz-1.7B-VoiceDesign"
+                / "snapshots"
+                / "ccc333"
+            )
+            hf_snap.mkdir(parents=True)
+            self.assertEqual(
+                gvp.resolve_local_hf_snapshot(
+                    repo_id, base_dir=root, env={"HF_HOME": str(hf_home)}
+                ),
+                str(hf_snap),
+            )
+
+            # 5. Bundled <base_dir>/bin/ffmpeg.exe fallback when PATH lacks ffmpeg
+            bundled_ffmpeg = root / "bin" / "ffmpeg.exe"
+            bundled_ffmpeg.parent.mkdir(parents=True)
+            bundled_ffmpeg.write_bytes(b"")
+            orig_which = gvp.shutil.which
+            try:
+                gvp.shutil.which = lambda _name: None  # type: ignore[assignment]
+                self.assertEqual(gvp.resolve_ffmpeg_bin(base_dir=root), str(bundled_ffmpeg))
+                self.assertIsNone(gvp.resolve_ffmpeg_bin(base_dir=root / "missing"))
+            finally:
+                gvp.shutil.which = orig_which
+
 
 if __name__ == "__main__":
     unittest.main()

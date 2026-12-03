@@ -31,7 +31,7 @@ import struct
 import subprocess
 import sys
 import tempfile
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 import unicodedata
 import wave
 
@@ -343,6 +343,62 @@ class DryRunSynthesizer(VoicePackSynthesizer):
         return self._tone_pcm16(0.60, 220.0 + pack_idx * 40.0, amplitude=0.35), self.sample_rate
 
 
+def resolve_local_hf_snapshot(
+    repo_or_path: str,
+    *,
+    base_dir: pathlib.Path = THIS_DIR,
+    env: Optional[Mapping[str, str]] = None,
+) -> str:
+    """Resolve a HuggingFace repo ID to a cached local snapshot dir when available.
+
+    Passing a local snapshot directory prevents `transformers` (`fix_mistral_regex=True`)
+    from calling `hf_api.model_info()` and failing under `HF_HUB_OFFLINE=1` on BENDER.
+    """
+    if pathlib.Path(repo_or_path).exists() or "/" not in repo_or_path:
+        return repo_or_path
+
+    env_map = os.environ if env is None else env
+    cache_key = "models--" + repo_or_path.replace("/", "--")
+    hub_candidates: List[pathlib.Path] = []
+    if env_map.get("HF_HUB_CACHE"):
+        hub_candidates.append(pathlib.Path(env_map["HF_HUB_CACHE"]))
+    if env_map.get("HF_HOME"):
+        hub_candidates.append(pathlib.Path(env_map["HF_HOME"]) / "hub")
+    hub_candidates.append(base_dir / "cache" / "huggingface" / "hub")
+
+    for hub_dir in hub_candidates:
+        model_cache = hub_dir / cache_key
+        snapshots_dir = model_cache / "snapshots"
+        if not snapshots_dir.is_dir():
+            continue
+        ref_main = model_cache / "refs" / "main"
+        if ref_main.is_file():
+            rev = ref_main.read_text(encoding="utf-8").strip()
+            if rev and (snapshots_dir / rev).is_dir():
+                return str(snapshots_dir / rev)
+        snapshot_dirs = sorted(
+            (p for p in snapshots_dir.iterdir() if p.is_dir()),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        if snapshot_dirs:
+            return str(snapshot_dirs[0])
+
+    return repo_or_path
+
+
+def resolve_ffmpeg_bin(*, base_dir: pathlib.Path = THIS_DIR) -> Optional[str]:
+    """Locate `ffmpeg` in PATH or fall back to green-root `<base_dir>/bin/ffmpeg(.exe)`."""
+    on_path = shutil.which("ffmpeg")
+    if on_path:
+        return on_path
+    for name in ("ffmpeg.exe", "ffmpeg"):
+        bundled = base_dir / "bin" / name
+        if bundled.is_file():
+            return str(bundled)
+    return None
+
+
 class Qwen3Offline17BSynthesizer(VoicePackSynthesizer):
     """Production Windows GPU synthesizer using 1.7B CustomVoice + 1.7B VoiceDesign."""
 
@@ -380,8 +436,9 @@ class Qwen3Offline17BSynthesizer(VoicePackSynthesizer):
         torch_mod = self._resolve_torch()
         loader = self._model_loader or self._default_load_model
         device = "cuda:0" if torch_mod.cuda.is_available() else "cpu"
+        resolved_repo = resolve_local_hf_snapshot(repo)
         self._active_model = loader(
-            repo,
+            resolved_repo,
             device_map=device,
             dtype=torch_mod.bfloat16,
             attn_implementation="sdpa",
@@ -618,7 +675,7 @@ def encode_m4a_auto(
     bitrate_bps: int = DEFAULT_BITRATE_BPS,
 ) -> None:
     """Encode mono WAV to AAC `.m4a` via `ffmpeg` (Windows/Linux) or `afconvert` (macOS)."""
-    ffmpeg = shutil.which("ffmpeg")
+    ffmpeg = resolve_ffmpeg_bin()
     if ffmpeg:
         subprocess.run(
             [
@@ -674,7 +731,7 @@ def decode_m4a_to_pcm16_auto(
     sample_rate: int = DEFAULT_SAMPLE_RATE,
 ) -> bytes:
     """Decode mono `.m4a` AudioSprite to 16-bit signed PCM bytes via `ffmpeg` or `afconvert`."""
-    ffmpeg = shutil.which("ffmpeg")
+    ffmpeg = resolve_ffmpeg_bin()
     afconvert = pathlib.Path("/usr/bin/afconvert")
     with tempfile.TemporaryDirectory(prefix="majjj-vo-dec-") as tmp_dir:
         wav_path = pathlib.Path(tmp_dir) / "decoded.wav"

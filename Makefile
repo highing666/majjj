@@ -13,7 +13,7 @@ ifeq ($(CARGO_TARGET_DIR),)
   endif
 endif
 
-.PHONY: fmt clippy test test-server bench-ai check-boundaries check-web-safeguards check-glossary check check-sandbox ts-bindings install-hooks web-install web-typecheck web-test web-build web-dist build-icons dist-mac
+.PHONY: fmt clippy test test-server test-server-socket bench-ai check-boundaries check-web-safeguards check-glossary check check-sandbox ts-bindings install-hooks web-install web-typecheck web-test web-build web-dist build-icons dist-mac
 
 fmt:
 	cargo fmt --all -- --check
@@ -26,6 +26,18 @@ test: web-dist
 
 test-server: web-dist
 	cargo test -p mahjong-server
+
+test-server-socket:
+	@test -f web/dist/index.html || { echo "ERROR: web/dist/index.html missing; run './scripts/check.sh --sandbox' or 'make web-build' first." >&2; exit 1; }
+	@set --; \
+	for f in crates/mahjong-server/tests/*.rs; do \
+		base="$$(basename "$$f" .rs)"; \
+		case "$$base" in \
+			lan_discovery|ts_contract_drift|*_virtual_clock|*_offline) ;; \
+			*) set -- "$$@" --test "$$base" ;; \
+		esac; \
+	done; \
+	cargo test -p mahjong-server "$$@"
 
 bench-ai:
 	cargo run --release -p mahjong-ai --bin bench-ai -- gate
